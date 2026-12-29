@@ -18,7 +18,7 @@ Measured against git on the same history (a real repository's 1,452 first-parent
 | Status, nothing changed | 0.047 s | **0.04 s** |
 | Storage | **72 MB** | 86 MB |
 
-The trade-off: conflicts are decided per **file**. Two edits to different lines of the same file are a conflict (409) that the client resolves with `scn rebase`, where git's rebase would merge them. Mononoke makes the same choice. In two real repositories, 5–10% of commits shared a file with one landed in the previous 10 minutes, most of it generated translation files.
+The trade-off: conflicts are decided per **file**. Two edits to different lines of the same file are a conflict (409) that the client resolves with `scn rebase`, where git's rebase would merge them. Mononoke makes the same choice. In two real repositories, 10.2% and 5.0% of commits shared a file with one landed in the previous 10 minutes: in the first through a few core source files, in the second mostly through generated translation files.
 
 ## Quick start
 
