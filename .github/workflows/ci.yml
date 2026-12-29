@@ -54,4 +54,5 @@ jobs:
         run: |
           printf 'namespace scion_server\n\npub const VERSION: str = "%s"\n' "$VERSION" > apps/scion-server/version.blood
           blood build scion_server.main -o scion-linux-x86_64
-          gh release create "v$VERSION" scion-linux-x86_64 --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+          blood build scn.main -o scn-linux-x86_64
+          gh release create "v$VERSION" scion-linux-x86_64 scn-linux-x86_64 --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
