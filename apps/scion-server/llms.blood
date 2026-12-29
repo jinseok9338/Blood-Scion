@@ -1,5 +1,5 @@
 /// What `/llms.txt` says: the concepts by hand, the version and endpoints from the code.
-namespace scion
+namespace scion_server
 
 priv const LLMS_INTRO: str = r#"# Blood Scion
 
@@ -20,7 +20,7 @@ priv const LLMS_INTRO: str = r#"# Blood Scion
 pub fn llms_txt() -> str {
     let out = LLMS_INTRO.clone()
     out.push("\n## API\n\nServer version $VERSION serves exactly these endpoints. Responses are JSON unless noted.\n\n")
-    for ep in Api.Http.contract().endpoints {
+    for ep in scion.Api.Http.contract().endpoints {
         let query = [p.wire_name.clone() for p in ep.params if p.location == .Query]
         let suffix = if query.is_empty() { "" } else { "?${std.text.join(query, "&")}" }
         out.push("- `${http.method_name(ep.method)} ${ep.path}$suffix`")

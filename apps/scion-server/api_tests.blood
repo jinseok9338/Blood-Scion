@@ -1,16 +1,24 @@
-namespace scion
+namespace scion_server
 
-priv fn land_two_edits() -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken, AlreadyOpen } {
-    let r = Repo.open("/r")?
-    defer Repo.close(move r)
-    let v1 = r.land(edit(r, "", "f", "1")?)?
-    let v2 = r.land(edit(r, v1, "g", "2")?)?
+priv fn landed_edit(r: scion.Repo, parent: str, path: str, text: str) -> str
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Broken }
+{
+    let blob = r.put_blob(std.bytes.of_str(text))?
+    r.land(r.commit(scion.Changeset { parent: parent.clone(), author: "t", message: "edit $path", time: 1, changes: [scion.Change { path: path.clone(), blob }] })?)?
+}
+
+priv fn land_two_edits() -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Broken, scion.AlreadyOpen } {
+    let r = scion.Repo.open("/r")?
+    defer scion.Repo.close(move r)
+    let v1 = landed_edit(r, "", "f", "1")?
+    let v2 = landed_edit(r, v1, "g", "2")?
     (v1, v2)
 }
 
 test "an empty repository has no head and no log" {
-    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
-        let api = Api.Http.Client { base: "http://local" }
+    provide { std.sys.MemFs, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
         assert api.head()? == ""
         assert api.log(.None, .None)?.is_empty()
     }
@@ -19,8 +27,8 @@ test "an empty repository has no head and no log" {
 test "head and log over HTTP show what was landed, newest first" {
     provide { std.sys.MemFs } {
         let (v1, v2) = land_two_edits()?
-        provide { Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
-            let api = Api.Http.Client { base: "http://local" }
+        provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+            let api = scion.Api.Http.Client { base: "http://local" }
             assert api.head()? == v2
             assert [line.id.clone() for line in api.log(.None, .None)?] == [v2.clone(), v1.clone()]
             assert [line.id.clone() for line in api.log(.Some("f"), .None)?] == [v1.clone()]
@@ -32,7 +40,7 @@ test "head and log over HTTP show what was landed, newest first" {
 test "the log limit is capped and a bad limit is a client error" {
     provide { std.sys.MemFs } {
         let _ = land_two_edits()?
-        provide { Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
+        provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
             assert http.call(.Get, "/log?limit=999999").status == 200
             assert http.call(.Get, "/log?limit=nope").status == 400
             assert http.call(.Get, "/nope").status == 404
@@ -41,14 +49,14 @@ test "the log limit is capped and a bad limit is a client error" {
 }
 
 test "llms.txt explains the server and lists every endpoint it serves" {
-    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let res = http.call(.Get, "/llms.txt")
         assert res.status == 200
         let text = std.bytes.to_str(res.body.as_bytes())?
         assert text.starts_with("# Blood Scion")
         assert text.contains("Server version $VERSION serves")
         assert text.contains("`GET /log?path&limit`")
-        for ep in Api.Http.contract().endpoints {
+        for ep in scion.Api.Http.contract().endpoints {
             assert text.contains("`${http.method_name(ep.method)} ${ep.path}")
         }
         assert text.contains("`GET /head`: The id of the newest changeset on main")
@@ -56,36 +64,36 @@ test "llms.txt explains the server and lists every endpoint it serves" {
 }
 
 test "a blob reads back byte for byte under the id its upload returned" {
-    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
-        let api = Api.Http.Client { base: "http://local" }
+    provide { std.sys.MemFs, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
         let bytes: Vec<u8> = [0, 1, 2, 255, 10, 13]
         let id = api.put_blob(bytes)?
-        assert is_id(id)
+        assert scion.is_id(id)
         assert api.put_blob(bytes)? == id
         assert api.get_blob(id)? == bytes
     }
 }
 
 test "a malformed blob id is a 400 with the reason and an unknown one is a 404" {
-    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let bad = http.call(.Get, "/blobs/nope")
         assert bad.status == 400
-        let problem = std.json.decode_bytes<Problem>(bad.body.as_bytes())?
-        assert problem == Problem { error: "invalid", why: "bad blob id", paths: ["nope"] }
+        let problem = std.json.decode_bytes<scion.Problem>(bad.body.as_bytes())?
+        assert problem == scion.Problem { error: "invalid", why: "bad blob id", paths: ["nope"] }
         let missing = http.call(.Get, "/blobs/${std.text.repeat("0", 64)}")
         assert missing.status == 404
-        assert std.json.decode_bytes<Problem>(missing.body.as_bytes())?.error == "missing"
+        assert std.json.decode_bytes<scion.Problem>(missing.body.as_bytes())?.error == "missing"
     }
 }
 
 test "the upload limit on the route is the repository's blob limit" {
-    let ep = Api.Http.contract().find("put_blob") ?? fail std.NotFound {}
-    assert ep.max_body == .Some(MAX_BLOB)
+    let ep = scion.Api.Http.contract().find("put_blob") ?? fail std.NotFound {}
+    assert ep.max_body == .Some(scion.MAX_BLOB)
 }
 
 test "a blob corrupted on disk is a server error, not the caller's" {
-    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
-        let api = Api.Http.Client { base: "http://local" }
+    provide { std.sys.MemFs, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
         let id = api.put_blob([104, 101, 108, 108, 111])?
         std.sys.Fs.write("/r/blobs/${id[0..2]}/${id[2..64]}", std.bytes.of_str("jello"))?
         assert http.call(.Get, "/blobs/$id").status == 500

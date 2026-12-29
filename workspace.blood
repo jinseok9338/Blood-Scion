@@ -1,10 +1,6 @@
-Package {
-    name: "scion"
-    entry: "scion.main"
+Workspace {
+    members: ["pkg/*", "apps/*"]
     toolchain: "0.0.26"
-    deps: [
-        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-    ]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }
