@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check
+      - run: ./scripts/s3-test-server.sh
       - run: blood test
       - run: blood lint
       - run: ./scripts/check-comments.sh

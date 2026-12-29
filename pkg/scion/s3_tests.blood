@@ -1,0 +1,34 @@
+namespace scion
+
+priv fn test_bucket() -> S3Config {
+    S3Config { endpoint: "http://127.0.0.1:19000", bucket: "scion-test", zone: "us-east-1", access: "scion", secret: "scion-secret" }
+}
+
+test "the signature matches the GET Object example in the AWS Signature Version 4 docs" {
+    let c = S3Config { endpoint: "", bucket: "examplebucket", zone: "us-east-1", access: "AKIAIOSFODNN7EXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    let auth = sigv4(c, "GET", "examplebucket.s3.amazonaws.com", "/test.txt", [("range", "bytes=0-9"), ("x-amz-content-sha256", empty.clone()), ("x-amz-date", "20130524T000000Z")], empty, "20130524T000000Z")
+    assert auth == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+}
+
+test "blobs read back from an S3 bucket after the local pack is lost" {
+    let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.S3(test_bucket()) } {
+        let (made, _) = s3_call(test_bucket(), http.Method.Put, "/scion-test", [])?
+        assert made == 200 || made == 409
+        let ids: Vec<str> = []
+        {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            ids.push(r.put_blob(version(0), "")?)
+            for n in 1..5 { ids.push(r.put_blob(version(n), ids[ids.len() - 1])?) }
+        }
+        std.sys.Fs.remove("/r/blobs.pack")?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        for n in 0..5 { assert r.get_blob(ids[n])? == version(n) }
+        assert !BlobStore.has(hex_id(std.bytes.of_str("never stored")))?
+    }
+    }
+}
