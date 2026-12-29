@@ -35,12 +35,14 @@ pub struct Index {
     priv landed: Map<str, u64>
     priv history: Map<str, Vec<Touch>>
     priv dirs: Map<str, u64>
+    /// Lowercased file or directory name to the spelling main last gave it.
+    priv folded: Map<str, str>
 }
 
 pub fn Index.new() -> Index {
     Index {
         main: [], main_ids: [], main_pos: Map.new(), drafts: Map.new(),
-        landed: Map.new(), history: Map.new(), dirs: Map.new(),
+        landed: Map.new(), history: Map.new(), dirs: Map.new(), folded: Map.new(),
     }
 }
 
@@ -193,6 +195,7 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Refused } {
     let sets: Vec<Changeset> = []
     let over: Map<str, bool> = Map.new()
     let delta: Map<str, i64> = Map.new()
+    let spelled: Map<str, str> = Map.new()
     let parent = x.head()
     for d in c.drafts {
         if x.landed.contains(d) { continue }
@@ -221,6 +224,14 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Refused } {
             for dir in dirs_above(ch.path) {
                 if over.lookup(dir) ?? x.at(dir, x.main.len()).is_some() { blocked = true }
             }
+            let names = dirs_above(ch.path)
+            names.push(ch.path.clone())
+            for name in names {
+                let key = name.lower()
+                let other = spelled.lookup(key) ?? x.folded.lookup(key) ?? ""
+                if !other.is_empty() && other != name && x.alive(other, over, delta) { blocked = true }
+                spelled.insert(key, name.clone())
+            }
             if blocked && !clash.contains(ch.path) { clash.push(ch.path.clone()) }
         }
         let next = Changeset { parent: parent.clone(), origin: d.clone(), ..draft.to_owned() }
@@ -229,6 +240,12 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Refused } {
     }
     if !clash.is_empty() { fail Refused { why: "conflict", paths: clash } }
     sets
+}
+
+/// Whether `name` is a file or a non-empty directory once the stack so far has landed.
+priv fn Index.alive(x: Index, name: str, over: Map<str, bool>, delta: Map<str, i64>) -> bool {
+    let file = over.lookup(name) ?? x.at(name, x.main.len()).is_some()
+    file || (x.dirs.lookup(name) ?? 0).to_i64() + (delta.lookup(name) ?? 0) > 0
 }
 
 /// Folds one record in. Replaying the log and serving a live write both end here.
@@ -248,6 +265,10 @@ pub fn Index.apply(mut x: Index, move e: Entry) fails { Refused } {
                     let n = x.dirs.lookup(dir) ?? 0
                     x.dirs.insert(dir.clone(), if keep { n + 1 } else { n - 1 })
                 }
+            }
+            if keep {
+                for dir in dirs_above(ch.path) { x.folded.insert(dir.lower(), dir.clone()) }
+                x.folded.insert(ch.path.lower(), ch.path.clone())
             }
             let t = Touch { pos, blob: ch.blob.clone(), exec: ch.exec }
             x.history.push_entry(ch.path.clone(), move t)

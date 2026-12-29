@@ -190,3 +190,41 @@ test "a repository open in one place is refused in another" {
         assert why == "/r is already open in another process"
     }
 }
+
+priv fn edits(r: Repo, parent: str, changes: Vec<(str, str)>) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let list: Vec<Change> = []
+    for (path, text) in changes {
+        let blob = if text.is_empty() { "" } else { put_text(r, text)? }
+        list.push(Change { path: path.clone(), blob })
+    }
+    r.commit(Changeset { parent: parent.clone(), author: "t", message: "edits", time: 1, changes: list })?
+}
+
+test "paths that differ only in case conflict, for files and for directories" {
+    provide { std.sys.MemFs } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let base = r.land(edits(r, "", [("readme.md", "x"), ("src/a", "a")])?)?
+        for (path, want) in [
+            ("README.md", "conflict:README.md"),
+            ("Src/b", "conflict:Src/b"),
+            ("readme.md/x", "conflict:readme.md/x"),
+        ] {
+            assert refusal(r, edits(r, base, [(path.clone(), "y")])?)? == want
+        }
+        assert refusal(r, edits(r, base, [("x/Y", "1"), ("x/y", "2")])?)? == "conflict:x/y"
+    }
+}
+
+test "a case-only rename lands, and a name freed by deletion can be reused in another case" {
+    provide { std.sys.MemFs } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let base = r.land(edits(r, "", [("A.txt", "1"), ("gone", "1")])?)?
+        let renamed = r.land(edits(r, base, [("A.txt", ""), ("a.txt", "1")])?)?
+        assert text_at(r, "main", "a.txt")? == "1"
+        let freed = r.land(edits(r, renamed, [("gone", "")])?)?
+        let _ = r.land(edits(r, freed, [("GONE", "2")])?)?
+        assert text_at(r, "main", "GONE")? == "2"
+    }
+}
