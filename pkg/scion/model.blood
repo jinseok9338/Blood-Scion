@@ -22,10 +22,14 @@ pub struct Changeset {
 }
 
 /// One log record. `main` also moves main to the last set, so a stack lands in one append.
+/// A landing names its drafts in `lands` instead of repeating them: each lands on the main
+/// before it, which is all a landed changeset changes. Logs written before `lands` carry the
+/// landed changesets in `sets`, and replay still reads them.
 @derive(std.Json)
 pub struct Entry {
     pub main: bool
-    pub sets: Vec<Changeset>
+    pub sets: Vec<Changeset> = []
+    pub lands: Vec<str> = []
 }
 
 /// The SHA-256 of `bytes` in lowercase hex: a blob's id.
