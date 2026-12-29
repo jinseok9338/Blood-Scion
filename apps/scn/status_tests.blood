@@ -1,0 +1,58 @@
+namespace scn
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+test "status shows added, modified and deleted files and ignores .scn and .git" {
+    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        seed(api, "keep.txt", "same")?
+        seed(api, "edit.txt", "old")?
+        seed(api, "gone.txt", "bye")?
+        clone(api, "/w")?
+        write("/w/edit.txt", "new")?
+        write("/w/dir/new.txt", "hi")?
+        write("/w/.git/config", "x")?
+        std.sys.Fs.remove("/w/gone.txt")?
+        let got = [Diff { kind: d.kind, path: d.path.clone() } for d in diff("/w", load_state("/w")?)?]
+        assert got == [
+            Diff { kind: .Added, path: "dir/new.txt" },
+            Diff { kind: .Modified, path: "edit.txt" },
+            Diff { kind: .Deleted, path: "gone.txt" },
+        ]
+    }
+}
+
+test "commit records a draft on the server, stacks the next one on it, and leaves main alone" {
+    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        seed(api, "a.txt", "1")?
+        clone(api, "/w")?
+        let head = api.head()?
+        write("/w/a.txt", "2")?
+        let first = commit("/w", "edit a", "ada", 7)?
+        write("/w/b.txt", "3")?
+        let second = commit("/w", "add b", "ada", 8)?
+        assert load_state("/w")?.drafts == [first.clone(), second.clone()]
+        assert diff("/w", load_state("/w")?)?.is_empty()
+        assert api.get_blob(api.file(second, "a.txt")?.blob)? == std.bytes.of_str("2")
+        assert api.file(second, "b.txt")?.path == "b.txt"
+        assert api.head()? == head
+        let refused = try { let _ = commit("/w", "again", "ada", 9)?; false } catch { Refused { kind, .. } => kind == .NothingToCommit, _ => ? }
+        assert refused
+    }
+}
+
+test "a deletion is committed as a change with no blob" {
+    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        seed(api, "a.txt", "1")?
+        seed(api, "b.txt", "2")?
+        clone(api, "/w")?
+        std.sys.Fs.remove("/w/a.txt")?
+        let draft = commit("/w", "drop a", "ada", 1)?
+        assert [f.path.clone() for f in api.list(draft, .None)?] == ["b.txt"]
+    }
+}

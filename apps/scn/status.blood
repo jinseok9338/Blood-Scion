@@ -1,0 +1,76 @@
+/// `scn status` and `scn commit`: what changed since the last sync, and recording it as a draft.
+namespace scn
+
+@derive(Copy, Eq, Show)
+pub enum Diff.Kind { Added, Modified, Deleted }
+
+@derive(Eq, Show)
+pub struct Diff {
+    pub kind: Diff.Kind
+    pub path: str
+}
+
+/// Every file under `dir`, relative and sorted. Names the server would refuse, `.scn` and `.git` among them, are skipped.
+pub fn walk(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    let pending: Vec<str> = [""]
+    while !pending.is_empty() {
+        let rel = pending.pop() ?? ""
+        for e in std.sys.Fs.list(if rel.is_empty() { dir } else { std.path.join(dir, rel) })? {
+            let path = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+            if !scion.is_safe_path(path) { continue }
+            if e.kind == .Dir { pending.push(path) } else if e.kind == .File { out.push(path) }
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn diff(dir: str, s: State) -> Vec<Diff> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let known: Map<str, str> = Map.new()
+    for f in s.files { known.insert(f.path.clone(), f.blob.clone()) }
+    let out: Vec<Diff> = []
+    for path in walk(dir)? {
+        let id = scion.hex_id(std.sys.Fs.read(std.path.join(dir, path))?)
+        if known.get_view(path) is .Some(was) {
+            if was != id { out.push(Diff { kind: .Modified, path: path.clone() }) }
+            known.remove(path)
+        } else {
+            out.push(Diff { kind: .Added, path: path.clone() })
+        }
+    }
+    for path in known.keys_view() { out.push(Diff { kind: .Deleted, path: path.clone() }) }
+    out.sort_by { a, b => a.path.cmp(b.path) }
+    out
+}
+
+/// Uploads what changed and records it as a draft on top of the last draft, or of `base`.
+pub fn commit(dir: str, message: str, author: str, time: u64) -> str
+    needs { http.Call, std.sys.Fs }
+    fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
+{
+    let s = load_state(dir)?
+    let diffs = diff(dir, s)?
+    if diffs.is_empty() { fail Refused { kind: .NothingToCommit, name: dir.clone() } }
+    let api = scion.Api.Http.Client { base: s.server.clone() }
+    let tree: Map<str, scion.File> = Map.new()
+    for f in s.files { tree.insert(f.path.clone(), f.clone()) }
+    let changes: Vec<scion.Change> = []
+    for d in diffs {
+        if d.kind == .Deleted {
+            changes.push(scion.Change { path: d.path.clone() })
+            tree.remove(d.path)
+        } else {
+            let blob = api.put_blob(std.sys.Fs.read(std.path.join(dir, d.path))?)?
+            changes.push(scion.Change { path: d.path.clone(), blob: blob.clone() })
+            tree.insert(d.path.clone(), scion.File { path: d.path.clone(), blob })
+        }
+    }
+    let parent = if s.drafts.is_empty() { s.base.clone() } else { s.drafts[s.drafts.len() - 1].clone() }
+    let id = api.commit(scion.Changeset { parent, author: author.clone(), message: message.clone(), time, changes })?
+    s.drafts.push(id.clone())
+    s.files = [f.clone() for f in tree.values_view()]
+    s.files.sort_by { a, b => a.path.cmp(b.path) }
+    s.save(dir)?
+    id
+}

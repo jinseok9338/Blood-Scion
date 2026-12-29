@@ -20,7 +20,7 @@ pub struct Refused {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob }
+pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit }
 
 pub fn Refused.why(e: Refused) -> str {
     match e.kind {
@@ -28,6 +28,7 @@ pub fn Refused.why(e: Refused) -> str {
         .AlreadyAWorkingCopy => "${e.name} is already a scn working copy",
         .UnsafePath => "the server sent an unsafe path: ${e.name}",
         .CorruptBlob => "blob ${e.name} does not match its id",
+        .NothingToCommit => "nothing changed in ${e.name}",
     }
 }
 
