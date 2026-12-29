@@ -64,7 +64,7 @@ blood lint
 ./scripts/check-size.sh
 ```
 
-다섯 다 통과해야 한다. `blood test` 는 테스트가 닿지 않는 코드(예: `main`)를 건너뛸 수 있어서 `blood check` 가 따로 필요하다. `blood-lint.json` 의 `unwired_export` 허용은 서버 `main` 이 생기면 지운다.
+다섯 다 통과해야 한다. `blood test` 는 테스트가 닿지 않는 코드(예: `main`)를 건너뛸 수 있어서 `blood check` 가 따로 필요하다.
 
 ## PR
 
