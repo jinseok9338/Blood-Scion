@@ -1,0 +1,62 @@
+/// `scn rebase`: after a refused land, carry your changes over to main's head.
+namespace scn
+
+@derive(Eq, Show)
+pub struct Rebased {
+    pub onto: str
+    pub updated: Vec<str>
+    pub deleted: Vec<str>
+    pub conflicts: Vec<str>
+}
+
+priv fn blobs_by_path(files: Vec<scion.File>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for f in files { out.insert(f.path.clone(), f.blob.clone()) }
+    out
+}
+
+/// Moves the working copy from its base to main's head. Files only main changed take main's
+/// content; files you changed too keep yours and are listed as conflicts. Drafts are dropped:
+/// their changes stay in the working copy, uncommitted, ready to commit and land again.
+pub fn rebase(dir: str) -> Rebased
+    needs { http.Call, std.sys.Fs }
+    fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
+{
+    let s = load_state(dir)?
+    let api = scion.Api.Http.Client { base: s.server.clone() }
+    let head = api.head()?
+    let base_files = if s.base.is_empty() { [] } else { api.list(s.base, .None)? }
+    let head_files = if head.is_empty() { [] } else { api.list(head, .None)? }
+    let before = blobs_by_path(base_files)
+    let after = blobs_by_path(head_files)
+    let mine: Set<str> = Set.new()
+    for d in diff(dir, State { server: "", base: "", files: base_files })? { let _ = mine.insert(d.path.clone()) }
+
+    let changed: Vec<str> = []
+    for f in head_files { if before.lookup(f.path) != .Some(f.blob.clone()) { changed.push(f.path.clone()) } }
+    for p in before.keys_view() { if !after.contains(p) { changed.push(p.clone()) } }
+
+    let out = Rebased { onto: head.clone(), updated: [], deleted: [], conflicts: [] }
+    for p in changed {
+        let theirs = after.lookup(p) ?? ""
+        let path = std.path.join(dir, p)
+        let here = if std.sys.Fs.exists(path)? { scion.hex_id(std.sys.Fs.read(path)?) } else { "" }
+        if mine.contains(p) {
+            if here != theirs { out.conflicts.push(p.clone()) }
+        } else if theirs.is_empty() {
+            std.sys.Fs.remove(path)?
+            out.deleted.push(p.clone())
+        } else {
+            write_file(api, dir, scion.File { path: p.clone(), blob: theirs })?
+            out.updated.push(p.clone())
+        }
+    }
+    out.updated.sort()
+    out.deleted.sort()
+    out.conflicts.sort()
+    s.base = head
+    s.drafts = []
+    s.files = head_files
+    s.save(dir)?
+    out
+}

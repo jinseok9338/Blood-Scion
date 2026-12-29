@@ -40,6 +40,11 @@ pub enum Command {
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
     },
+    /// After a refused land: moves your changes onto main's head, uncommitted. Files main changed too keep yours and are marked C.
+    Rebase {
+        @cli.Command(positional: true, help: "Working copy", default: ".")
+        dir: str,
+    },
     /// Lists main's changesets, newest first, optionally only those touching one path.
     Log {
         @cli.Command(positional: true, help: "Only changes to this path", default: "")
@@ -84,6 +89,14 @@ pub fn run(cmd: Command)
             show_pulled(pulled)?
         },
         .Pull { dir } => show_pulled(pull(find_root(dir)?)?)?,
+        .Rebase { dir } => {
+            let r = rebase(find_root(dir)?)?
+            for p in r.updated { std.sys.Stdio.write_out(std.bytes.of_str("U $p\n"))? }
+            for p in r.deleted { std.sys.Stdio.write_out(std.bytes.of_str("D $p\n"))? }
+            for p in r.conflicts { std.sys.Stdio.write_out(std.bytes.of_str("C $p\n"))? }
+            let next = if r.conflicts.is_empty() { "commit and land again" } else { "fix the C files, then commit and land again" }
+            std.sys.Stdio.write_out(std.bytes.of_str("now on main ${r.onto[0..std.num.min(12, r.onto.len())]}; your changes are uncommitted: $next\n"))?
+        },
         .Log { path, limit, dir } => {
             let api = scion.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
             for l in api.log(if path.is_empty() { .None } else { .Some(path.clone()) }, .Some(limit))? {
@@ -123,7 +136,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
 /// The server's own reason when it sent a `Problem`, else the bare status.
 pub fn server_said(status: u16, body: [u8]) -> str {
     let p = std.json.decode_bytes<scion.Problem>(body) ?? scion.Problem { error: "", why: "the server answered $status" }
-    if p.paths.is_empty() { p.why } else { "${p.why}: ${std.text.join(p.paths, ", ")}" }
+    let said = if p.paths.is_empty() { p.why } else { "${p.why}: ${std.text.join(p.paths, ", ")}" }
+    if status == 409 { "$said (run scn rebase, fix them, then commit and land)" } else { said }
 }
 
 priv fn show_pulled(p: Pulled) needs { std.sys.Stdio } fails { std.sys.IoError } {

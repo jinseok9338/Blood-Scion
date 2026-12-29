@@ -1,0 +1,49 @@
+namespace scn
+
+test "after a refused land, rebase keeps your edit as a conflict and the next land succeeds" {
+    provide { std.sys.MemFs, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        seed(api, "f", "0")?
+        clone(api, "/a")?
+        clone(api, "/b")?
+        write("/a/f", "mine")?
+        write("/b/f", "theirs")?
+        let _ = commit("/a", "a", "ada", 1)?
+        let _ = commit("/b", "b", "bo", 2)?
+        let _ = land("/a")?
+        let refused = try { let _ = land("/b")?; false } catch { http.ClientError.Response { status, .. } => status == 409, _ => ? }
+        assert refused
+        let r = rebase("/b")?
+        assert r == Rebased { onto: api.head()?, updated: [], deleted: [], conflicts: ["f"] }
+        assert std.sys.Fs.read_text("/b/f")? == "theirs"
+        assert load_state("/b")?.drafts.is_empty()
+        write("/b/f", "both")?
+        let _ = commit("/b", "resolve", "bo", 3)?
+        let _ = land("/b")?
+        assert api.get_blob(api.file("main", "f")?.blob)? == std.bytes.of_str("both")
+    }
+}
+
+test "rebase takes main's other changes and keeps your unrelated work uncommitted" {
+    provide { std.sys.MemFs, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        seed(api, "f", "0")?
+        seed(api, "old", "0")?
+        seed(api, "same", "0")?
+        clone(api, "/a")?
+        clone(api, "/b")?
+        write("/a/f", "1")?
+        std.sys.Fs.remove("/a/old")?
+        write("/a/same", "x")?
+        let _ = commit("/a", "a", "ada", 1)?
+        let _ = land("/a")?
+        write("/b/g", "new")?
+        write("/b/same", "x")?
+        let _ = commit("/b", "b", "bo", 2)?
+        let r = rebase("/b")?
+        assert r.updated == ["f"] && r.deleted == ["old"] && r.conflicts.is_empty()
+        assert std.sys.Fs.read_text("/b/f")? == "1" && std.sys.Fs.read_text("/b/g")? == "new"
+        let got = [Diff { kind: d.kind, path: d.path.clone() } for d in diff("/b", load_state("/b")?)?]
+        assert got == [Diff { kind: .Added, path: "g" }]
+    }
+}
