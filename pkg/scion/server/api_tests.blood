@@ -99,3 +99,13 @@ test "a blob corrupted on disk is a server error, not the caller's" {
         assert http.call(.Get, "/blobs/$id").status == 500
     }
 }
+
+test "the start-up notice names torn log tails and says nothing when there are none" {
+    provide { std.sys.MemFs } {
+        assert torn_notice("/nowhere")? == ""
+        std.sys.Fs.make_dir_all("/r")?
+        assert torn_notice("/r")? == ""
+        std.sys.Fs.write("/r/log.torn.42", [1])?
+        assert torn_notice("/r")?.contains("kept 1 log tail(s)") && torn_notice("/r")?.contains("/r/log.torn.42")
+    }
+}

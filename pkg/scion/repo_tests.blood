@@ -169,8 +169,11 @@ test "reopening rebuilds the same main from the log, dropping a torn tail" {
         log.push(200)
         log.push(1)
         std.sys.Fs.write("/r/log", log)?
+        assert torn_tails("/r")?.is_empty()
         let r = Repo.open("/r")?
         defer Repo.close(move r)
+        assert torn_tails("/r")?.len() == 1
+        assert std.sys.Fs.read(torn_tails("/r")?[0])? == [200, 1]
         assert r.head() == head
         assert text_at(r, "main", "f")? == "2"
         assert r.log("f", 10).len() == 2
