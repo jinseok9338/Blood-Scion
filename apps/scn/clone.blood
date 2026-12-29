@@ -1,0 +1,21 @@
+/// `scn clone`: a new working copy of main.
+namespace scn
+
+pub fn clone(api: scion.Api.Http.Client, dir: str) needs { http.Call, std.sys.Fs } fails { http.ClientError, std.sys.IoError, Refused } {
+    if std.sys.Fs.exists(std.path.join(dir, STATE_DIR))? { fail Refused { kind: .AlreadyAWorkingCopy, name: dir.clone() } }
+    let base = api.head()?
+    let files = api.list(if base.is_empty() { "main" } else { base }, .None)?
+    for f in files { write_file(api, dir, f)? }
+    State { server: api.base.clone(), base, files }.save(dir)?
+}
+
+// shortcut: the exec bit is recorded but not set on disk, add it when std.sys.Fs can chmod.
+/// Fetches `f`'s blob, checks it against its id, and writes it under `dir`.
+pub fn write_file(api: scion.Api.Http.Client, dir: str, f: scion.File) needs { http.Call, std.sys.Fs } fails { http.ClientError, std.sys.IoError, Refused } {
+    if !scion.is_safe_path(f.path) { fail Refused { kind: .UnsafePath, name: f.path.clone() } }
+    let bytes = api.get_blob(f.blob)?
+    if scion.hex_id(bytes) != f.blob { fail Refused { kind: .CorruptBlob, name: f.blob.clone() } }
+    let path = std.path.join(dir, f.path)
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? dir)?
+    std.sys.Fs.write_durable(path, bytes, std.os.SyncMode.Stable)?
+}
