@@ -17,6 +17,7 @@ jobs:
       - run: blood test
       - run: blood lint
       - run: ./scripts/check-comments.sh
+      - run: ./scripts/check-size.sh
 
   pr-title:
     if: github.event_name == 'pull_request'
