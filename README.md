@@ -1,0 +1,63 @@
+# Blood Scion
+
+A small version control server in the spirit of Meta's [Mononoke](https://github.com/facebook/sapling/tree/main/eden/mononoke), written in [Blood](https://github.com/anomalyco/blood).
+
+Clients send changes; the **server** puts them on a single `main`, rebasing on the server (pushrebase). People and agents who edit different files never fetch, rebase and retry: their land succeeds the first time.
+
+> **Status: early.** Blood itself is pre-1.0 (this repository pins 0.0.26), and Blood's TLS and cryptography, including the BLAKE3 used for ids, are unaudited. Put the server behind a TLS reverse proxy and treat it as a tool for teams that can tolerate an early project.
+
+## Why
+
+Measured against git on the same history (a real repository's 1,452 first-parent commits replayed into both, squashed into one line), on a busy laptop:
+
+| | git | Scion |
+|---|---|---|
+| 16 writers landing different files at once | 58.5 s, 1,699 push retries, worst commit waited 50 s | **14.1 s, 0 retries**, worst 0.85 s |
+| One commit published (upload, commit, land) | 60.6 ms (`git push`) | **9.8 ms** |
+| Fetch the tree (5,135 files) | 1.66 s (`git clone`) | **1.0–1.4 s** (`scn clone`) |
+| Status, nothing changed | 0.047 s | **0.04 s** |
+| Storage | **72 MB** | 102 MB |
+
+The trade-off: conflicts are decided per **file**. Two edits to different lines of the same file are a conflict (409) that the client resolves with `scn rebase`, where git's rebase would merge them. Mononoke makes the same choice. In two real repositories, 5–10% of commits shared a file with one landed in the previous 10 minutes, most of it generated translation files.
+
+## Quick start
+
+Build with Blood 0.0.26, or take `scion-linux-x86_64` and `scn-linux-x86_64` from the [releases](../../releases).
+
+```sh
+blood build scn.main -o scn          # one binary: client and server
+
+scn serve myrepo -p 8080              # serve a repository (created if missing)
+scn clone http://localhost:8080 work  # in another terminal
+cd work
+echo hello > hello.txt
+scn status                            # A hello.txt
+scn commit -m "add hello"             # a draft on the server; main does not move
+scn land                              # onto main, then pull
+scn log
+```
+
+If a land is refused because main changed the same files: `scn rebase`, fix the files marked `C` (main's version is under `.scn/theirs/`), then `scn commit` and `scn land` again.
+
+A running server describes itself and its whole API at `GET /llms.txt`.
+
+## How it works
+
+- **Changesets** list only the files that changed, like Mononoke's Bonsai changesets. A changeset's id is the BLAKE3 hash of a fixed encoding; a blob's id is the hash of its bytes.
+- **The log** (`log`) is append-only. Every landing appends one record and is synced before the server answers. Restarting replays it into an in-memory index.
+- **Blobs** live in one append-only pack (`blobs.pack`), zstd-compressed, as a delta from the previous version of the same path when that is smaller.
+- **Durability** is tested by cutting power at every disk operation of a landing and checking what a restart serves (912 cuts over HTTP), plus randomized commit, land and restart sequences.
+- **Specification:** what is reproduced from Mononoke and what is not is in [issue #11](../../issues/11).
+
+## Development
+
+```sh
+blood check && blood test && blood lint
+./scripts/check-comments.sh && ./scripts/check-size.sh
+```
+
+Conventions for people and agents are in [AGENTS.md](AGENTS.md); plans and work live in [GitHub issues](../../issues).
+
+## License
+
+MIT
