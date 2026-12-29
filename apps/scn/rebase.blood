@@ -63,6 +63,8 @@ pub fn rebase(dir: str) -> Rebased
         }
     }
     write_files(api.base, dir, take)?
+    for f in take { s.stamp(dir, f.path)? }
+    for p in out.deleted { s.stamps.remove(p) }
     write_files(api.base, theirs_root, keep_theirs)?
     out.updated.sort()
     out.deleted.sort()

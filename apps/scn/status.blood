@@ -30,11 +30,14 @@ pub fn diff(dir: str, s: State) -> Vec<Diff> needs { std.sys.Fs } fails { std.sy
     let known: Map<str, scion.File> = Map.new()
     for f in s.files { known.insert(f.path.clone(), f.clone()) }
     let out: Vec<Diff> = []
+    let since = saved_at(dir)?
     for path in walk(dir)? {
         let full = std.path.join(dir, path)
-        let id = scion.hex_id(std.sys.Fs.read(full)?)
         if known.get_view(path) is .Some(was) {
-            if was.blob != id || was.exec != is_exec(full)? { out.push(Diff { kind: .Modified, path: path.clone() }) }
+            let now = Stamp.of(std.sys.Fs.stat(full)?)
+            if !unchanged(s.stamps.get_cloned(path), now, since) {
+                if was.blob != scion.hex_id(std.sys.Fs.read(full)?) || was.exec != now.exec { out.push(Diff { kind: .Modified, path: path.clone() }) }
+            }
             known.remove(path)
         } else {
             out.push(Diff { kind: .Added, path: path.clone() })
@@ -61,10 +64,13 @@ pub fn commit(dir: str, message: str, author: str, time: u64) -> str
         if d.kind == .Deleted {
             changes.push(scion.Change { path: d.path.clone() })
             tree.remove(d.path)
+            s.stamps.remove(d.path)
         } else {
             let full = std.path.join(dir, d.path)
+            let seen = Stamp.of(std.sys.Fs.stat(full)?)
             let blob = api.put_blob(std.sys.Fs.read(full)?)?
-            let exec = is_exec(full)?
+            let exec = seen.exec
+            s.stamps.insert(d.path.clone(), seen)
             changes.push(scion.Change { path: d.path.clone(), blob: blob.clone(), exec })
             tree.insert(d.path.clone(), scion.File { path: d.path.clone(), blob, exec })
         }

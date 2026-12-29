@@ -56,3 +56,45 @@ test "a deletion is committed as a change with no blob" {
         assert [f.path.clone() for f in api.list(draft, .None)?] == ["b.txt"]
     }
 }
+
+test "a file is skipped only when it looks exactly as recorded and predates the saved state" {
+    let s = Stamp { size: 5, mtime: 100, inode: 7, exec: false }
+    for (recorded, now, saved_at, want) in [
+        (Option.Some(s), s, 200i64, true),
+        (.Some(s), s, 100, false),
+        (.Some(s), Stamp { mtime: 150, ..s }, 200, false),
+        (.Some(s), Stamp { size: 6, ..s }, 200, false),
+        (.Some(s), Stamp { inode: 8, ..s }, 200, false),
+        (.Some(s), Stamp { exec: true, ..s }, 200, false),
+        (.None, s, 200, false),
+    ] {
+        assert unchanged(recorded, now, saved_at) == want
+    }
+}
+
+test "on a real disk a clean clone needs no hashing and a same-size edit is still seen" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("scn-stamp")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let repo = tmp.join("r")?
+        let work = tmp.join("w")?
+        provide { scion.server.Live(repo), scion.Api.Http.App, http.Call.Loopback } {
+            let api = scion.Api.Http.Client { base: "http://local" }
+            seed(api, "a.txt", "aaaa")?
+            seed(api, "b.txt", "bbbb")?
+            clone(api, work)?
+            let s = load_state(work)?
+            assert s.stamps.len() == 2
+            let since = saved_at(work)?
+            for f in s.files {
+                assert unchanged(s.stamps.get_cloned(f.path), Stamp.of(std.sys.Fs.stat(std.path.join(work, f.path))?), since)
+            }
+            assert diff(work, s)?.is_empty()
+            std.sys.Fs.write(std.path.join(work, "a.txt"), std.bytes.of_str("AAAA"))?
+            let got = [d.path.clone() for d in diff(work, load_state(work)?)?]
+            assert got == ["a.txt"]
+            let _ = commit(work, "edit", "t", 1)?
+            assert diff(work, load_state(work)?)?.is_empty()
+        }
+    }
+}
