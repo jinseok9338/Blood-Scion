@@ -6,13 +6,41 @@ test "a pack record header reads back, and anything else is not a header" {
     for (b, want) in [("", ""), (base.clone(), base.clone())] {
         let rec = pack_record(id, b, [1, 2, 3])
         assert rec.len() == PACK_HEADER + 3
-        assert read_pack_header(rec.view_of()) == .Some((id.clone(), want.clone(), 3))
+        assert read_pack_header(rec.view_of()) == .Some((id.clone(), want.clone(), 3u64, PACK_HEADER))
     }
     let bad = pack_record(id, "", [])
     let bytes = bad.view_of().to_vec()
     bytes[0] = 'X'
     assert read_pack_header(bytes) == .None
     assert read_pack_header(std.bytes.of_str("SPK1")) == .None
+    assert read_pack_header(std.bytes.of_str("SPK2")) == .None
+}
+
+/// A record as packs written before `SPK2` hold it: ids in hex.
+priv fn record_v1(id: str, base: str, stored: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(PACK_HEADER_V1 + stored.len())
+    out.push_str("SPK1")
+    out.push_str(id)
+    out.push_byte(if base.is_empty() { 0 } else { 1 })
+    out.push_str(if base.is_empty() { std.text.repeat("0", 64) } else { base })
+    out.push_u64_le(stored.len())
+    out.push_bytes(stored)
+    out.view_of().to_vec()
+}
+
+test "a pack written with hex ids still opens, and new blobs go after it" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+        let old = std.bytes.of_str("written by an older server")
+        let id = hex_id(old)
+        std.sys.Fs.make_dir_all("/r")?
+        std.sys.Fs.write("/r/blobs.pack", record_v1(id, "", pack_blob(old)))?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert std.bytes.to_str(r.get_blob(id)?)? == "written by an older server"
+        let new = r.put_blob(std.bytes.of_str("written now"), "")?
+        assert std.bytes.to_str(r.get_blob(new)?)? == "written now"
+        assert std.sys.Fs.read("/r/blobs.pack")?.len() == PACK_HEADER_V1 + pack_blob(old).len() + PACK_HEADER + pack_blob(std.bytes.of_str("written now")).len()
+    }
 }
 
 test "reopening finds packed blobs, and a torn pack tail is set aside" {

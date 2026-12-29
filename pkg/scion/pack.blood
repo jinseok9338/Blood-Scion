@@ -1,12 +1,15 @@
 /// Blobs on disk: appended to one pack file, found through a table rebuilt from it at start.
 namespace scion
 
-priv const PACK_MAGIC: str = "SPK1"
-pub const PACK_HEADER: u64 = 141
+priv const PACK_MAGIC: str = "SPK2"
+/// Bytes before the stored bytes of a record written now.
+pub const PACK_HEADER: u64 = 77
+priv const PACK_MAGIC_V1: str = "SPK1"
+/// Bytes before the stored bytes of a record written before ids were stored as bytes.
+pub const PACK_HEADER_V1: u64 = 141
 
 /// The most deltas one read may have to undo before it reaches a whole blob.
 pub const MAX_DELTA_DEPTH: u64 = 20
-priv const NO_BASE: str = "0000000000000000000000000000000000000000000000000000000000000000"
 
 /// Where one blob's stored bytes sit in the pack. `base` is the blob a delta is stored against, "" for a whole one.
 pub struct PackEntry {
@@ -17,27 +20,41 @@ pub struct PackEntry {
     pub depth: u64
 }
 
-/// One pack record: `SPK1`, the id, 0 for a whole blob or 1 for a delta, the base id (zeros for a
-/// whole blob), the stored length as 8 bytes little-endian, then the stored bytes.
+/// One pack record: `SPK2`, the id's 32 bytes, 0 for a whole blob or 1 for a delta, the base id's
+/// 32 bytes (zeros for a whole blob), the stored length as 8 bytes little-endian, then the stored bytes.
 pub fn pack_record(id: str, base: str, stored: [u8]) -> std.bytes.Bytes requires is_id(id) && (base.is_empty() || is_id(base)) {
     let out = std.bytes.Bytes.with_capacity(PACK_HEADER + stored.len())
     out.push_str(PACK_MAGIC)
-    out.push_str(id)
+    push_raw_id(mut out, id)
     out.push_byte(if base.is_empty() { 0 } else { 1 })
-    out.push_str(if base.is_empty() { NO_BASE } else { base })
+    if base.is_empty() { for _ in 0..32 { out.push_byte(0) } } else { push_raw_id(mut out, base) }
     out.push_u64_le(stored.len())
     out.push_bytes(stored)
     out
 }
 
-/// The id, base and stored length a record header names, or `.None` when `head` is not one.
-pub fn read_pack_header(head: [u8]) -> Option<(str, str, u64)> {
-    if head.len() < PACK_HEADER || head[0..4] != std.bytes.of_str(PACK_MAGIC) { return .None }
+/// Appends the 32 bytes the 64 hex digits of `id` spell.
+priv fn push_raw_id(mut out: std.bytes.Bytes, id: str) requires is_id(id) {
+    for i in 0..32 {
+        out.push_byte(std.enc.HEX_VALUES[id.byte(2 * i).to_u64()] * 16 + std.enc.HEX_VALUES[id.byte(2 * i + 1).to_u64()])
+    }
+}
+
+/// The id, base, stored length and header size a record header names, or `.None` when `head`
+/// does not start with one. Reads records written in either format.
+pub fn read_pack_header(head: [u8]) -> Option<(str, str, u64, u64)> {
+    if head.len() >= PACK_HEADER && head[0..4] == std.bytes.of_str(PACK_MAGIC) {
+        let kind = head[36]
+        if kind > 1 { return .None }
+        let base = if kind == 0 { "" } else { std.enc.hex_str(head[37..69]) }
+        return .Some((std.enc.hex_str(head[4..36]), base, std.bytes.load_u64_le(head, 69), PACK_HEADER))
+    }
+    if head.len() < PACK_HEADER_V1 || head[0..4] != std.bytes.of_str(PACK_MAGIC_V1) { return .None }
     let id = std.bytes.to_str(head[4..68]) ?? ""
     let kind = head[68]
     let base = std.bytes.to_str(head[69..133]) ?? ""
     if !is_id(id) || kind > 1 || !is_id(base) { return .None }
-    .Some((id, if kind == 0 { "" } else { base }, std.bytes.load_u64_le(head, 133)))
+    .Some((id, if kind == 0 { "" } else { base }, std.bytes.load_u64_le(head, 133), PACK_HEADER_V1))
 }
 
 /// Reads record headers from the start of the pack until one is missing, malformed or cut short.
@@ -47,11 +64,12 @@ pub fn scan_pack(pack: std.os.Fd, key: std.crypto.SipKey) -> (std.SecureMap<str,
     let size = std.sys.Fs.size(pack)?
     let at: u64 = 0
     while size - at >= PACK_HEADER {
-        let .Some((id, base, len)) = read_pack_header(std.sys.Fs.read_exact_at(pack, at, PACK_HEADER)?) else { break }
-        if size - at - PACK_HEADER < len { break }
+        let ask = std.num.min(PACK_HEADER_V1, size - at)
+        let .Some((id, base, len, head)) = read_pack_header(std.sys.Fs.read_exact_at(pack, at, ask)?) else { break }
+        if size - at - head < len { break }
         let depth = if base.is_empty() { 0 } else { (table.get_cloned(base) ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }).depth + 1 }
-        table.insert(id, PackEntry { offset: at + PACK_HEADER, len, base, depth })
-        at = at + PACK_HEADER + len
+        table.insert(id, PackEntry { offset: at + head, len, base, depth })
+        at = at + head + len
     }
     (table, at)
 }
@@ -163,7 +181,7 @@ priv fn write_record(fd: std.os.Fd, at: u64, id: str, base: str, bytes: [u8], di
     let _ = finish(move e, mut out)
     written += write_all_at(fd, body + written, out)?
     let head = pack_record(id, base, [])
-    for i in 0..8 { head.set(133 + i, ((written >> (8 * i)) & 255).to_u8()) }
+    for i in 0..8 { head.set(PACK_HEADER - 8 + i, ((written >> (8 * i)) & 255).to_u8()) }
     let _ = write_all_at(fd, at, head.view_of())?
     written
 }
@@ -223,9 +241,9 @@ priv fn Repo.read_blob(r: Repo, id: str, depth: u64) -> Option<Vec<u8>> needs { 
 priv fn fetch_record(id: str) -> Option<(Vec<u8>, str, str)> needs { BlobStore } fails { Damaged, Broken } requires is_id(id) {
     let at = "blob store: $id"
     let .Some(rec) = BlobStore.get(id)? else { return .None }
-    let .Some((named, base, len)) = read_pack_header(rec) else { fail Damaged { id: id.clone(), at } }
-    if named != id || rec.len() - PACK_HEADER != len { fail Damaged { id: id.clone(), at } }
-    .Some((rec[PACK_HEADER..rec.len()].to_vec(), "$base", at))
+    let .Some((named, base, len, head)) = read_pack_header(rec) else { fail Damaged { id: id.clone(), at } }
+    if named != id || rec.len() - head != len { fail Damaged { id: id.clone(), at } }
+    .Some((rec[head..rec.len()].to_vec(), "$base", at))
 }
 
 /// The bytes a delta against `base` decodes to, checked against `id`.

@@ -83,7 +83,7 @@ pub fn s3_call(c: S3Config, method: http.Method, path: str, query: str, move bod
             .with_header("x-amz-date", amz_date)?
             .with_header("authorization", auth)?
             .with_bytes_body(move body)
-            .with_max_response_bytes(MAX_BLOB + PACK_HEADER)
+            .with_max_response_bytes(MAX_BLOB + PACK_HEADER_V1)
         http.Call.execute(req)?
     } catch {
         http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail Broken { kind: .StoreFailed, detail: "s3: bad request header" },
