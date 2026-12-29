@@ -40,6 +40,7 @@
 - 테스트 이름은 동작과 기대 결과를 적은 문장이다.
 - 반복되는 테스트는 표(배열 + `for`)로 만든다.
 - 디스크는 `std.sys.MemFs`, 전원 차단은 `std.sim.SimDisk` + `std.sys.SimFs` 로 시험한다.
+- 무작위 시험은 `test "..." (seed: u64, mut t: std.Tape)` 로 쓴다. CI 는 8개 seed, 로컬에서 깊게 볼 때는 `blood test -k '<이름>' --seeds 500`. 실패하면 나오는 `--replay` 토큰으로 그대로 재현한다.
 
 ## 문서
 
@@ -56,13 +57,14 @@
 ## 커밋 전
 
 ```sh
+blood check
 blood test
 blood lint
 ./scripts/check-comments.sh
 ./scripts/check-size.sh
 ```
 
-넷 다 통과해야 한다. `blood-lint.json` 의 `unwired_export` 허용은 서버 `main` 이 생기면 지운다.
+다섯 다 통과해야 한다. `blood test` 는 테스트가 닿지 않는 코드(예: `main`)를 건너뛸 수 있어서 `blood check` 가 따로 필요하다. `blood-lint.json` 의 `unwired_export` 허용은 서버 `main` 이 생기면 지운다.
 
 ## PR
 
