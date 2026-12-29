@@ -1,0 +1,22 @@
+namespace scion
+
+/// `scion <repo dir> [port]`. Listens on every address so a container can expose it.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { http.RouteConflict } {
+    let args = std.os.args()
+    let port = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 8080 }
+    if args.is_empty() || port == 0 || port > 65535 {
+        std.sys.Stdio.eprintln("usage: scion <repo dir> [port]")
+        return 2
+    }
+    try {
+        provide { std.sys.Host, Api.Live(args[0]), Api.Http.App } {
+            std.sys.Stdio.eprintln("scion: serving ${args[0]} on :$port")
+            http.serve_with(port.to_u16(), http.ServeOptions { addr: http.ANY_ADDR }, { _ => .Continue })?
+        }
+        0
+    } catch {
+        Refused { why, .. } => { std.sys.Stdio.eprintln("scion: $why"); 1 },
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("scion: $path: $kind"); 1 },
+        _ => ?,
+    }
+}

@@ -58,7 +58,9 @@ pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs } fails { std.sys.IoError,
     let path = std.path.join(dir, "log")
     let log = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move log)
-    std.sys.Fs.lock(log, std.os.FlockMode.ExclusiveNonBlocking)?
+    std.sys.Fs.lock(log, std.os.FlockMode.ExclusiveNonBlocking) catch {
+        std.sys.IoError { .. } => fail Refused { why: "$dir is already open in another process" },
+    }
     let bytes = std.sys.Fs.read(path)?
     let (index, end) = replay(bytes)?
     if end < bytes.len() {
