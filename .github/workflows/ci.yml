@@ -52,7 +52,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.next }}
         run: |
-          printf 'namespace scion_server\n\npub const VERSION: str = "%s"\n' "$VERSION" > apps/scion-server/version.blood
+          printf 'namespace scion.server\n\npub const VERSION: str = "%s"\n' "$VERSION" > pkg/scion/server/version.blood
           blood build scion_server.main -o scion-linux-x86_64
           blood build scn.main -o scn-linux-x86_64
           gh release create "v$VERSION" scion-linux-x86_64 scn-linux-x86_64 --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes

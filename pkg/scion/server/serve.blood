@@ -1,0 +1,12 @@
+namespace scion.server
+
+/// Serves the repository in `dir` on every address at `port` until the process stops.
+pub fn serve(dir: str, port: u16)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen, http.RouteConflict }
+{
+    provide { Live(dir), scion.Api.Http.App } {
+        let options = http.ServeOptions { addr: http.ANY_ADDR, config: http.Config { max_body: scion.MAX_BLOB } }
+        http.serve_with(port, options, { _ => .Continue })?
+    }
+}

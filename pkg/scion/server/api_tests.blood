@@ -1,4 +1,4 @@
-namespace scion_server
+namespace scion.server
 
 priv fn landed_edit(r: scion.Repo, parent: str, path: str, text: str) -> str
     needs { std.sys.Fs }
