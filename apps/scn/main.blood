@@ -33,6 +33,15 @@ pub enum Command {
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
     },
+    /// Lists main's changesets, newest first, optionally only those touching one path.
+    Log {
+        @cli.Command(positional: true, help: "Only changes to this path", default: "")
+        path: str,
+        @cli.Command(short: "n", help: "How many to show", default: "20")
+        limit: u64,
+        @cli.Command(short: "C", help: "Working copy", default: ".")
+        dir: str,
+    },
 }
 
 pub fn run(cmd: Command)
@@ -59,6 +68,12 @@ pub fn run(cmd: Command)
             show_pulled(pulled)?
         },
         .Pull { dir } => show_pulled(pull(dir)?)?,
+        .Log { path, limit, dir } => {
+            let api = scion.Api.Http.Client { base: load_state(dir)?.server.clone() }
+            for l in api.log(if path.is_empty() { .None } else { .Some(path.clone()) }, .Some(limit))? {
+                std.sys.Stdio.write_out(std.bytes.of_str("${l.id[0..12]} ${l.author}: ${l.message}\n"))?
+            }
+        },
     }
 }
 

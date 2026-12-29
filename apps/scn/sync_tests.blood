@@ -65,3 +65,10 @@ test "pull refuses unlanded drafts and local edits main also changed, and applie
         assert nothing
     }
 }
+
+test "log on the command line names the path, the limit and the working copy" {
+    let cmd = cli.parse<Command>(["log", "src/a.txt", "-n", "5", "-C", "/w"])?
+    assert cmd is .Log { path, limit, dir } && path == "src/a.txt" && limit == 5 && dir == "/w"
+    let bare = cli.parse<Command>(["log"])?
+    assert bare is .Log { path, limit, dir } && path == "" && limit == 20 && dir == "."
+}
