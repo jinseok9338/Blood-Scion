@@ -47,7 +47,7 @@
 - 테스트 이름은 동작과 기대 결과를 적은 문장이다.
 - 반복되는 테스트는 표(배열 + `for`)로 만든다.
 - 디스크는 `std.sys.MemFs`, 전원 차단은 `std.sim.SimDisk` + `std.sys.SimFs` 로 시험한다.
-- blob 저장소는 `BlobStore.Mem` 으로, S3 layer 는 실제 S3 호환 서버(`scripts/s3-test-server.sh`)로 시험한다.
+- 저장소는 `BlobStore.Mem`·`LogStore.Mem` 으로, S3·Postgres layer 는 실제 서버(`scripts/test-services.sh`)로 시험한다.
 - 무작위 시험은 `test "..." (seed: u64, mut t: std.Tape)` 로 쓴다. CI 는 8개 seed, 로컬에서 깊게 볼 때는 `blood test -k '<이름>' --seeds 500`. 실패하면 나오는 `--replay` 토큰으로 그대로 재현한다.
 
 ## 문서
@@ -66,14 +66,14 @@
 
 ```sh
 blood check
-./scripts/s3-test-server.sh
+./scripts/test-services.sh
 blood test
 blood lint
 ./scripts/check-comments.sh
 ./scripts/check-size.sh
 ```
 
-다섯 다 통과해야 한다. `s3-test-server.sh` 는 `blood test` 의 S3 시험이 쓰는 SeaweedFS 를 Docker 로 `127.0.0.1:19000` 에 띄운다. `blood test` 는 테스트가 닿지 않는 코드(예: `main`)를 건너뛸 수 있어서 `blood check` 가 따로 필요하다.
+다섯 다 통과해야 한다. `test-services.sh` 는 `blood test` 의 저장소 시험이 쓰는 SeaweedFS(`127.0.0.1:19000`)와 PostgreSQL(`127.0.0.1:15432`)을 Docker 로 띄운다. `blood test` 는 테스트가 닿지 않는 코드(예: `main`)를 건너뛸 수 있어서 `blood check` 가 따로 필요하다.
 
 ## PR
 

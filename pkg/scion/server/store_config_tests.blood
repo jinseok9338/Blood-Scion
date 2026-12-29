@@ -26,3 +26,10 @@ test "a server keeping blobs in S3 still answers an upload and gives the bytes b
     }
     }
 }
+
+test "the log goes to PostgreSQL only when SCION_PG_URL is set, under SCION_PG_REPO or main" {
+    assert pg_from_env([("SCION_PG_REPO", "x")]) is .None
+    let p = pg_from_env([("SCION_PG_URL", "postgres://h/db")]) ?? fail std.NotFound {}
+    assert p.url == "postgres://h/db" && p.repo == "main"
+    assert (pg_from_env([("SCION_PG_URL", "postgres://h/db"), ("SCION_PG_REPO", "web")]) ?? fail std.NotFound {}).repo == "web"
+}

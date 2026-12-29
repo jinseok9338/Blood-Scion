@@ -13,7 +13,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { http.RouteConfl
         std.sys.Stdio.eprintln("scion ${scion.server.VERSION}: serving ${args[0]} on :$port")
         let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
         provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
-            scion.server.serve(args[0], port.to_u16(), store)?
+            scion.server.serve(args[0], port.to_u16(), store, scion.server.pg_from_env(std.sys.Env.vars()))?
         }
         0
     } catch {

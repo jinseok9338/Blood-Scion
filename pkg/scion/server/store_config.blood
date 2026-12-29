@@ -23,3 +23,23 @@ pub fn s3_from_env(vars: Vec<(str, str)>) -> Option<scion.S3Config> fails { BadC
         secret: get.get_cloned("SCION_S3_SECRET_KEY") ?? "",
     })
 }
+
+/// Where the log is kept besides the local disk: a PostgreSQL database and the name the
+/// repository's records go under there.
+pub struct PgConfig {
+    pub url: str
+    pub repo: str
+}
+
+/// From `SCION_PG_URL` and `SCION_PG_REPO` (default `main`). `.None` when `SCION_PG_URL` is not
+/// set: the log stays on the local disk only.
+pub fn pg_from_env(vars: Vec<(str, str)>) -> Option<PgConfig> {
+    let url = ""
+    let repo = "main"
+    for (k, v) in vars {
+        if k == "SCION_PG_URL" { url = v.clone() }
+        if k == "SCION_PG_REPO" && !v.is_empty() { repo = v.clone() }
+    }
+    if url.is_empty() { return .None }
+    .Some(PgConfig { url, repo })
+}
