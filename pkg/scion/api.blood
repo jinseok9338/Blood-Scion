@@ -29,10 +29,12 @@ pub service Api {
     @http.body(ids)
     fn get_blobs(ids: Vec<str>) -> http.Response fails { std.sys.IoError, http.Answered }
 
-    /// Stores a draft changeset, sent as JSON, and returns its id. Nothing on main moves.
+    /// Stores a draft changeset, sent as JSON, and returns its id. Nothing on main moves. A server
+    /// that takes tokens records the token's name as `author`, whatever was sent.
     @http.post(path: "/changesets", status: 201)
     @http.body(c)
-    fn commit(c: Changeset) -> str fails { std.sys.IoError, http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn commit(c: Changeset, authorization: Option<str>) -> str fails { std.sys.IoError, http.Answered }
 
     /// Puts draft `id` and its unlanded parent drafts on main, all or nothing.
     @http.post(path: "/land/{id}")

@@ -4,7 +4,7 @@ priv fn seed(api: scion.Api.Http.Client, path: str, text: str) needs { http.Call
     let blob = api.put_blob(std.bytes.of_str(text), .None)?
     let draft = api.commit(scion.Changeset {
         parent: api.head()?, author: "t", message: "add $path", time: 1, changes: [scion.Change { path: path.clone(), blob }],
-    })?
+    }, .None)?
     let _ = api.land(draft)?
 }
 
@@ -14,7 +14,7 @@ test "the command line names the subcommand and its arguments" {
 }
 
 test "clone writes main's files and remembers where they came from" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         seed(api, "README.md", "hello")?
         seed(api, "src/a/b.txt", "deep")?
@@ -28,7 +28,7 @@ test "clone writes main's files and remembers where they came from" {
 }
 
 test "an empty repository clones to an empty working copy, and cloning twice is refused" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         clone(api, "/w")?
         assert load_state("/w")?.base == ""
@@ -38,7 +38,7 @@ test "an empty repository clones to an empty working copy, and cloning twice is 
 }
 
 test "a path that would leave the working copy is never written" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str("x"), .None)?
         let refused = try { write_files("http://local", "/w", [scion.File { path: "../escape", blob }])?; false } catch { Refused { kind, .. } => kind == .UnsafePath, _ => ? }
@@ -54,7 +54,7 @@ test "a refusal from the server is shown by its reason" {
 }
 
 test "commands find the working copy from any folder inside it, and say how to make one" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         clone(api, "/w")?
         std.sys.Fs.make_dir_all("/w/src/deep")?
@@ -80,7 +80,7 @@ test "a blob over the generated client's 8 MiB cap still downloads whole" {
             defer scion.Repo.close(move r)
             r.put_blob(big, "")?
         }
-        provide { scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        provide { scion.server.Identity.Anyone, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
             write_files("http://local", "/w", [scion.File { path: "big.bin", blob: id.clone() }, scion.File { path: "copy/big.bin", blob: id }])?
             assert std.sys.Fs.read("/w/big.bin")? == big && std.sys.Fs.read("/w/copy/big.bin")? == big
         }
@@ -100,7 +100,7 @@ test "more files than one batch request may name arrive over several requests" {
             for i in 0..10 { files.push(scion.File { path: "f/$i", blob: r.put_blob(std.bytes.of_str("$i"), "")? }) }
         }
         files.push(scion.File { path: "again/0", blob: files[0].blob.clone() })
-        provide { scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        provide { scion.server.Identity.Anyone, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
             write_files_by("http://local", "/w", files, 3)?
             for i in 0..10 { assert std.sys.Fs.read_text("/w/f/$i")? == "$i" }
             assert std.sys.Fs.read_text("/w/again/0")? == "0"

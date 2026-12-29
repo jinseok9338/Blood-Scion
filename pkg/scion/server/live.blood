@@ -4,7 +4,7 @@ namespace scion.server
 pub const LOG_LIMIT: u64 = 100
 
 /// Serves the repository in `dir`, which only this process may open.
-pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore } fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen } {
+pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore, Identity } fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen } {
     let repo: scion.Repo = scion.Repo.open(dir)?
     defer scion.Repo.close(move repo)
 
@@ -52,8 +52,10 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
         http.Response.bytes(200, std.bytes.Bytes.into_vec(move out))
     }
 
-    fn commit(c: scion.Changeset) -> str fails { std.sys.IoError, http.Answered } {
-        repo.commit(c.clone()) catch {
+    fn commit(c: scion.Changeset, authorization: Option<str>) -> str fails { std.sys.IoError, http.Answered } {
+        let sent = c.clone()
+        if Identity.of(authorization) is .Some(name) { sent.author = name.clone() }
+        repo.commit(move sent) catch {
             scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
             scion.Missing { kind, name } => fail answer(404, scion.Missing { kind, name }.problem()),
             scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()),

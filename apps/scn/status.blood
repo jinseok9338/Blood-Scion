@@ -92,7 +92,7 @@ pub fn commit(dir: str, message: str, author: str, time: u64) -> str
         }
     }
     let parent = if s.drafts.is_empty() { s.base.clone() } else { s.drafts[s.drafts.len() - 1].clone() }
-    let id = api.commit(scion.Changeset { parent, author: author.clone(), message: message.clone(), time, changes })?
+    let id = api.commit(scion.Changeset { parent, author: author.clone(), message: message.clone(), time, changes }, .None)?
     s.drafts.push(id.clone())
     s.files = [f.clone() for f in tree.values_view()]
     s.files.sort_by { a, b => a.path.cmp(b.path) }

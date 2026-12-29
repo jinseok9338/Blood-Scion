@@ -41,3 +41,22 @@ test "new tokens are long, url-safe and different every time" {
         for b in std.bytes.of_str(a) { assert (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' }
     }
 }
+
+priv fn author_of_commit(claimed: str, authorization: Option<str>) -> str needs { std.sys.Fs, scion.BlobStore, scion.LogStore, Identity, std.sys.Random } fails { std.sys.IoError, http.ClientError, scion.Broken, scion.AlreadyOpen } {
+    provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        let blob = api.put_blob(std.bytes.of_str(claimed), .None)?
+        let head = api.land(api.commit(scion.Changeset { parent: api.head()?, author: claimed.clone(), message: "m", time: 1, changes: [scion.Change { path: claimed.clone(), blob }] }, authorization)?)?.head
+        let line = api.log(.None, .Some(1))?
+        assert line[0].id == head
+        line[0].author.clone()
+    }
+}
+
+test "with tokens a commit is recorded under the token's name, whatever author it claims" {
+    let t = Tokens.parse(token_line("scn_alice", Role.Write, "alice", 9_999_999_999))?
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem } {
+        provide { Identity.FromTokens(t) } { assert author_of_commit("mallory", .Some("Bearer scn_alice"))? == "alice" }
+        provide { Identity.Anyone } { assert author_of_commit("bob", .None)? == "bob" }
+    }
+}
