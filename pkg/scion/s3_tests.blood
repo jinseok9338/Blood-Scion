@@ -4,11 +4,20 @@ priv fn test_bucket() -> S3Config {
     S3Config { endpoint: "http://127.0.0.1:19000", bucket: "scion-test", zone: "us-east-1", access: "scion", secret: "scion-secret" }
 }
 
-test "the signature matches the GET Object example in the AWS Signature Version 4 docs" {
-    let c = S3Config { endpoint: "", bucket: "examplebucket", zone: "us-east-1", access: "AKIAIOSFODNN7EXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
+test "signatures match the ones botocore 1.45.9 computes for the same requests" {
     let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    let auth = sigv4(c, "GET", "examplebucket.s3.amazonaws.com", "/test.txt", [("range", "bytes=0-9"), ("x-amz-content-sha256", empty.clone()), ("x-amz-date", "20130524T000000Z")], empty, "20130524T000000Z")
-    assert auth == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+    let aws = S3Config { endpoint: "", bucket: "examplebucket", zone: "us-east-1", access: "AKIAIOSFODNN7EXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
+    let cases = [
+        (aws, "GET", "examplebucket.s3.amazonaws.com", "/test.txt", "20130524T000000Z", "bytes=0-9",
+            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"),
+        (test_bucket(), "PUT", "127.0.0.1:19001", "/scion-test", "20261229T094622Z", "",
+            "AWS4-HMAC-SHA256 Credential=scion/20261229/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=c9389825b68c192dabbaace305c2a0d9770df3eae9fe2270e9f509b8f4d6fe8b"),
+    ]
+    for (c, method, host, path, at, range, want) in cases {
+        let headers: Vec<(str, str)> = [("x-amz-content-sha256", empty.clone()), ("x-amz-date", at.clone())]
+        if !range.is_empty() { headers.push(("range", range.clone())) }
+        assert sigv4(c, method, host, path, headers, empty, at) == want
+    }
 }
 
 test "blobs read back from an S3 bucket after the local pack is lost" {
