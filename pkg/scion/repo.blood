@@ -65,9 +65,11 @@ priv fn replay(log: [u8], key: std.crypto.SipKey) -> (Index, u64, u64) fails { B
 /// Copies a dropped log tail to `log.torn.<offset>` before cutting it, in case the disk went bad after a sync.
 pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, Broken, AlreadyOpen } {
     std.sys.Fs.make_dir_all(std.path.join(dir, "blobs"))?
-    let spool = std.path.join(dir, "spool")
-    if std.sys.Fs.exists(spool)? { std.sys.Fs.remove_tree(spool)? }
-    std.sys.Fs.make_dir_all(spool)?
+    for kept in ["spool", "uploads"] {
+        let path = std.path.join(dir, kept)
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove_tree(path)? }
+        std.sys.Fs.make_dir_all(path)?
+    }
     let path = std.path.join(dir, "log")
     let log = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move log)

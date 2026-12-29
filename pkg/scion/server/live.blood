@@ -18,12 +18,43 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
         repo.log(path ?? "", std.num.min(limit ?? LOG_LIMIT, LOG_LIMIT))
     }
 
-    // shortcut: each upload is held whole in memory, stream it to disk when concurrent large uploads matter.
+    // shortcut: a blob sent here is held whole in memory, so clients send blobs over UPLOAD_PART through /uploads; cap this route at UPLOAD_PART once every client does.
     fn put_blob(data: [u8], base: Option<str>) -> str fails { std.sys.IoError, http.Answered } {
         repo.put_blob(data, base ?? "") catch {
             scion.Invalid { kind, paths } => fail answer("put_blob", 400, scion.Invalid { kind, paths }.problem()),
             scion.Broken { kind, at, detail } => fail answer_broken("put_blob", kind, at, detail),
             std.sys.IoError { kind, path } => fail internal("put_blob", "${std.text.show(kind)} $path"),
+        }
+    }
+
+    fn start_upload() -> str fails { http.Answered } {
+        repo.start_upload() catch {
+            scion.Invalid { kind, paths } => fail answer("start_upload", 400, scion.Invalid { kind, paths }.problem()),
+            std.sys.IoError { kind, path } => fail internal("start_upload", "${std.text.show(kind)} $path"),
+        }
+    }
+
+    fn upload_part(id: str, data: [u8], offset: u64) -> u64 fails { http.Answered } {
+        repo.upload_part(id, offset, data) catch {
+            scion.Invalid { kind, paths } => fail answer("upload_part", 400, scion.Invalid { kind, paths }.problem()),
+            scion.Missing { kind, name } => fail answer("upload_part", 404, scion.Missing { kind, name }.problem()),
+            std.sys.IoError { kind, path } => fail internal("upload_part", "${std.text.show(kind)} $path"),
+        }
+    }
+
+    fn upload_size(id: str) -> u64 fails { http.Answered } {
+        repo.upload_size(id) catch {
+            scion.Missing { kind, name } => fail answer("upload_size", 404, scion.Missing { kind, name }.problem()),
+            std.sys.IoError { kind, path } => fail internal("upload_size", "${std.text.show(kind)} $path"),
+        }
+    }
+
+    fn finish_upload(id: str, base: Option<str>) -> str fails { http.Answered } {
+        repo.finish_upload(id, base ?? "") catch {
+            scion.Invalid { kind, paths } => fail answer("finish_upload", 400, scion.Invalid { kind, paths }.problem()),
+            scion.Missing { kind, name } => fail answer("finish_upload", 404, scion.Missing { kind, name }.problem()),
+            scion.Broken { kind, at, detail } => fail answer_broken("finish_upload", kind, at, detail),
+            std.sys.IoError { kind, path } => fail internal("finish_upload", "${std.text.show(kind)} $path"),
         }
     }
 
