@@ -71,3 +71,26 @@ priv fn Index.alive(x: Index, name: str, over: Map<str, bool>, delta: Map<str, i
     let file = over.lookup(name) ?? x.at(name, x.main.len()).is_some()
     file || (x.dirs.lookup(name) ?? 0).to_i64() + (delta.lookup(name) ?? 0) > 0
 }
+
+/// One draft and the main id it became.
+@derive(std.Json, Eq, Show)
+pub struct Landing {
+    pub draft: str
+    pub id: str
+}
+
+/// What a land answers: main now, and every draft of the stack that is on main.
+@derive(std.Json, Eq, Show)
+pub struct Landed {
+    pub head: str
+    pub landed: Vec<Landing>
+}
+
+/// Oldest first. Landed parents count too, so a repeated land answers the same.
+pub fn Index.landings(x: Index, id: str) -> Vec<Landing> fails { Missing } {
+    let out: Vec<Landing> = []
+    for d in x.chain(id)?.drafts {
+        if x.landed.get_view(d) is .Some(pos) { out.push(Landing { draft: d.clone(), id: x.main_ids[pos - 1].clone() }) }
+    }
+    out
+}
