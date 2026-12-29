@@ -57,7 +57,7 @@ pub enum Command {
 }
 
 pub fn run(cmd: Command)
-    needs { http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random }
+    needs { http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots }
     fails {
         http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused,
         scion.Broken, scion.AlreadyOpen, http.RouteConflict, scion.server.BadConfig,
@@ -67,7 +67,7 @@ pub fn run(cmd: Command)
         .Serve { dir, port } => {
             std.sys.Fs.make_dir_all(dir)?
             std.sys.Stdio.eprintln("scn ${scion.server.VERSION}: serving $dir on http://localhost:$port (clone it with scn clone http://localhost:$port <dir>)")
-            scion.server.serve(dir, port, scion.server.s3_from_env(std.sys.Env.vars())?)?
+            scion.server.serve(dir, port, scion.server.s3_from_env(std.sys.Env.vars())?, scion.server.pg_from_env(std.sys.Env.vars()))?
         },
         .Clone { server, dir } => clone(scion.Api.Http.Client { base: server.clone() }, dir)?,
         .Status { dir } => {
