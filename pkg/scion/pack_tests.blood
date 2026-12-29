@@ -20,7 +20,7 @@ test "reopening finds packed blobs, and a torn pack tail is set aside" {
         let a = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
-            r.put_blob(std.bytes.of_str("first"))?
+            r.put_blob(std.bytes.of_str("first"), "")?
         }
         let size = {
             let fd = std.sys.Fs.open("/r/blobs.pack", .ReadWrite)?
@@ -33,7 +33,7 @@ test "reopening finds packed blobs, and a torn pack tail is set aside" {
         defer Repo.close(move r)
         assert r.get_blob(a)? == std.bytes.of_str("first")
         assert torn_tails("/r")? == ["/r/blobs.pack.torn.$size"]
-        let b = r.put_blob(std.bytes.of_str("second"))?
+        let b = r.put_blob(std.bytes.of_str("second"), "")?
         assert r.get_blob(b)? == std.bytes.of_str("second")
         assert std.sys.Fs.read("/r/blobs.pack")?.len() > size
     }
@@ -49,6 +49,48 @@ test "blobs stored one file each by older versions are still read" {
         defer Repo.close(move r)
         assert r.has_blob(id)?
         assert r.get_blob(id)? == bytes
-        assert r.put_blob(bytes)? == id
+        assert r.put_blob(bytes, "")? == id
+    }
+}
+
+/// About 6 KB that zstd alone shrinks little, differing from the previous version by one line.
+priv fn version(n: u64) -> Vec<u8> {
+    let text = ""
+    for i in 0..300 { text.push("line $i ${(i * 7919 + 104729) % 1000003} ${(i * 31337) % 65521}\n") }
+    text.push("version $n\n")
+    std.bytes.of_str(text)
+}
+
+test "a blob stored as a delta reads back whole, before and after a restart, and stays small" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let ids: Vec<str> = []
+        let before: u64 = 0
+        {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            ids.push(r.put_blob(version(0), "")?)
+            before = std.sys.Fs.read("/r/blobs.pack")?.len()
+            for n in 1..30 { ids.push(r.put_blob(version(n), ids[ids.len() - 1])?) }
+            for n in 0..30 { assert r.get_blob(ids[n])? == version(n) }
+            assert r.state.with { mut s => s.packed.get_cloned(ids[1]) }.is_some()
+        }
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        for n in 0..30 { assert r.get_blob(ids[n])? == version(n) }
+        let depths = r.state.with { mut s => [(s.packed.get_cloned(id) ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }).depth for id in ids] }
+        assert depths[1] == 1 && depths[20] == 20 && depths[21] == 0 && depths[22] == 1
+        let grown = std.sys.Fs.read("/r/blobs.pack")?.len() - before
+        assert grown < 29 * before / 4
+    }
+}
+
+test "a hint that names nothing useful is ignored" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        for hint in ["", "nope", std.text.repeat("0", 64)] {
+            let id = r.put_blob(std.bytes.of_str("hinted $hint"), hint)?
+            assert r.get_blob(id)? == std.bytes.of_str("hinted $hint")
+        }
     }
 }

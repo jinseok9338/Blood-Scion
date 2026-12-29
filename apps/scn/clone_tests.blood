@@ -1,7 +1,7 @@
 namespace scn
 
 priv fn seed(api: scion.Api.Http.Client, path: str, text: str) needs { http.Call } fails { http.ClientError } {
-    let blob = api.put_blob(std.bytes.of_str(text))?
+    let blob = api.put_blob(std.bytes.of_str(text), .None)?
     let draft = api.commit(scion.Changeset {
         parent: api.head()?, author: "t", message: "add $path", time: 1, changes: [scion.Change { path: path.clone(), blob }],
     })?
@@ -40,7 +40,7 @@ test "an empty repository clones to an empty working copy, and cloning twice is 
 test "a path that would leave the working copy is never written" {
     provide { std.sys.MemFs, std.sys.Random.Fixed, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
-        let blob = api.put_blob(std.bytes.of_str("x"))?
+        let blob = api.put_blob(std.bytes.of_str("x"), .None)?
         let refused = try { write_files("http://local", "/w", [scion.File { path: "../escape", blob }])?; false } catch { Refused { kind, .. } => kind == .UnsafePath, _ => ? }
         assert refused
         assert !std.sys.Fs.exists("/escape")?
@@ -78,7 +78,7 @@ test "a blob over the generated client's 8 MiB cap still downloads whole" {
         let id = {
             let r = scion.Repo.open("/r")?
             defer scion.Repo.close(move r)
-            r.put_blob(big)?
+            r.put_blob(big, "")?
         }
         provide { scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
             write_files("http://local", "/w", [scion.File { path: "big.bin", blob: id.clone() }, scion.File { path: "copy/big.bin", blob: id }])?
@@ -97,7 +97,7 @@ test "more files than one batch request may name arrive over several requests" {
         {
             let r = scion.Repo.open("/r")?
             defer scion.Repo.close(move r)
-            for i in 0..10 { files.push(scion.File { path: "f/$i", blob: r.put_blob(std.bytes.of_str("$i"))? }) }
+            for i in 0..10 { files.push(scion.File { path: "f/$i", blob: r.put_blob(std.bytes.of_str("$i"), "")? }) }
         }
         files.push(scion.File { path: "again/0", blob: files[0].blob.clone() })
         provide { scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
