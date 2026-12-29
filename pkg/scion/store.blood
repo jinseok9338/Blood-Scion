@@ -8,6 +8,8 @@ pub service BlobStore default BlobStore.None {
     fn has(id: str) -> bool fails { Broken }
     fn put(id: str, rec: [u8]) fails { Broken }
     fn get(id: str) -> Option<Vec<u8>> fails { Broken }
+    /// Whether records are kept anywhere: `false` lets uploads skip building them in memory.
+    fn enabled() -> bool
 }
 
 /// No store beyond the local disk: a lost disk loses the blobs.
@@ -15,6 +17,7 @@ pub layer BlobStore.None: BlobStore {
     fn has(_id: str) -> bool fails { Broken } { false }
     fn put(_id: str, _rec: [u8]) fails { Broken } {}
     fn get(_id: str) -> Option<Vec<u8>> fails { Broken } { .None }
+    fn enabled() -> bool { false }
 }
 
 /// Records kept in memory, for tests that throw the local disk away.
@@ -23,4 +26,5 @@ pub layer BlobStore.Mem: BlobStore {
     fn has(id: str) -> bool fails { Broken } { kept.with { mut m => m.contains(id) } }
     fn put(id: str, rec: [u8]) fails { Broken } { kept.with { mut m => m.insert(id.clone(), rec.to_vec()) } }
     fn get(id: str) -> Option<Vec<u8>> fails { Broken } { kept.with { mut m => m.get_cloned(id) } }
+    fn enabled() -> bool { true }
 }

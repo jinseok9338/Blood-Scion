@@ -19,7 +19,7 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
     }
 
     // shortcut: each upload is held whole in memory, stream it to disk when concurrent large uploads matter.
-    fn put_blob(data: Vec<u8>, base: Option<str>) -> str fails { std.sys.IoError, http.Answered } {
+    fn put_blob(data: [u8], base: Option<str>) -> str fails { std.sys.IoError, http.Answered } {
         repo.put_blob(data, base ?? "") catch {
             scion.Invalid { kind, paths } => fail answer("put_blob", 400, scion.Invalid { kind, paths }.problem()),
             scion.Broken { kind, at, detail } => fail answer_broken("put_blob", kind, at, detail),
