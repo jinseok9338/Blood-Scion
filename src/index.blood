@@ -173,7 +173,7 @@ pub fn Index.log(x: Index, path: str, limit: u64) -> Vec<LogLine> {
     out
 }
 
-priv fn Index.line(x: Index, pos: u64) -> LogLine {
+priv fn Index.line(x: Index, pos: u64) -> LogLine requires pos >= 1 && pos <= x.main.len() {
     let c = x.main[pos - 1]
     LogLine {
         id: x.main_ids[pos - 1].clone(), author: c.author.clone(),
@@ -183,7 +183,7 @@ priv fn Index.line(x: Index, pos: u64) -> LogLine {
 
 /// The changesets that put draft `id` and its unlanded parents on top of main, or why not.
 /// Cost depends on the files changed, not on the size of the repo.
-pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Invalid, Conflict } {
+pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Invalid, Conflict } ensures { r => r.len() > 0 } {
     let c = x.chain(id)?
     if c.drafts.is_empty() { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
     let own: Set<u64> = Set.new()
