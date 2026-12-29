@@ -27,7 +27,7 @@ test "a token reaches only what its role allows, and anything else is refused be
 
 test "a tokens file line that is not a hash, a role and a name is refused with its line number" {
     let good = token_hash("x")
-    for (text, line) in [("$good admin bob 9", 1u64), ("\nnot-a-hash read bob 9", 2u64), ("$good read bob", 1u64), ("$good read bob soon", 1u64), ("$good read bob 9 extra", 1u64)] {
+    for (text, line) in [("$good read b\u{7}ob 9", 1u64), ("$good admin bob 9", 1u64), ("\nnot-a-hash read bob 9", 2u64), ("$good read bob", 1u64), ("$good read bob soon", 1u64), ("$good read bob 9 extra", 1u64)] {
         let got = try { let _ = Tokens.parse(text)?; 0u64 } catch { BadTokens { line } => line }
         assert got == line
     }
@@ -58,5 +58,26 @@ test "with tokens a commit is recorded under the token's name, whatever author i
     provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem } {
         provide { Identity.FromTokens(t) } { assert author_of_commit("mallory", .Some("Bearer scn_alice"))? == "alice" }
         provide { Identity.Anyone } { assert author_of_commit("bob", .None)? == "bob" }
+    }
+}
+
+test "a token may burst ten seconds' worth of requests, then gets its rate back over time" {
+    let b = Bucket.full(1000, 5)
+    let first: u64 = 0
+    for _ in 0..60 { if b.take(1000, 5) { first += 1 } }
+    assert first == 50
+    assert !b.take(1100, 5)
+    assert b.take(1200, 5)
+    assert !b.take(1200, 5)
+    let later: u64 = 0
+    for _ in 0..60 { if b.take(3200, 5) { later += 1 } }
+    assert later == 10
+    assert !b.take(500, 5)
+}
+
+test "the rate comes from SCION_RATE, and anything but a positive number means the default" {
+    for (k, v, want) in [("SCION_RATE", "7", 7u64), ("SCION_RATE", "0", DEFAULT_RATE), ("SCION_RATE", "x", DEFAULT_RATE), ("OTHER", "9", DEFAULT_RATE)] {
+        let vars: Vec<(str, str)> = [(k.clone(), v.clone())]
+        assert rate_from_env(vars) == want
     }
 }

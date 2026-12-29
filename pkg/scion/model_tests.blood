@@ -80,3 +80,21 @@ test "stored blobs come back as their original bytes, compressed or written befo
     let long = std.bytes.of_str(std.text.repeat("same line\n", 1000))
     assert pack_blob(long).len() < long.len() / 10
 }
+
+test "an author must be 1 to 256 bytes without control characters, and a message at most 64 KiB" {
+    let ok = Change { path: "a", blob: "" }
+    let cases: Vec<(str, str, bool)> = [
+        ("alice", "fine", true),
+        (std.text.repeat("a", 256), std.text.repeat("m", 65_536), true),
+        ("", "m", false),
+        (std.text.repeat("a", 257), "m", false),
+        ("al\nice", "m", false),
+        ("al\u{7f}ice", "m", false),
+        ("alice", std.text.repeat("m", 65_537), false),
+        ("alice", "line one\nline two", true),
+    ]
+    for (author, message, valid) in cases {
+        let got = try { Changeset { parent: "", author: author.clone(), message: message.clone(), time: 1, changes: [ok.clone()] }.check()?; true } catch { Invalid { .. } => false }
+        assert got == valid
+    }
+}

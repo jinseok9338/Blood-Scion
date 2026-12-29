@@ -92,8 +92,16 @@ pub fn dirs_above(path: str) -> Vec<str> {
     out
 }
 
+/// The longest `author` a changeset may carry, in bytes.
+pub const MAX_AUTHOR: u64 = 256
+/// The longest `message` a changeset may carry, in bytes.
+pub const MAX_MESSAGE: u64 = 65_536
+
 pub fn Changeset.check(c: Changeset) fails { Invalid } {
     if c.changes.is_empty() { fail Invalid { kind: .EmptyChangeset } }
+    if c.author.is_empty() || c.author.len() > MAX_AUTHOR { fail Invalid { kind: .BadAuthor } }
+    for i in 0..c.author.len() { if c.author.byte(i) < 32 || c.author.byte(i) == 127 { fail Invalid { kind: .BadAuthor } } }
+    if c.message.len() > MAX_MESSAGE { fail Invalid { kind: .LongMessage } }
     for ch in c.changes {
         if !is_safe_path(ch.path) { fail Invalid { kind: .BadPath, paths: [ch.path.clone()] } }
         if !ch.blob.is_empty() && !is_id(ch.blob) { fail Invalid { kind: .BadBlobId, paths: [ch.path.clone()] } }

@@ -4,11 +4,11 @@ namespace scion
 @derive(http.Api)
 pub service Api {
     /// The id of the newest changeset on main, or "" when main is empty.
-    @http.get(path: "/head")
+    @http.get(path: "/head", max_body: 0)
     fn head() -> str
 
     /// Newest first. Without `path` it lists all of main.
-    @http.get(path: "/log")
+    @http.get(path: "/log", max_body: 0)
     fn log(path: Option<str>, limit: Option<u64>) -> Vec<LogLine>
 
     /// Stores file contents, sent as the raw body, and returns their id. Equal bytes get equal ids.
@@ -20,40 +20,40 @@ pub service Api {
     fn put_blob(data: Vec<u8>, base: Option<str>) -> str fails { std.sys.IoError, http.Answered }
 
     /// The file contents stored under `id`, as raw bytes.
-    @http.get(path: "/blobs/{id}")
+    @http.get(path: "/blobs/{id}", max_body: 0)
     fn get_blob(id: str) -> Vec<u8> fails { std.sys.IoError, http.Answered }
 
     /// Many blobs in one answer, framed as `read_frames` reads them, in the order asked. Stops
     /// after about 64 MiB; ask again for the ids it did not include. At most 4096 ids per request.
-    @http.post(path: "/blobs/batch")
+    @http.post(path: "/blobs/batch", max_body: 1048576)
     @http.body(ids)
     fn get_blobs(ids: Vec<str>) -> http.Response fails { std.sys.IoError, http.Answered }
 
     /// Stores a draft changeset, sent as JSON, and returns its id. Nothing on main moves. A server
     /// that takes tokens records the token's name as `author`, whatever was sent.
-    @http.post(path: "/changesets", status: 201)
+    @http.post(path: "/changesets", status: 201, max_body: 67108864)
     @http.body(c)
     @http.headers(authorization: "Authorization")
     fn commit(c: Changeset, authorization: Option<str>) -> str fails { std.sys.IoError, http.Answered }
 
     /// Puts draft `id` and its unlanded parent drafts on main, all or nothing.
-    @http.post(path: "/land/{id}")
+    @http.post(path: "/land/{id}", max_body: 0)
     fn land(id: str) -> Landed fails { std.sys.IoError, http.Answered }
 
     /// The file at `path` in revision `rev` (`main`, a main id or a draft id). Its bytes are at `/blobs/{blob}`.
-    @http.get(path: "/files/{rev}/*path")
+    @http.get(path: "/files/{rev}/*path", max_body: 0)
     fn file(rev: str, path: str) -> File fails { http.Answered }
 
     /// Every file under `prefix` in revision `rev`, sorted by path. No `prefix` lists them all.
-    @http.get(path: "/list/{rev}")
+    @http.get(path: "/list/{rev}", max_body: 0)
     fn list(rev: str, prefix: Option<str>) -> Vec<File> fails { http.Answered }
 
     /// This description, as plain text.
-    @http.get(path: "/llms.txt")
+    @http.get(path: "/llms.txt", max_body: 0)
     fn llms() -> http.Response
 
     /// Main as this server sees it, once its blob and log stores answer: 503 while either does
     /// not, so a load balancer stops sending it requests.
-    @http.get(path: "/health")
+    @http.get(path: "/health", max_body: 0)
     fn health() -> str fails { std.sys.IoError, http.Answered }
 }
