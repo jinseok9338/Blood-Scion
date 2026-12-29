@@ -76,15 +76,15 @@ priv fn append_pack(pack: std.os.Fd, mut s: State, id: str, base: str, depth: u6
 
 priv fn Repo.blob_path(r: Repo, id: str) -> str requires is_id(id) { "${r.dir}/blobs/${id[0..2]}/${id[2..64]}" }
 
-/// Whether the blob is stored, in the pack or in the `blobs/` folder older repositories used.
-pub fn Repo.has_blob(r: Repo, id: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } requires is_id(id) {
-    r.state.with { mut s => s.packed.contains(id) } || std.sys.Fs.exists(r.blob_path(id))?
+/// Whether the blob is stored: in the pack, in the `blobs/` folder older repositories used, or in the [[BlobStore]].
+pub fn Repo.has_blob(r: Repo, id: str) -> bool needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Broken } requires is_id(id) {
+    r.state.with { mut s => s.packed.contains(id) } || std.sys.Fs.exists(r.blob_path(id))? || BlobStore.has(id)?
 }
 
 /// Stores `bytes` and returns their id. `base`, when it names a packed blob, is a hint: the blob
 /// this one most likely grew from, such as the previous version of the same path. If compressing
 /// against it is smaller, the blob is kept as a delta from it. A bad or unknown hint is ignored.
-pub fn Repo.put_blob(r: Repo, bytes: [u8], base: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Broken } {
+pub fn Repo.put_blob(r: Repo, bytes: [u8], base: str) -> str needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Broken } {
     if bytes.len() > MAX_BLOB { fail Invalid { kind: .TooLarge } }
     let id = hex_id(bytes)
     if r.has_blob(id)? { return id }
@@ -96,6 +96,7 @@ pub fn Repo.put_blob(r: Repo, bytes: [u8], base: str) -> str needs { std.sys.Fs 
     } else {
         (pack_record(id, "", whole), "", 0u64)
     }
+    BlobStore.put(id, rec.view_range(0, rec.len()))?
     r.state.with { mut s =>
         if !s.packed.contains(id) { append_pack(r.pack, mut s, id, used, depth, rec)? }
     }
@@ -103,24 +104,44 @@ pub fn Repo.put_blob(r: Repo, bytes: [u8], base: str) -> str needs { std.sys.Fs 
 }
 
 /// A blob whose bytes no longer match its id fails as `Invalid`: the disk is at fault, not the caller.
-pub fn Repo.get_blob(r: Repo, id: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, Invalid } {
+pub fn Repo.get_blob(r: Repo, id: str) -> Vec<u8> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Broken } {
     if !is_id(id) { fail Invalid { kind: .BadBlobId, paths: [id.clone()] } }
     let entry = r.state.with { mut s => s.packed.get_cloned(id) }
     if entry is .Some(e) && !e.base.is_empty() {
         let base = r.get_blob(e.base)?
         let stored = std.sys.Fs.read_exact_at(r.pack, e.offset, e.len)?
-        let bytes: Option<Vec<u8>> = try std.compress.zstd.decompress_with_dict(stored, std.compress.zstd.Dict.raw_content(base), MAX_BLOB)
-        if bytes is .Some(b) && hex_id(b) == id { return b.clone() }
+        if undelta(stored, base, id) is .Some(b) { return b.clone() }
         fail std.sys.IoError { kind: .Invalid, path: std.path.join(r.dir, "blobs.pack") }
     }
     let (stored, where) = if entry is .Some(e) {
         (std.sys.Fs.read_exact_at(r.pack, e.offset, e.len)?, std.path.join(r.dir, "blobs.pack"))
-    } else {
+    } else if std.sys.Fs.exists(r.blob_path(id))? {
         let path = r.blob_path(id)
         (std.sys.Fs.read(path)?, path)
+    } else {
+        return r.fetch_blob(id)?
     }
     let .Some(bytes) = unpack_blob(stored, id) else { fail std.sys.IoError { kind: .Invalid, path: where } }
     bytes
+}
+
+/// A blob the local disk lacks, read from the [[BlobStore]]. Its delta base is read the same way.
+priv fn Repo.fetch_blob(r: Repo, id: str) -> Vec<u8> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Broken } {
+    let where = "blob store: $id"
+    let .Some(rec) = BlobStore.get(id)? else { fail std.sys.IoError { kind: .NotFound, path: where } }
+    let .Some((named, base, len)) = read_pack_header(rec) else { fail std.sys.IoError { kind: .Invalid, path: where } }
+    if named != id || rec.len() - PACK_HEADER != len { fail std.sys.IoError { kind: .Invalid, path: where } }
+    let stored = rec[PACK_HEADER..rec.len()]
+    let bytes = if base.is_empty() { unpack_blob(stored, id) } else { undelta(stored, r.get_blob(base)?, id) }
+    let .Some(out) = bytes else { fail std.sys.IoError { kind: .Invalid, path: where } }
+    out
+}
+
+/// The bytes a delta against `base` decodes to, checked against `id`.
+priv fn undelta(stored: [u8], base: [u8], id: str) -> Option<Vec<u8>> {
+    let bytes: Option<Vec<u8>> = try std.compress.zstd.decompress_with_dict(stored, std.compress.zstd.Dict.raw_content(base), MAX_BLOB)
+    if bytes is .Some(b) && hex_id(b) == id { return .Some(b.clone()) }
+    .None
 }
 
 /// How a blob is kept on disk: zstd-compressed. Its id stays the hash of the original bytes.

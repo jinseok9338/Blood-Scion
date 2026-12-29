@@ -12,7 +12,7 @@ test "a land answered 200 over HTTP survives a power cut" (seed: u64) {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/r")?
         let head = {
-            provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+            provide { scion.BlobStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
                 let api = scion.Api.Http.Client { base: "http://local" }
                 let v1 = land_over_http(api, "", "f", "1")?
                 let id = land_over_http(api, v1, "f", "2")?
@@ -20,7 +20,7 @@ test "a land answered 200 over HTTP survives a power cut" (seed: u64) {
                 id
             }
         }
-        provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        provide { scion.BlobStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
             let api = scion.Api.Http.Client { base: "http://local" }
             assert api.head()? == head
             assert api.get_blob(api.file("main", "f")?.blob)? == std.bytes.of_str("2")
@@ -33,7 +33,7 @@ priv layer HttpSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random 
     fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/r")? }
     fn run() fails { std.sys.IoError } {
         try {
-            provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+            provide { scion.BlobStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
                 let api = scion.Api.Http.Client { base: "http://local" }
                 let v1 = land_over_http(api, "", "f", "1")?
                 let _ = land_over_http(api, v1, "f", "2")?
@@ -47,7 +47,7 @@ priv layer HttpSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random 
     }
     fn verify() -> bool fails { std.sys.IoError } {
         try {
-            provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+            provide { scion.BlobStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
                 let api = scion.Api.Http.Client { base: "http://local" }
                 let n = api.log(.None, .None)?.len()
                 let files = api.list("main", .None)?
