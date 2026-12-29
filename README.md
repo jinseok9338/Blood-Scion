@@ -16,7 +16,7 @@ Measured against git on the same history (a real repository's 1,452 first-parent
 | One commit published (upload, commit, land) | 60.6 ms (`git push`) | **9.8 ms** |
 | Fetch the tree (5,135 files) | 1.66 s (`git clone`) | **1.0–1.4 s** (`scn clone`) |
 | Status, nothing changed | 0.047 s | **0.04 s** |
-| Storage | **72 MB** | 102 MB |
+| Storage | **72 MB** | 86 MB |
 
 The trade-off: conflicts are decided per **file**. Two edits to different lines of the same file are a conflict (409) that the client resolves with `scn rebase`, where git's rebase would merge them. Mononoke makes the same choice. In two real repositories, 5–10% of commits shared a file with one landed in the previous 10 minutes, most of it generated translation files.
 
