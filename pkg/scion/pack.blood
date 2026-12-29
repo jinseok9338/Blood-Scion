@@ -91,7 +91,7 @@ pub fn Repo.put_blob(r: Repo, bytes: [u8], base: str) -> str needs { std.sys.Fs 
     let whole = pack_blob(bytes)
     let from: Option<PackEntry> = if is_id(base) && base != id { r.state.with { mut s => s.packed.get_cloned(base) } } else { .None }
     let (rec, used, depth) = if from is .Some(b) && b.depth < MAX_DELTA_DEPTH {
-        let delta = std.compress.zstd.compress_with_dict(bytes, std.compress.zstd.Dict.raw_content(r.get_blob(base)?))
+        let delta = std.compress.zstd.compress_with_dict_options(bytes, std.compress.zstd.Dict.raw_content(r.get_blob(base)?), zstd_options())
         if delta.len() < whole.len() { (pack_record(id, base, delta), base.clone(), b.depth + 1) } else { (pack_record(id, "", whole), "", 0u64) }
     } else {
         (pack_record(id, "", whole), "", 0u64)
@@ -124,7 +124,14 @@ pub fn Repo.get_blob(r: Repo, id: str) -> Vec<u8> needs { std.sys.Fs } fails { s
 }
 
 /// How a blob is kept on disk: zstd-compressed. Its id stays the hash of the original bytes.
-pub fn pack_blob(bytes: [u8]) -> Vec<u8> { std.compress.zstd.compress(bytes) }
+pub fn pack_blob(bytes: [u8]) -> Vec<u8> {
+    std.compress.zstd.compress_with_dict_options(bytes, std.compress.zstd.Dict.raw_content([]), zstd_options())
+}
+
+/// An 8 MiB window, so a delta can reach anywhere in a base of that size; the default 128 KiB made
+/// deltas of larger files almost as big as the files (measured: 19.7 MB against 5.6 MB). No zstd
+/// checksum: every read already checks the bytes against their id.
+pub fn zstd_options() -> std.compress.zstd.EncodeOptions { std.compress.zstd.EncodeOptions { window_log: 23, checksum: false } }
 
 /// The original bytes of a stored blob, checked against `id`. Blobs written before compression are
 /// stored as they are, so a body that does not decompress to `id` is tried as is. `.None` means
