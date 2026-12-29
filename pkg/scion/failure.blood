@@ -32,7 +32,7 @@ pub struct Broken {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Broken.Kind { CorruptLog, WrongParent, WriteFailed }
+pub enum Broken.Kind { CorruptLog, WrongParent, WriteFailed, StoreFailed }
 
 /// Another process holds the repository's lock.
 pub struct AlreadyOpen {
@@ -74,6 +74,7 @@ pub fn Broken.problem(e: Broken) -> Problem {
         .CorruptLog => "log is corrupt at byte ${e.at}",
         .WrongParent => "log moves main from the wrong parent at byte ${e.at}",
         .WriteFailed => "a log write failed, restart the server",
+        .StoreFailed => "the blob store did not answer, try again",
     }
     Problem { error: "broken", why }
 }
