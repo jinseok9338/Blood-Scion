@@ -11,6 +11,15 @@ pub service Api {
     @http.get(path: "/log")
     fn log(path: Option<str>, limit: Option<u64>) -> Vec<LogLine>
 
+    /// Stores file contents, sent as the raw body, and returns their id. Equal bytes get equal ids.
+    @http.put(path: "/blobs", body_plan: .Spool, max_body: 268435456)
+    @http.raw_body(data)
+    fn put_blob(data: Vec<u8>) -> str fails { std.sys.IoError, http.Answered }
+
+    /// The file contents stored under `id`, as raw bytes.
+    @http.get(path: "/blobs/{id}")
+    fn get_blob(id: str) -> Vec<u8> fails { std.NotFound, std.sys.IoError, http.Answered }
+
     /// This description, as plain text.
     @http.get(path: "/llms.txt")
     fn llms() -> http.Response
@@ -29,5 +38,26 @@ pub layer Api.Live(dir: str): Api needs { std.sys.Fs } fails { std.sys.IoError, 
         repo.log(path ?? "", std.num.min(limit ?? LOG_LIMIT, LOG_LIMIT))
     }
 
+    // shortcut: each upload is held whole in memory, stream it to disk when concurrent large uploads matter.
+    fn put_blob(data: Vec<u8>) -> str fails { std.sys.IoError, http.Answered } {
+        repo.put_blob(data) catch {
+            Refused { why, paths } => fail answered(Refused { why, paths }),
+            _ => ?,
+        }
+    }
+
+    fn get_blob(id: str) -> Vec<u8> fails { std.NotFound, std.sys.IoError, http.Answered } {
+        repo.get_blob(id) catch {
+            Refused { why, paths } => fail answered(Refused { why, paths }),
+            std.sys.IoError { kind: .NotFound, .. } => fail std.NotFound {},
+            _ => ?,
+        }
+    }
+
     fn llms() -> http.Response { http.Response.text(200, llms_txt()) }
+}
+
+/// A refusal answers 400 with its reason and paths as JSON.
+priv fn answered(move e: Refused) -> http.Answered {
+    http.Answered { answer: http.Response.json(400, e) }
 }

@@ -54,3 +54,37 @@ test "llms.txt explains the server and lists every endpoint it serves" {
         assert text.contains("`GET /head`: The id of the newest changeset on main")
     }
 }
+
+test "a blob reads back byte for byte under the id its upload returned" {
+    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
+        let api = Api.Http.Client { base: "http://local" }
+        let bytes: Vec<u8> = [0, 1, 2, 255, 10, 13]
+        let id = api.put_blob(bytes)?
+        assert is_id(id)
+        assert api.put_blob(bytes)? == id
+        assert api.get_blob(id)? == bytes
+    }
+}
+
+test "a malformed blob id is a 400 with the reason and an unknown one is a 404" {
+    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
+        let bad = http.call(.Get, "/blobs/nope")
+        assert bad.status == 400
+        assert std.bytes.to_str(bad.body.as_bytes())?.contains("bad blob id")
+        assert http.call(.Get, "/blobs/${std.text.repeat("0", 64)}").status == 404
+    }
+}
+
+test "the upload limit on the route is the repository's blob limit" {
+    let ep = Api.Http.contract().find("put_blob") ?? fail std.NotFound {}
+    assert ep.max_body == .Some(MAX_BLOB)
+}
+
+test "a blob corrupted on disk is a server error, not the caller's" {
+    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
+        let api = Api.Http.Client { base: "http://local" }
+        let id = api.put_blob([104, 101, 108, 108, 111])?
+        std.sys.Fs.write("/r/blobs/${id[0..2]}/${id[2..64]}", std.bytes.of_str("jello"))?
+        assert http.call(.Get, "/blobs/$id").status == 500
+    }
+}
