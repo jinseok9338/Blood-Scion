@@ -1,0 +1,178 @@
+namespace scion
+
+priv fn put_text(r: Repo, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    r.put_blob(std.bytes.of_str(text))?
+}
+
+priv fn edit(r: Repo, parent: str, path: str, text: str) -> str
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, Refused }
+{
+    let blob = put_text(r, text)?
+    r.commit(Changeset {
+        parent: parent.clone(),
+        author: "t",
+        message: "edit $path",
+        time: 1,
+        changes: [Change { path: path.clone(), blob }],
+    })?
+}
+
+priv fn text_at(r: Repo, rev: str, path: str) -> str
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, Refused, std.Malformed }
+{
+    let f = r.file_at(rev, path)?
+    std.bytes.to_str(r.get_blob(f.blob)?)?
+}
+
+test "a landed change is readable on main" {
+    provide { std.sys.MemFs } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let d = edit(r, "", "src/a.txt", "one")?
+        let m = r.land(d)?
+        assert r.head() == m
+        assert text_at(r, "main", "src/a.txt")? == "one"
+    }
+}
+
+test "changes to different files land without a rebase by the client" {
+    provide { std.sys.MemFs } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let a = edit(r, "", "a", "A")?
+        let b = edit(r, "", "b", "B")?
+        let _ = r.land(a)?
+        let _ = r.land(b)?
+        assert text_at(r, "main", "a")? == "A"
+        assert text_at(r, "main", "b")? == "B"
+    }
+}
+
+priv fn refusal(r: Repo, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { r.land(id)? } catch {
+        Refused { why, paths } => "$why:${std.text.join(paths, ",")}",
+        _ => ?,
+    }
+}
+
+test "a second edit of the same file from the same base is a conflict and changes nothing" {
+    provide { std.sys.MemFs } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let a = edit(r, "", "f", "A")?
+        let b = edit(r, "", "f", "B")?
+        let head = r.land(a)?
+        assert refusal(r, b)? == "conflict:f"
+        assert r.head() == head
+        assert text_at(r, "main", "f")? == "A"
+    }
+}
+
+test "landing the same draft twice returns the first result" {
+    provide { std.sys.MemFs } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let a = edit(r, "", "f", "A")?
+        let first = r.land(a)?
+        assert r.land(a)? == first
+        assert r.log("", 10).len() == 1
+    }
+}
+
+test "a stack lands in order and a later child still sees foreign edits as conflicts" {
+    provide { std.sys.MemFs } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let base = r.land(edit(r, "", "f", "0")?)?
+        let one = edit(r, base, "f", "1")?
+        let two = edit(r, one, "f", "2")?
+        let three = edit(r, two, "g", "3")?
+        let _ = r.land(two)?
+        assert text_at(r, "main", "f")? == "2"
+        assert r.log("f", 10).len() == 3
+        // Someone else adds g after our base. Our stack never saw it.
+        let _ = r.land(edit(r, base, "g", "theirs")?)?
+        assert refusal(r, three)? == "conflict:g"
+    }
+}
+
+test "a path cannot be both a file and a directory" {
+    provide { std.sys.MemFs } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let file = edit(r, "", "x", "file")?
+        let under = edit(r, "", "x/y", "under")?
+        let _ = r.land(file)?
+        assert refusal(r, under)? == "conflict:x/y"
+        let dir = edit(r, "", "d/e", "under")?
+        let same = edit(r, "", "d", "file")?
+        let _ = r.land(dir)?
+        assert refusal(r, same)? == "conflict:d"
+    }
+}
+
+test "old revisions, drafts and deletions read correctly" {
+    provide { std.sys.MemFs } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let v1 = r.land(edit(r, "", "f", "1")?)?
+        let v2 = r.land(edit(r, v1, "f", "2")?)?
+        let draft = r.commit(Changeset {
+            parent: v2.clone(), author: "t", message: "rm", time: 1,
+            changes: [Change { path: "f", blob: "" }],
+        })?
+        assert text_at(r, v1, "f")? == "1"
+        assert text_at(r, v2, "f")? == "2"
+        assert r.list(draft, "")?.len() == 0
+        assert r.list("main", "")?.len() == 1
+        let _ = r.land(draft)?
+        assert r.list("main", "")?.len() == 0
+        assert r.list(v1, "")?.len() == 1
+    }
+}
+
+test "unsafe paths and unknown blobs are refused" {
+    provide { std.sys.MemFs } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let blob = put_text(r, "x")?
+        for bad in ["", "/a", "a/", "a//b", "../a", "a/../b", "./a", ".scn/state", "a/.git/x", "a\nb"] {
+            let got: Option<str> = try r.commit(Changeset {
+                parent: "", author: "t", message: "m", time: 1,
+                changes: [Change { path: bad.clone(), blob: blob.clone() }],
+            })
+            assert got.is_none()
+        }
+        for bad in ["nope", "../../etc/passwd", std.text.repeat("0", 64)] {
+            let got: Option<str> = try r.commit(Changeset {
+                parent: "", author: "t", message: "m", time: 1,
+                changes: [Change { path: "ok", blob: bad.clone() }],
+            })
+            assert got.is_none()
+        }
+    }
+}
+
+test "reopening rebuilds the same main from the log, dropping a torn tail" {
+    provide { std.sys.MemFs } {
+        let head = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let v1 = r.land(edit(r, "", "f", "1")?)?
+            r.land(edit(r, v1, "f", "2")?)?
+        }
+        let log = std.sys.Fs.read("/r/log")?
+        log.push(200)
+        log.push(1)
+        std.sys.Fs.write("/r/log", log)?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.head() == head
+        assert text_at(r, "main", "f")? == "2"
+        assert r.log("f", 10).len() == 2
+        let _ = r.land(edit(r, head, "f", "3")?)?
+        assert text_at(r, "main", "f")? == "3"
+    }
+}

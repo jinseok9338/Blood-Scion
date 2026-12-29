@@ -1,0 +1,260 @@
+/// Derived data: everything here is recomputed from the log and never written down.
+/// `history` alone answers reads at any revision, file history and conflict checks.
+namespace scion
+
+/// `path` got these contents at main position `pos`. An empty `blob` is a deletion.
+pub struct Touch {
+    pos: u64
+    blob: str
+    exec: bool
+}
+
+@derive(std.Json)
+pub struct File {
+    path: str
+    blob: str
+    exec: bool = false
+}
+
+@derive(std.Json)
+pub struct LogLine {
+    id: str
+    author: str
+    message: str
+    time: u64
+    changes: Vec<Change>
+}
+
+// shortcut: every changeset stays in memory, page `main` from the log when the repo outgrows RAM.
+/// Position `n` on main is `main[n - 1]`. Position 0 is the empty root.
+pub struct Index {
+    main: Vec<Changeset>
+    main_ids: Vec<str>
+    main_pos: Map<str, u64>
+    drafts: Map<str, Changeset>
+    landed: Map<str, u64>
+    history: Map<str, Vec<Touch>>
+    dirs: Map<str, u64>
+}
+
+pub fn Index.new() -> Index {
+    Index {
+        main: [], main_ids: [], main_pos: Map.new(), drafts: Map.new(),
+        landed: Map.new(), history: Map.new(), dirs: Map.new(),
+    }
+}
+
+pub fn Index.head(x: Index) -> str {
+    if x.main_ids.is_empty() { "" } else { x.main_ids[x.main_ids.len() - 1].clone() }
+}
+
+/// The contents of `path` at main position `pos`.
+pub fn Index.at(x: Index, path: str, pos: u64) -> Option<File> {
+    let .Some(ts) = x.history.get_view(path) else { return .None }
+    let i = ts.len()
+    while i > 0 {
+        i -= 1
+        if ts[i].pos <= pos {
+            if ts[i].blob.is_empty() { return .None }
+            return .Some(File { path: path.clone(), blob: ts[i].blob.clone(), exec: ts[i].exec })
+        }
+    }
+    .None
+}
+
+priv fn Index.touched(x: Index, path: str) -> u64 {
+    if x.history.get_view(path) is .Some(ts) { ts[ts.len() - 1].pos } else { 0 }
+}
+
+/// Draft ids from oldest to `rev`, and the main position the oldest one started from.
+pub struct Chain {
+    base: u64
+    drafts: Vec<str>
+}
+
+pub fn Index.chain(x: Index, rev: str) -> Chain fails { Refused } {
+    let drafts: Vec<str> = []
+    let at = rev.clone()
+    loop {
+        if at.is_empty() {
+            drafts.reverse()
+            return Chain { base: 0, drafts }
+        }
+        if at == "main" {
+            drafts.reverse()
+            return Chain { base: x.main.len(), drafts }
+        }
+        if x.main_pos.get_view(at) is .Some(pos) {
+            let base = pos.clone()
+            drafts.reverse()
+            return Chain { base, drafts }
+        }
+        let .Some(d) = x.drafts.get_view(at) else {
+            fail Refused { why: "unknown revision $rev" }
+        }
+        let up = d.parent.clone()
+        drafts.push(at.clone())
+        at = up
+    }
+}
+
+/// Later drafts in a chain win over earlier ones, and both win over main.
+priv fn Index.overlay(x: Index, c: Chain) -> Map<str, Change> {
+    let over: Map<str, Change> = Map.new()
+    for id in c.drafts {
+        if x.drafts.get_view(id) is .Some(d) {
+            for ch in d.changes { over.insert(ch.path.clone(), ch.clone()) }
+        }
+    }
+    over
+}
+
+pub fn Index.file_at(x: Index, rev: str, path: str) -> File fails { Refused } {
+    let c = x.chain(rev)?
+    let over = x.overlay(c)
+    if over.get_view(path) is .Some(ch) {
+        if !ch.blob.is_empty() {
+            return File { path: path.clone(), blob: ch.blob.clone(), exec: ch.exec }
+        }
+    } else {
+        if x.at(path, c.base) is .Some(f) { return f }
+    }
+    fail Refused { why: "no such file", paths: [path.clone()] }
+}
+
+priv fn under(path: str, prefix: str) -> bool {
+    prefix.is_empty() || path == prefix ||
+        (path.len() > prefix.len() && path.starts_with(prefix) && path.byte(prefix.len()) == '/')
+}
+
+// shortcut: scans every path ever touched, keep a sorted index when repos pass about a million paths.
+pub fn Index.list(x: Index, rev: str, prefix: str) -> Vec<File> fails { Refused } {
+    let c = x.chain(rev)?
+    let over = x.overlay(c)
+    let out: Vec<File> = []
+    for path in x.history.keys_view() {
+        if under(path, prefix) && !over.contains(path) {
+            if x.at(path, c.base) is .Some(f) { out.push(f) }
+        }
+    }
+    for path in over.keys_view() {
+        if under(path, prefix) {
+            if over.get_view(path) is .Some(ch) {
+                if !ch.blob.is_empty() {
+                    out.push(File { path: path.clone(), blob: ch.blob.clone(), exec: ch.exec })
+                }
+            }
+        }
+    }
+    out.sort_by { a, b => a.path.cmp(b.path) }
+    out
+}
+
+/// Newest first. An empty `path` lists all of main.
+pub fn Index.log(x: Index, path: str, limit: u64) -> Vec<LogLine> {
+    let out: Vec<LogLine> = []
+    if path.is_empty() {
+        let p = x.main.len()
+        while p > 0 && out.len() < limit {
+            out.push(x.line(p))
+            p -= 1
+        }
+    } else {
+        if x.history.get_view(path) is .Some(ts) {
+            let i = ts.len()
+            while i > 0 && out.len() < limit {
+                i -= 1
+                out.push(x.line(ts[i].pos))
+            }
+        }
+    }
+    out
+}
+
+priv fn Index.line(x: Index, pos: u64) -> LogLine {
+    let c = x.main[pos - 1]
+    LogLine {
+        id: x.main_ids[pos - 1].clone(), author: c.author.clone(),
+        message: c.message.clone(), time: c.time, changes: c.changes.clone(),
+    }
+}
+
+/// The changesets that put draft `id` and its unlanded parents on top of main, or why not.
+/// Cost depends on the files changed, not on the size of the repo.
+pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Refused } {
+    let c = x.chain(id)?
+    if c.drafts.is_empty() { fail Refused { why: "not a draft" } }
+    let own: Set<u64> = Set.new()
+    for d in c.drafts {
+        if x.landed.get_view(d) is .Some(pos) { let _ = own.insert(pos.clone()) }
+    }
+
+    let clash: Vec<str> = []
+    let sets: Vec<Changeset> = []
+    let over: Map<str, bool> = Map.new()
+    let delta: Map<str, i64> = Map.new()
+    let parent = x.head()
+    for d in c.drafts {
+        if x.landed.contains(d) { continue }
+        let .Some(draft) = x.drafts.get_view(d) else { fail Refused { why: "unknown draft $d" } }
+        for ch in draft.changes {
+            let last = x.touched(ch.path)
+            let live = over.lookup(ch.path) ?? x.at(ch.path, x.main.len()).is_some()
+            let keep = !ch.blob.is_empty()
+            // Someone moved this file since our base, or we delete what is not there.
+            if (last > c.base && !own.contains(last)) || (!keep && !live) {
+                clash.push(ch.path.clone())
+            }
+            if keep != live {
+                for dir in dirs_above(ch.path) {
+                    let n = delta.lookup(dir) ?? 0
+                    delta.insert(dir.clone(), if keep { n + 1 } else { n - 1 })
+                }
+            }
+            over.insert(ch.path.clone(), keep)
+        }
+        for ch in draft.changes {
+            if ch.blob.is_empty() { continue }
+            let inside = (x.dirs.lookup(ch.path) ?? 0).to_i64() + (delta.lookup(ch.path) ?? 0)
+            let blocked = inside > 0
+            for dir in dirs_above(ch.path) {
+                if over.lookup(dir) ?? x.at(dir, x.main.len()).is_some() { blocked = true }
+            }
+            if blocked && !clash.contains(ch.path) { clash.push(ch.path.clone()) }
+        }
+        let next = Changeset { parent: parent.clone(), origin: d.clone(), ..draft.to_owned() }
+        parent = next.id()
+        sets.push(next)
+    }
+    if !clash.is_empty() { fail Refused { why: "conflict", paths: clash } }
+    sets
+}
+
+/// Folds one record in. Replaying the log and serving a live write both end here.
+pub fn Index.apply(mut x: Index, move e: Entry) fails { Refused } {
+    for c in e.sets {
+        if !e.main {
+            x.drafts.insert(c.id(), c.clone())
+            continue
+        }
+        if c.parent != x.head() { fail Refused { why: "log moves main from the wrong parent" } }
+        let pos = x.main.len() + 1
+        for ch in c.changes {
+            let live = x.at(ch.path, pos).is_some()
+            let keep = !ch.blob.is_empty()
+            if keep != live {
+                for dir in dirs_above(ch.path) {
+                    let n = x.dirs.lookup(dir) ?? 0
+                    x.dirs.insert(dir.clone(), if keep { n + 1 } else { n - 1 })
+                }
+            }
+            let t = Touch { pos, blob: ch.blob.clone(), exec: ch.exec }
+            x.history.push_entry(ch.path.clone(), move t)
+        }
+        let id = c.id()
+        x.main_pos.insert(id.clone(), pos)
+        x.main_ids.push(id)
+        if !c.origin.is_empty() { x.landed.insert(c.origin.clone(), pos) }
+        x.main.push(c.clone())
+    }
+}
