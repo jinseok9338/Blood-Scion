@@ -74,7 +74,8 @@ pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore 
     let log = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move log)
     std.sys.Fs.lock(log, std.os.FlockMode.ExclusiveNonBlocking) catch {
-        std.sys.IoError { .. } => fail AlreadyOpen { dir: dir.clone() },
+        std.sys.IoError { kind: .WouldBlock, .. } => fail AlreadyOpen { dir: dir.clone() },
+        _ => ?,
     }
     let bytes = std.sys.Fs.read(path)?
     let key = std.crypto.SipKey.random() catch { std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "no entropy for the index key" } }

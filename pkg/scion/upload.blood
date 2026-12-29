@@ -51,7 +51,7 @@ pub fn Repo.upload_part(r: Repo, id: str, offset: u64, bytes: [u8]) -> u64 needs
 }
 
 /// Stores the bytes of upload `id` as a blob, like [[Repo.put_blob]], then removes the upload.
-pub fn Repo.finish_upload(r: Repo, id: str, base: str) -> str needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+pub fn Repo.finish_upload(r: Repo, id: str, base: str) -> str needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
     if r.upload_size(id)? == 0 { return r.finish_empty(id, base)? }
     let f = std.sys.Fs.open(r.upload_path(id), std.sys.OpenHow.Read)?
     defer std.sys.Fs.close_quiet(move f)
@@ -62,7 +62,7 @@ pub fn Repo.finish_upload(r: Repo, id: str, base: str) -> str needs { std.sys.Fs
     blob
 }
 
-priv fn Repo.finish_empty(r: Repo, id: str, base: str) -> str needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Broken } requires is_upload_id(id) {
+priv fn Repo.finish_empty(r: Repo, id: str, base: str) -> str needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } requires is_upload_id(id) {
     let blob = r.put_blob([], base)?
     std.sys.Fs.remove(r.upload_path(id))?
     blob

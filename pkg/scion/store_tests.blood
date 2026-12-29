@@ -27,14 +27,14 @@ test "a blob neither on disk nor in the store is not found, and a bad store reco
         defer Repo.close(move r)
         let id = hex_id(std.bytes.of_str("never stored"))
         assert !r.has_blob(id)?
-        assert try { r.get_blob(id)?; false } catch { std.sys.IoError { kind: .NotFound, .. } => true, _ => ? }
+        assert try { r.get_blob(id)?; false } catch { Missing { kind: .Blob, .. } => true, _ => ? }
         let bad = pack_record(id, "", pack_blob(std.bytes.of_str("something else"))).view_of().to_vec()
         let len = bad.len()
         std.sys.Fs.write("/bad", bad)?
         let rec = std.sys.Fs.open("/bad", std.sys.OpenHow.ReadWriteCreate)?
         defer std.sys.Fs.close_quiet(move rec)
         BlobStore.put(id, rec, len)?
-        assert try { r.get_blob(id)?; false } catch { std.sys.IoError { kind: .Invalid, .. } => true, _ => ? }
+        assert try { r.get_blob(id)?; false } catch { Damaged { id: bad, .. } => bad == id, _ => ? }
     }
 }
 
@@ -63,5 +63,29 @@ test "records a crash left in spool are removed when the repository opens" {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         assert std.sys.Fs.list("/r/spool")?.is_empty()
+    }
+}
+
+priv fn keep_record(id: str, base: str, stored: [u8]) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Broken } {
+    let rec = pack_record(id, base, stored).view_of().to_vec()
+    let len = rec.len()
+    std.sys.Fs.write("/rec", rec)?
+    let f = std.sys.Fs.open("/rec", std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move f)
+    BlobStore.put(id, f, len)?
+}
+
+test "a blob whose delta base is gone, or whose deltas loop, is damaged, not missing" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let a = hex_id(std.bytes.of_str("a"))
+        let b = hex_id(std.bytes.of_str("b"))
+        let orphan = hex_id(std.bytes.of_str("orphan"))
+        keep_record(orphan, std.text.repeat("c", 64), [1u8, 2, 3])?
+        keep_record(a, b, [1u8])?
+        keep_record(b, a, [1u8])?
+        assert try { r.get_blob(orphan)?; false } catch { Damaged { id, .. } => id == orphan, _ => ? }
+        assert try { r.get_blob(a)?; false } catch { Damaged { at, .. } => at.contains("deltas deep"), _ => ? }
     }
 }

@@ -17,7 +17,7 @@ pub service Api {
     @http.put(path: "/blobs", body_plan: .Spool, max_body: 268435456)
     @http.raw_body(data)
     @http.query_params(base: "base")
-    fn put_blob(data: [u8], base: Option<str>) -> str fails { std.sys.IoError, http.Answered }
+    fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered }
 
     /// Opens an upload for a blob larger than 8 MiB and returns its id. Send the bytes in order
     /// with `PUT /uploads/{id}`, then store them with `POST /uploads/{id}/blob`. An upload is gone
@@ -43,24 +43,24 @@ pub service Api {
 
     /// The file contents stored under `id`, as raw bytes.
     @http.get(path: "/blobs/{id}", max_body: 0)
-    fn get_blob(id: str) -> Vec<u8> fails { std.sys.IoError, http.Answered }
+    fn get_blob(id: str) -> Vec<u8> fails { http.Answered }
 
     /// Many blobs in one answer, framed as `read_frames` reads them, in the order asked. Stops
     /// after about 64 MiB; ask again for the ids it did not include. At most 4096 ids per request.
     @http.post(path: "/blobs/batch", max_body: 1048576)
     @http.body(ids)
-    fn get_blobs(ids: Vec<str>) -> http.Response fails { std.sys.IoError, http.Answered }
+    fn get_blobs(ids: Vec<str>) -> http.Response fails { http.Answered }
 
     /// Stores a draft changeset, sent as JSON, and returns its id. Nothing on main moves. A server
     /// that takes tokens records the token's name as `author`, whatever was sent.
     @http.post(path: "/changesets", status: 201, max_body: 67108864)
     @http.body(c)
     @http.headers(authorization: "Authorization")
-    fn commit(c: Changeset, authorization: Option<str>) -> str fails { std.sys.IoError, http.Answered }
+    fn commit(c: Changeset, authorization: Option<str>) -> str fails { http.Answered }
 
     /// Puts draft `id` and its unlanded parent drafts on main, all or nothing.
     @http.post(path: "/land/{id}", max_body: 0)
-    fn land(id: str) -> Landed fails { std.sys.IoError, http.Answered }
+    fn land(id: str) -> Landed fails { http.Answered }
 
     /// The file at `path` in revision `rev` (`main`, a main id or a draft id). Its bytes are at `/blobs/{blob}`.
     @http.get(path: "/files/{rev}/*path", max_body: 0)
@@ -77,5 +77,5 @@ pub service Api {
     /// Main as this server sees it, once its blob and log stores answer: 503 while either does
     /// not, so a load balancer stops sending it requests.
     @http.get(path: "/health", max_body: 0)
-    fn health() -> str fails { std.sys.IoError, http.Answered }
+    fn health() -> str fails { http.Answered }
 }

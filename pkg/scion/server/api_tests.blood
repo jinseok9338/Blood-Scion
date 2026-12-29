@@ -2,13 +2,13 @@ namespace scion.server
 
 priv fn landed_edit(r: scion.Repo, parent: str, path: str, text: str) -> str
     needs { std.sys.Fs, scion.BlobStore, scion.LogStore }
-    fails { std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Broken }
+    fails { std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Damaged, scion.Broken }
 {
     let blob = r.put_blob(std.bytes.of_str(text), "")?
     r.land(r.commit(scion.Changeset { parent: parent.clone(), author: "t", message: "edit $path", time: 1, changes: [scion.Change { path: path.clone(), blob }] })?)?
 }
 
-priv fn land_two_edits() -> (str, str) needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore } fails { std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Broken, scion.AlreadyOpen } {
+priv fn land_two_edits() -> (str, str) needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore } fails { std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Damaged, scion.Broken, scion.AlreadyOpen } {
     let r = scion.Repo.open("/r")?
     defer scion.Repo.close(move r)
     let v1 = landed_edit(r, "", "f", "1")?
@@ -129,5 +129,26 @@ test "an upload part over 8 MiB is refused before the server reads it" {
         let big: Vec<u8> = [0u8 for _ in 0..scion.UPLOAD_PART + 1]
         assert try { let _ = api.upload_part(id, big, 0)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? } == 413
         assert api.upload_size(id)? == 0
+    }
+}
+
+test "a missing blob answers 404 and a damaged one 500, each naming the blob" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let missing = scion.hex_id(std.bytes.of_str("never sent"))
+        let damaged = scion.hex_id(std.bytes.of_str("damaged"))
+        let rec = scion.pack_record(damaged, "", scion.pack_blob(std.bytes.of_str("something else"))).view_of().to_vec()
+        let len = rec.len()
+        std.sys.Fs.write("/rec", rec)?
+        let f = std.sys.Fs.open("/rec", std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move f)
+        scion.BlobStore.put(damaged, f, len)?
+        for (id, status, error) in [(missing.clone(), 404u16, "missing"), (damaged.clone(), 500u16, "damaged")] {
+            let res = http.call(.Get, "/blobs/$id", "", "")
+            assert res.status == status
+            let p = std.json.decode_bytes<scion.Problem>(res.body.as_bytes())?
+            assert p.error == error && p.paths == [id.clone()]
+        }
+        let many = http.call(.Post, "/blobs/batch", "", std.json.encode([missing.clone() for _ in 0..scion.BATCH_IDS + 1]))
+        assert many.status == 400 && std.json.decode_bytes<scion.Problem>(many.body.as_bytes())?.why == "more than ${scion.BATCH_IDS} ids in one request"
     }
 }

@@ -5,20 +5,20 @@ priv layer Sweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random, Blo
     fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/r")? }
     fn run() fails { std.sys.IoError } {
         two_landings() catch {
-            Invalid { .. } | Missing { .. } | Conflict { .. } | Broken { .. } | AlreadyOpen { .. } =>
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } =>
                 fail std.sys.IoError { kind: .Invalid, path: "refused" },
             _ => ?,
         }
     }
     fn verify() -> bool fails { std.sys.IoError } {
         whole_after_reboot() catch {
-            Invalid { .. } | Missing { .. } | Broken { .. } | AlreadyOpen { .. } | std.Malformed { .. } => false,
+            Invalid { .. } | Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | std.Malformed { .. } => false,
             _ => ?,
         }
     }
 }
 
-priv fn two_landings() needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken, AlreadyOpen } {
+priv fn two_landings() needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen } {
     let r = Repo.open("/r")?
     defer Repo.close(move r)
     let v1 = r.land(edit(r, "", "f", "1")?)?
@@ -27,7 +27,7 @@ priv fn two_landings() needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore }
 }
 
 /// Main is some prefix of the landings and every file on it is readable.
-priv fn whole_after_reboot() -> bool needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken, AlreadyOpen, std.Malformed } {
+priv fn whole_after_reboot() -> bool needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken, AlreadyOpen, std.Malformed } {
     let r = Repo.open("/r")?
     defer Repo.close(move r)
     let n = r.log("", 10).len()

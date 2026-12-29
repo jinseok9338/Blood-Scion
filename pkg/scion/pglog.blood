@@ -19,7 +19,7 @@ pub layer LogStore.Pg(url: str, repo: str): LogStore
         for row in rows {
             let body: Option<Vec<u8>> = row[0].clone()
             let .Some(b) = body else { fail Broken { kind: .StoreFailed } }
-            out.push(std.json.decode_bytes<Entry>(b) catch { std.json.Bad { .. } => fail Broken { kind: .CorruptLog, at: from + out.len() } })
+            out.push(std.json.decode_bytes<Entry>(b) catch { std.json.Bad { .. } => fail Broken { kind: .CorruptRecord, at: from + out.len() } })
         }
         out
     }
