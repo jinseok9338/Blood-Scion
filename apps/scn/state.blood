@@ -30,7 +30,7 @@ pub fn Refused.why(e: Refused) -> str {
         .CorruptBlob => "blob ${e.name} does not match its id",
         .NothingToCommit => "nothing changed in ${e.name}",
         .NothingToLand => "no drafts to land in ${e.name}: run scn commit first",
-        .DraftsPending => "${e.name} has drafts that are not on main yet: run scn land first",
+        .DraftsPending => "${e.name} has drafts that are not on main yet: run scn land, or scn rebase if it was refused",
         .LocalChanges => "main changed files you changed too, commit or undo them first: ${e.name}",
     }
 }

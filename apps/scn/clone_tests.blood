@@ -49,7 +49,7 @@ test "a path that would leave the working copy is never written" {
 
 test "a refusal from the server is shown by its reason" {
     let body = std.bytes.of_str(std.json.encode(scion.Problem { error: "conflict", why: "main changed these paths", paths: ["f", "g"] }))
-    assert server_said(409, body) == "main changed these paths: f, g"
+    assert server_said(409, body) == "main changed these paths: f, g (run scn rebase, fix them, then commit and land)"
     assert server_said(502, std.bytes.of_str("<html>")) == "the server answered 502"
 }
 
