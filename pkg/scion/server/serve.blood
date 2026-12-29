@@ -16,15 +16,15 @@ pub fn serve(dir: str, port: u16, store: Option<scion.S3Config>)
 {
     if store is .Some(c) {
         std.sys.Stdio.eprintln("blobs: kept in ${c.endpoint}/${c.bucket} and on the local disk")
-        provide { scion.BlobStore.S3(c) } { listen(dir, port)? }
+        provide { scion.BlobStore.S3(c), scion.LogStore.None } { listen(dir, port)? }
     } else {
         std.sys.Stdio.eprintln("blobs: on the local disk only")
-        provide { scion.BlobStore.None } { listen(dir, port)? }
+        provide { scion.BlobStore.None, scion.LogStore.None } { listen(dir, port)? }
     }
 }
 
 priv fn listen(dir: str, port: u16)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, scion.BlobStore }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, scion.BlobStore, scion.LogStore }
     fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen, http.RouteConflict }
 {
     provide { Live(dir), scion.Api.Http.App } {

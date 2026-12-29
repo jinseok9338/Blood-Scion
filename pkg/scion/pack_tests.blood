@@ -16,7 +16,7 @@ test "a pack record header reads back, and anything else is not a header" {
 }
 
 test "reopening finds packed blobs, and a torn pack tail is set aside" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let a = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -40,7 +40,7 @@ test "reopening finds packed blobs, and a torn pack tail is set aside" {
 }
 
 test "blobs stored one file each by older versions are still read" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let bytes = std.bytes.of_str("from before packs")
         let id = hex_id(bytes)
         std.sys.Fs.make_dir_all("/r/blobs/${id[0..2]}")?
@@ -62,7 +62,7 @@ priv fn version(n: u64) -> Vec<u8> {
 }
 
 test "a blob stored as a delta reads back whole, before and after a restart, and stays small" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let ids: Vec<str> = []
         let before: u64 = 0
         {
@@ -85,7 +85,7 @@ test "a blob stored as a delta reads back whole, before and after a restart, and
 }
 
 test "a hint that names nothing useful is ignored" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         for hint in ["", "nope", std.text.repeat("0", 64)] {
@@ -96,7 +96,7 @@ test "a hint that names nothing useful is ignored" {
 }
 
 test "a one-line change to a large file is stored as a tiny delta and reads back" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let text = ""
