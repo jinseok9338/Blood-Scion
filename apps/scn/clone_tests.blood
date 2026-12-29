@@ -1,0 +1,54 @@
+namespace scn
+
+priv fn seed(api: scion.Api.Http.Client, path: str, text: str) needs { http.Call } fails { http.ClientError } {
+    let blob = api.put_blob(std.bytes.of_str(text))?
+    let draft = api.commit(scion.Changeset {
+        parent: api.head()?, author: "t", message: "add $path", time: 1, changes: [scion.Change { path: path.clone(), blob }],
+    })?
+    let _ = api.land(draft)?
+}
+
+test "the command line names the subcommand and its arguments" {
+    let cmd = cli.parse<Command>(["clone", "http://localhost:8080", "work"])?
+    assert cmd is .Clone { server, dir } && server == "http://localhost:8080" && dir == "work"
+}
+
+test "clone writes main's files and remembers where they came from" {
+    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        seed(api, "README.md", "hello")?
+        seed(api, "src/a/b.txt", "deep")?
+        clone(api, "/w")?
+        assert std.sys.Fs.read_text("/w/README.md")? == "hello"
+        assert std.sys.Fs.read_text("/w/src/a/b.txt")? == "deep"
+        let s = load_state("/w")?
+        assert s.server == "http://local" && s.base == api.head()? && s.drafts.is_empty()
+        assert [f.path.clone() for f in s.files] == ["README.md", "src/a/b.txt"]
+    }
+}
+
+test "an empty repository clones to an empty working copy, and cloning twice is refused" {
+    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        clone(api, "/w")?
+        assert load_state("/w")?.base == ""
+        let refused = try { clone(api, "/w")?; false } catch { Refused { kind, .. } => kind == .AlreadyAWorkingCopy, _ => ? }
+        assert refused
+    }
+}
+
+test "a path that would leave the working copy is never written" {
+    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        let blob = api.put_blob(std.bytes.of_str("x"))?
+        let refused = try { write_file(api, "/w", scion.File { path: "../escape", blob })?; false } catch { Refused { kind, .. } => kind == .UnsafePath, _ => ? }
+        assert refused
+        assert !std.sys.Fs.exists("/escape")?
+    }
+}
+
+test "a refusal from the server is shown by its reason" {
+    let body = std.bytes.of_str(std.json.encode(scion.Problem { error: "conflict", why: "main changed these paths", paths: ["f", "g"] }))
+    assert server_said(409, body) == "main changed these paths: f, g"
+    assert server_said(502, std.bytes.of_str("<html>")) == "the server answered 502"
+}

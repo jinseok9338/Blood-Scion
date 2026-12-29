@@ -1,0 +1,45 @@
+/// What a working copy remembers between commands, in `.scn/state.json`.
+namespace scn
+
+pub const STATE_DIR: str = ".scn"
+
+/// `base` is the main id the files came from; `drafts` are unlanded drafts, oldest first;
+/// `files` is the tree as of the last clone, commit or pull, sorted by path.
+@derive(std.Json)
+pub struct State {
+    pub server: str
+    pub base: str
+    pub drafts: Vec<str> = []
+    pub files: Vec<scion.File> = []
+}
+
+/// Why scn stopped before touching anything it should not.
+pub struct Refused {
+    pub kind: Refused.Kind
+    pub name: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob }
+
+pub fn Refused.why(e: Refused) -> str {
+    match e.kind {
+        .NotAWorkingCopy => "${e.name} is not a scn working copy",
+        .AlreadyAWorkingCopy => "${e.name} is already a scn working copy",
+        .UnsafePath => "the server sent an unsafe path: ${e.name}",
+        .CorruptBlob => "blob ${e.name} does not match its id",
+    }
+}
+
+priv fn state_path(dir: str) -> str { std.path.join(std.path.join(dir, STATE_DIR), "state.json") }
+
+priv fn load_state(dir: str) -> State needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Refused } {
+    let path = state_path(dir)
+    if !std.sys.Fs.exists(path)? { fail Refused { kind: .NotAWorkingCopy, name: dir.clone() } }
+    std.json.decode<State>(std.sys.Fs.read_text(path)?)?
+}
+
+pub fn State.save(s: State, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(dir, STATE_DIR))?
+    std.sys.Fs.write_durable(state_path(dir), std.bytes.of_str(std.json.encode(s)), std.os.SyncMode.Stable)?
+}
