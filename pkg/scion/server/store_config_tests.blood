@@ -78,3 +78,16 @@ test "secrets can come from files named by SCION_*_FILE, but not from both place
         assert try { let _ = with_secret_files(both)?; false } catch { BadConfig { .. } => true, _ => ? }
     }
 }
+
+test "a store that answers a PUT with 404 is refused, not counted as stored" {
+    let nowhere = scion.S3Config { endpoint: "http://local", bucket: "no-such-route", zone: "us-east-1", access: "scion", secret: "scion-secret" }
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/srv"), scion.Api.Http.App, http.Call.Loopback } {
+        provide { scion.BlobStore.S3(nowhere) } {
+            let r = scion.Repo.open("/r")?
+            defer scion.Repo.close(move r)
+            let bytes = std.bytes.of_str("for a store that is not there")
+            assert try { let _ = r.put_blob(bytes, "")?; false } catch { scion.Broken { kind: .StoreFailed, .. } => true, _ => ? }
+            assert !r.has_blob(scion.hex_id(bytes))?
+        }
+    }
+}

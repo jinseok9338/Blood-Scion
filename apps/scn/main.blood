@@ -103,7 +103,7 @@ pub fn run(cmd: Command)
         },
         .Land { dir } => {
             let (landed, pulled) = land(find_root(dir)?)?
-            for l in landed.landed { std.sys.Stdio.write_out(std.bytes.of_str("landed ${l.draft[0..12]} as ${l.id[0..12]}\n"))? }
+            for l in landed.landed { std.sys.Stdio.write_out(std.bytes.of_str("landed ${short(l.draft)} as ${short(l.id)}\n"))? }
             show_pulled(pulled)?
         },
         .Pull { dir } => show_pulled(pull(find_root(dir)?)?)?,
@@ -113,12 +113,12 @@ pub fn run(cmd: Command)
             for p in r.deleted { std.sys.Stdio.write_out(std.bytes.of_str("D $p\n"))? }
             for p in r.conflicts { std.sys.Stdio.write_out(std.bytes.of_str("C $p    (main's version: .scn/theirs/$p)\n"))? }
             let next = if r.conflicts.is_empty() { "commit and land again" } else { "fix the C files, then commit and land again" }
-            std.sys.Stdio.write_out(std.bytes.of_str("now on main ${r.onto[0..std.num.min(12, r.onto.len())]}; your changes are uncommitted: $next\n"))?
+            std.sys.Stdio.write_out(std.bytes.of_str("now on main ${short(r.onto)}; your changes are uncommitted: $next\n"))?
         },
         .Log { path, limit, dir } => {
             let api = scion.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
             for l in api.log(if path.is_empty() { .None } else { .Some(path.clone()) }, .Some(limit))? {
-                std.sys.Stdio.write_out(std.bytes.of_str("${l.id[0..12]} ${l.author}: ${l.message}\n"))?
+                std.sys.Stdio.write_out(std.bytes.of_str("${short(l.id)} ${l.author}: ${l.message}\n"))?
             }
         },
     }
@@ -172,3 +172,6 @@ priv fn show_pulled(p: Pulled) needs { std.sys.Stdio } fails { std.sys.IoError }
     for path in p.updated { std.sys.Stdio.write_out(std.bytes.of_str("U $path\n"))? }
     for path in p.deleted { std.sys.Stdio.write_out(std.bytes.of_str("D $path\n"))? }
 }
+
+/// The first 12 characters of an id the server sent, or all of it when shorter.
+pub fn short(id: str) -> str { id[0..std.num.min(12, id.len())].clone() }

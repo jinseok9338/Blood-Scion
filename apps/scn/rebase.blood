@@ -28,8 +28,8 @@ pub fn rebase(dir: str) -> Rebased
     let s = load_state(dir)?
     let api = scion.Api.Http.Client { base: s.server.clone() }
     let head = api.head()?
-    let base_files = if s.base.is_empty() { [] } else { api.list(s.base, .None)? }
-    let head_files = if head.is_empty() { [] } else { api.list(head, .None)? }
+    let base_files = if s.base.is_empty() { [] } else { listed(api, s.base)? }
+    let head_files = if head.is_empty() { [] } else { listed(api, head)? }
     let before = by_path(base_files)
     let after = by_path(head_files)
     let mine: Set<str> = Set.new()

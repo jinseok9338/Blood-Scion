@@ -116,7 +116,8 @@ pub const S3_PART: u64 = 33_554_432
 /// aborted when a part fails.
 priv fn put_object(c: S3Config, id: str, rec: std.os.Fd, len: u64) needs { http.Call, std.sys.Clock, std.sys.Fs } fails { Broken, std.sys.IoError } {
     if len <= S3_PART {
-        let _ = object(c, http.Method.Put, id, std.sys.Fs.read_exact_at(rec, 0, len)?)?
+        let res = s3_call(c, http.Method.Put, "/${c.bucket}/$id", "", std.sys.Fs.read_exact_at(rec, 0, len)?)?
+        if res.status != 200 { fail Broken { kind: .StoreFailed, detail: "s3 PUT $id: status ${res.status}" } }
         return
     }
     let path = "/${c.bucket}/$id"

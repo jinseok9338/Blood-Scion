@@ -7,7 +7,7 @@ test "a token reaches only what its role allows, and anything else is refused be
     let t = Tokens.parse("# tokens\n\n${token_line(reader, Role.Read, "ci", 2000)}\n${token_hash(writer)}  write  alice 2000\n${token_line(old, Role.Write, "old", 999)}\n")?
     assert t.len() == 3
     let cases: Vec<(http.Method, str, Option<str>, Access)> = [
-        (http.Method.Get, "/health", .None, Access.Allowed { name: "anyone" }),
+        (http.Method.Get, "/health", .None, Access.Public),
         (http.Method.Get, "/head", .None, Access.Unauthenticated),
         (http.Method.Get, "/head", .Some("Basic abc"), Access.Unauthenticated),
         (http.Method.Get, "/head", .Some("Bearer "), Access.Unauthenticated),
@@ -79,5 +79,19 @@ test "the rate comes from SCION_RATE, and anything but a positive number means t
     for (k, v, want) in [("SCION_RATE", "7", 7u64), ("SCION_RATE", "0", DEFAULT_RATE), ("SCION_RATE", "x", DEFAULT_RATE), ("OTHER", "9", DEFAULT_RATE)] {
         let vars: Vec<(str, str)> = [(k.clone(), v.clone())]
         assert rate_from_env(vars) == want
+    }
+}
+
+test "a token named anyone is rate limited like every other token" {
+    let token = "scn_named_anyone"
+    let t = Tokens.parse(token_line(token, Role.Read, "anyone", 9_999_999_999))?
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Audit.Mem } {
+        provide { Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 1) } {
+            let cfg = http.Config {}
+            let statuses: Vec<u16> = [http.call_gated(http.TestReq.get("/head").header("authorization", "Bearer $token"), cfg).status for _ in 0..11]
+            assert statuses[0..10].to_vec() == [200u16 for _ in 0..10]
+            assert statuses[10] == 429
+            assert [http.call_gated(http.TestReq.get("/health"), cfg).status for _ in 0..20] == [200u16 for _ in 0..20]
+        }
     }
 }

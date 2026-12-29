@@ -26,6 +26,8 @@ priv struct Grant {
 /// What [[access]] decided for one request.
 @derive(Eq, Show)
 pub enum Access {
+    /// A route anyone may call without a token: no rate limit, no name.
+    Public,
     Allowed { name: str },
     /// No token, a malformed `Authorization`, a token the server does not know, or one past its expiry: 401.
     Unauthenticated,
@@ -76,7 +78,7 @@ pub fn new_token() -> str needs { std.sys.Random } fails { std.os.Errno } ensure
 /// `/health` is open to anyone; reading needs a `read` or `write` token; anything else needs
 /// `write`. A token is refused once `now` (unix seconds) is past its expiry.
 pub fn access(t: Tokens, method: http.Method, pattern: str, authorization: Option<str>, now: u64) -> Access {
-    if pattern == "/health" { return Access.Allowed { name: "anyone" } }
+    if pattern == "/health" { return Access.Public }
     let .Some(h) = authorization else { return Access.Unauthenticated }
     let token = (h.strip_prefix("Bearer ") ?? "").trim()
     if token.is_empty() { return Access.Unauthenticated }
@@ -121,9 +123,13 @@ pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock, Audit
         let method = http.method_name(req.method())
         let route: str = (req.route_pattern() ?? "").to_owned()
         match access(t, req.method(), route, req.header("authorization"), now_ns / 1_000_000_000) {
+            Access.Public => {
+                Audit.record(Event { event: "allowed", method: method.clone(), route: route.clone() })
+                http.HeadVerdict.for_head(req.head)
+            },
             Access.Allowed { name } => {
                 let ms = std.sys.Clock.now() / 1_000_000
-                let ok = name == "anyone" || buckets.with { mut m =>
+                let ok = buckets.with { mut m =>
                     let b = m.get_cloned(name) ?? Bucket.full(ms, rate)
                     let took = b.take(ms, rate)
                     m.insert(name.clone(), b)
