@@ -9,9 +9,12 @@ pub struct Rebased {
     pub conflicts: Vec<str>
 }
 
-priv fn blobs_by_path(files: Vec<scion.File>) -> Map<str, str> {
-    let out: Map<str, str> = Map.new()
-    for f in files { out.insert(f.path.clone(), f.blob.clone()) }
+/// Where rebase leaves main's side of each conflict, inside `.scn` so it is never committed.
+pub fn theirs_dir(dir: str) -> str { std.path.join(std.path.join(dir, STATE_DIR), "theirs") }
+
+priv fn by_path(files: Vec<scion.File>) -> Map<str, scion.File> {
+    let out: Map<str, scion.File> = Map.new()
+    for f in files { out.insert(f.path.clone(), f.clone()) }
     out
 }
 
@@ -27,27 +30,33 @@ pub fn rebase(dir: str) -> Rebased
     let head = api.head()?
     let base_files = if s.base.is_empty() { [] } else { api.list(s.base, .None)? }
     let head_files = if head.is_empty() { [] } else { api.list(head, .None)? }
-    let before = blobs_by_path(base_files)
-    let after = blobs_by_path(head_files)
+    let before = by_path(base_files)
+    let after = by_path(head_files)
     let mine: Set<str> = Set.new()
     for d in diff(dir, State { server: "", base: "", files: base_files })? { let _ = mine.insert(d.path.clone()) }
 
     let changed: Vec<str> = []
-    for f in head_files { if before.lookup(f.path) != .Some(f.blob.clone()) { changed.push(f.path.clone()) } }
+    for f in head_files { if before.lookup(f.path) != .Some(f.clone()) { changed.push(f.path.clone()) } }
     for p in before.keys_view() { if !after.contains(p) { changed.push(p.clone()) } }
 
+    let theirs_root = theirs_dir(dir)
+    if std.sys.Fs.exists(theirs_root)? { std.sys.Fs.remove_tree(theirs_root)? }
     let out = Rebased { onto: head.clone(), updated: [], deleted: [], conflicts: [] }
     for p in changed {
-        let theirs = after.lookup(p) ?? ""
+        let theirs_file = after.lookup(p)
+        let theirs = if theirs_file is .Some(t) { t.blob.clone() } else { "" }
         let path = std.path.join(dir, p)
         let here = if std.sys.Fs.exists(path)? { scion.hex_id(std.sys.Fs.read(path)?) } else { "" }
         if mine.contains(p) {
-            if here != theirs { out.conflicts.push(p.clone()) }
+            if here != theirs {
+                out.conflicts.push(p.clone())
+                if !theirs.is_empty() { write_file(api, theirs_root, scion.File { path: p.clone(), blob: theirs, exec: if theirs_file is .Some(t) { t.exec } else { false } })? }
+            }
         } else if theirs.is_empty() {
             std.sys.Fs.remove(path)?
             out.deleted.push(p.clone())
         } else {
-            write_file(api, dir, scion.File { path: p.clone(), blob: theirs })?
+            write_file(api, dir, scion.File { path: p.clone(), blob: theirs, exec: if theirs_file is .Some(t) { t.exec } else { false } })?
             out.updated.push(p.clone())
         }
     }

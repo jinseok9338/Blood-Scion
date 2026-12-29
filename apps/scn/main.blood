@@ -93,7 +93,7 @@ pub fn run(cmd: Command)
             let r = rebase(find_root(dir)?)?
             for p in r.updated { std.sys.Stdio.write_out(std.bytes.of_str("U $p\n"))? }
             for p in r.deleted { std.sys.Stdio.write_out(std.bytes.of_str("D $p\n"))? }
-            for p in r.conflicts { std.sys.Stdio.write_out(std.bytes.of_str("C $p\n"))? }
+            for p in r.conflicts { std.sys.Stdio.write_out(std.bytes.of_str("C $p    (main's version: .scn/theirs/$p)\n"))? }
             let next = if r.conflicts.is_empty() { "commit and land again" } else { "fix the C files, then commit and land again" }
             std.sys.Stdio.write_out(std.bytes.of_str("now on main ${r.onto[0..std.num.min(12, r.onto.len())]}; your changes are uncommitted: $next\n"))?
         },
