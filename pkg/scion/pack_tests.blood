@@ -94,3 +94,22 @@ test "a hint that names nothing useful is ignored" {
         }
     }
 }
+
+test "a one-line change to a large file is stored as a tiny delta and reads back" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let text = ""
+        for i in 0..40000 { text.push("row $i ${(i * 7919 + 104729) % 1000003}\n") }
+        let old = std.bytes.of_str(text)
+        text.push("one more row\n")
+        let new = std.bytes.of_str(text)
+        let a = r.put_blob(old, "")?
+        let size_a = std.sys.Fs.read("/r/blobs.pack")?.len()
+        let b = r.put_blob(new, a)?
+        let added = std.sys.Fs.read("/r/blobs.pack")?.len() - size_a
+        assert old.len() > 500_000
+        assert added < PACK_HEADER + 1000
+        assert r.get_blob(b)? == new
+    }
+}
