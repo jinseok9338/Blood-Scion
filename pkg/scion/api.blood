@@ -3,13 +3,14 @@ namespace scion
 
 @derive(http.Api)
 pub service Api {
-    /// The id of the newest changeset on main, or "" when main is empty.
+    /// The id of the newest changeset on main, or "" when main is empty. Like every read of main
+    /// here, it includes what any server sharing this repository's log store has landed.
     @http.get(path: "/head", max_body: 0)
-    fn head() -> str
+    fn head() -> str fails { http.Answered }
 
     /// Newest first. Without `path` it lists all of main.
     @http.get(path: "/log", max_body: 0)
-    fn log(path: Option<str>, limit: Option<u64>) -> Vec<LogLine>
+    fn log(path: Option<str>, limit: Option<u64>) -> Vec<LogLine> fails { http.Answered }
 
     /// Stores file contents, sent as the raw body, and returns their id. Equal bytes get equal ids.
     /// `base` may name the blob these bytes grew from, such as the previous version of the same

@@ -8,13 +8,17 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
     let repo: scion.Repo = scion.Repo.open(dir)?
     defer scion.Repo.close(move repo)
 
-    fn head() -> str { repo.head() }
+    fn head() -> str fails { http.Answered } {
+        fresh(repo, "head")?
+        repo.head()
+    }
 
     fn health() -> str fails { http.Answered } {
         repo.health() catch { scion.Broken { kind, at, detail } => fail answer_broken("health", kind, at, detail), std.sys.IoError { kind, path } => fail internal("health", "${std.text.show(kind)} $path") }
     }
 
-    fn log(path: Option<str>, limit: Option<u64>) -> Vec<scion.LogLine> {
+    fn log(path: Option<str>, limit: Option<u64>) -> Vec<scion.LogLine> fails { http.Answered } {
+        fresh(repo, "log")?
         repo.log(path ?? "", std.num.min(limit ?? LOG_LIMIT, LOG_LIMIT))
     }
 
@@ -105,12 +109,14 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
 
     fn file(rev: str, path: str) -> scion.File fails { http.Answered } {
         let relative = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+        fresh(repo, "file")?
         repo.file_at(rev, relative) catch {
             scion.Missing { kind, name } => fail answer("file", 404, scion.Missing { kind, name }.problem()),
         }
     }
 
     fn list(rev: str, prefix: Option<str>) -> Vec<scion.File> fails { http.Answered } {
+        fresh(repo, "list")?
         repo.list(rev, prefix ?? "") catch {
             scion.Missing { kind, name } => fail answer("list", 404, scion.Missing { kind, name }.problem()),
         }
@@ -143,4 +149,12 @@ priv fn answer_damaged(op: str, id: str, at: str) -> http.Answered needs { Audit
 priv fn internal(op: str, detail: str) -> http.Answered needs { Audit } {
     Audit.record(Event { event: "failed", route: op.clone(), status: 500, detail: detail.clone() })
     http.Answered { answer: http.Response.json(500, scion.Problem { error: "internal", why: "the server could not read or write its storage" }) }
+}
+
+/// [[scion.Repo.refresh]] before a read of main, answered like any failure of the stores.
+priv fn fresh(repo: scion.Repo, op: str) needs { std.sys.Fs, scion.LogStore, Audit } fails { http.Answered } {
+    repo.refresh() catch {
+        scion.Broken { kind, at, detail } => fail answer_broken(op, kind, at, detail),
+        std.sys.IoError { kind, path } => fail internal(op, "${std.text.show(kind)} $path"),
+    }
 }

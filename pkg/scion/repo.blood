@@ -213,6 +213,19 @@ pub fn Repo.land_stack(r: Repo, id: str) -> Landed needs { std.sys.Fs, LogStore 
 
 pub fn Repo.head(r: Repo) -> str { r.state.with { mut s => s.index.head() } }
 
+/// Folds in what other servers sharing the [[LogStore]] wrote since this one last looked, so a
+/// read that follows a landing on any of them sees it. The store is asked outside the state lock;
+/// records another call folded in meanwhile are skipped. Without a shared store it asks nothing.
+pub fn Repo.refresh(r: Repo) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Broken } {
+    let from = r.state.with { mut s => s.count }
+    let fresh = LogStore.read_from(from)?
+    if fresh.is_empty() { return }
+    r.state.with { mut s =>
+        let seen = s.count - from
+        for i in seen..std.num.max(seen, fresh.len()) { append(r.log, mut s, fresh[i].clone())? }
+    }
+}
+
 /// Main once the [[BlobStore]] and the [[LogStore]] have answered, with what other servers wrote
 /// since this one last wrote folded in.
 pub fn Repo.health(r: Repo) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Broken } {
