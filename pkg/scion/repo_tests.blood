@@ -1,7 +1,7 @@
 namespace scion
 
 priv fn put_text(r: Repo, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Broken } {
-    r.put_blob(std.bytes.of_str(text))?
+    r.put_blob(std.bytes.of_str(text), "")?
 }
 
 priv fn edit(r: Repo, parent: str, path: str, text: str) -> str

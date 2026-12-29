@@ -4,7 +4,7 @@ priv fn landed_edit(r: scion.Repo, parent: str, path: str, text: str) -> str
     needs { std.sys.Fs }
     fails { std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Broken }
 {
-    let blob = r.put_blob(std.bytes.of_str(text))?
+    let blob = r.put_blob(std.bytes.of_str(text), "")?
     r.land(r.commit(scion.Changeset { parent: parent.clone(), author: "t", message: "edit $path", time: 1, changes: [scion.Change { path: path.clone(), blob }] })?)?
 }
 
@@ -67,9 +67,9 @@ test "a blob reads back byte for byte under the id its upload returned" {
     provide { std.sys.MemFs, std.sys.Random.Fixed, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let bytes: Vec<u8> = [0, 1, 2, 255, 10, 13]
-        let id = api.put_blob(bytes)?
+        let id = api.put_blob(bytes, .None)?
         assert scion.is_id(id)
-        assert api.put_blob(bytes)? == id
+        assert api.put_blob(bytes, .None)? == id
         assert api.get_blob(id)? == bytes
     }
 }
@@ -94,7 +94,7 @@ test "the upload limit on the route is the repository's blob limit" {
 test "a blob corrupted on disk is a server error, not the caller's" {
     provide { std.sys.MemFs, std.sys.Random.Fixed, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
-        let id = api.put_blob([104, 101, 108, 108, 111])?
+        let id = api.put_blob([104, 101, 108, 108, 111], .None)?
         let pack = std.sys.Fs.read("/r/blobs.pack")?
         let fd = std.sys.Fs.open("/r/blobs.pack", .ReadWrite)?
         defer std.sys.Fs.close_quiet(move fd)

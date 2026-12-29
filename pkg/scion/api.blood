@@ -12,9 +12,12 @@ pub service Api {
     fn log(path: Option<str>, limit: Option<u64>) -> Vec<LogLine>
 
     /// Stores file contents, sent as the raw body, and returns their id. Equal bytes get equal ids.
+    /// `base` may name the blob these bytes grew from, such as the previous version of the same
+    /// path; the server then keeps only the difference when that is smaller.
     @http.put(path: "/blobs", body_plan: .Spool, max_body: 268435456)
     @http.raw_body(data)
-    fn put_blob(data: Vec<u8>) -> str fails { std.sys.IoError, http.Answered }
+    @http.query_params(base: "base")
+    fn put_blob(data: Vec<u8>, base: Option<str>) -> str fails { std.sys.IoError, http.Answered }
 
     /// The file contents stored under `id`, as raw bytes.
     @http.get(path: "/blobs/{id}")
