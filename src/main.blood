@@ -16,7 +16,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { http.RouteConfl
         }
         0
     } catch {
-        Refused { why, .. } => { std.sys.Stdio.eprintln("scion: $why"); 1 },
+        Broken { kind, at } => { std.sys.Stdio.eprintln("scion: ${Broken { kind, at }.problem().why}"); 1 },
+        AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scion: $dir is already open in another process"); 1 },
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("scion: $path: $kind"); 1 },
         _ => ?,
     }

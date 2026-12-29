@@ -28,13 +28,6 @@ pub struct Entry {
     pub sets: Vec<Changeset>
 }
 
-/// The request is valid to ask but the answer is no. `paths` says which files are why.
-@derive(std.Json)
-pub struct Refused {
-    pub why: str
-    pub paths: Vec<str> = []
-}
-
 pub fn hex_id(bytes: [u8]) -> str {
     let digest = std.hash.blake3(bytes)
     let out = ""
@@ -99,16 +92,12 @@ pub fn dirs_above(path: str) -> Vec<str> {
     out
 }
 
-pub fn Changeset.check(c: Changeset) fails { Refused } {
-    if c.changes.is_empty() { fail Refused { why: "empty changeset" } }
+pub fn Changeset.check(c: Changeset) fails { Invalid } {
+    if c.changes.is_empty() { fail Invalid { kind: .EmptyChangeset } }
     let seen: Set<str> = Set.new()
     for ch in c.changes {
-        if !is_safe_path(ch.path) { fail Refused { why: "bad path", paths: [ch.path.clone()] } }
-        if !ch.blob.is_empty() && !is_id(ch.blob) {
-            fail Refused { why: "bad blob id", paths: [ch.path.clone()] }
-        }
-        if !seen.insert(ch.path.clone()) {
-            fail Refused { why: "path listed twice", paths: [ch.path.clone()] }
-        }
+        if !is_safe_path(ch.path) { fail Invalid { kind: .BadPath, paths: [ch.path.clone()] } }
+        if !ch.blob.is_empty() && !is_id(ch.blob) { fail Invalid { kind: .BadBlobId, paths: [ch.path.clone()] } }
+        if !seen.insert(ch.path.clone()) { fail Invalid { kind: .DuplicatePath, paths: [ch.path.clone()] } }
     }
 }

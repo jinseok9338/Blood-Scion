@@ -12,6 +12,22 @@
 - 모듈 수준 가변 상태 금지.
 - Mononoke 는 GPL 이다. 설계 문서만 참고하고 코드는 옮기지 않는다.
 
+## Blood 언어 기능
+
+타입과 effect 로 실패와 의존을 드러내서, 빠뜨린 처리는 컴파일러가 막게 한다.
+
+- 실패는 종류마다 타입 하나다(`src/failure.blood`): `Invalid` 400, `Missing` 404, `Conflict` 409, `Broken` 503, `AlreadyOpen` 시작 실패. 새 실패도 이 중 하나거나 새 타입이다. 문자열로 실패 종류를 가르지 않는다(`why == "..."` 금지).
+- `fails { .. }` 에는 그 함수가 실제로 낼 수 있는 것만 적는다. 읽기 함수가 `Conflict` 를 적지 않듯, 시그니처가 곧 실패 문서다.
+- 실패 타입은 `struct` + `kind: X.Kind` enum 이다. Blood 0.0.26 의 `catch` 는 enum 값을 통째로 받지 못하지만 struct 는 `X { kind, paths } => ..` 로 받아 다시 만들 수 있다.
+- `catch` 는 타입을 이름으로 받고, 나머지는 `_ => ?` 로 넘긴다. 실패를 삼키는 `_ => 기본값` 은 테스트 밖에서 쓰지 않는다.
+- HTTP 경계(`Api.Live`)에서 실패마다 응답을 한 번 만든다. 연산의 `fails` 를 `http.Answered`·`std.NotFound`·`std.sys.IoError` 로 좁혀 두어, 변환을 빠뜨리면 컴파일이 안 된다.
+- 디스크·네트워크·시계·환경은 `needs` 로 드러낸다. 판정 로직(`index.blood`)은 `needs` 없는 순수 함수로 둔다. 구현이 하나면 service 를 새로 만들지 않는다.
+- 테스트는 `provide` 로 갈아 끼운다: `std.sys.MemFs`, 전원 차단은 `std.sim.SimDisk` + `std.sys.SimFs`, HTTP 는 `http.Call.Loopback`.
+- 여닫는 자원은 `linear`(`Repo`), 정리는 `defer`·`errdefer`.
+- 상태가 둘 이상이면 `bool` 여럿 대신 enum 으로 가능한 상태만 만든다.
+- 버그일 때만 깨지는 내부 조건은 `requires`·`ensures` 로 적는다. 깨지면 서버가 멈추므로 요청 검증에는 쓰지 않는다.
+- 여러 단계에 걸친 불변식은 `pkg/verify` 의 무작위 모델 테스트로 지킨다.
+
 ## 테스트
 
 - 실제 동작(저장된 내용, main 위치, 거절 사유)을 assert 한다. 빈 테스트·건너뛰는 테스트 금지.
