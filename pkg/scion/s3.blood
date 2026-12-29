@@ -67,7 +67,7 @@ pub fn s3_call(c: S3Config, method: http.Method, path: str, move body: Vec<u8>) 
     }
 }
 
-/// Records in an S3 bucket, at `/<bucket>/<id>` (path style, which S3, R2 and MinIO all accept).
+/// Records in an S3 bucket, at `/<bucket>/<id>` (path style). Tested against MinIO and SeaweedFS; not yet against S3 or R2.
 pub layer BlobStore.S3(c: S3Config): BlobStore needs { http.Call, std.sys.Clock } {
     fn has(id: str) -> bool fails { Broken } { object(c, http.Method.Head, id, [])?.is_some() }
     fn put(id: str, rec: [u8]) fails { Broken } { let _ = object(c, http.Method.Put, id, rec.to_vec())? }
