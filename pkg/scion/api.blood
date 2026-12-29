@@ -20,6 +20,12 @@ pub service Api {
     @http.get(path: "/blobs/{id}")
     fn get_blob(id: str) -> Vec<u8> fails { std.sys.IoError, http.Answered }
 
+    /// Many blobs in one answer, framed as `read_frames` reads them, in the order asked. Stops
+    /// after about 64 MiB; ask again for the ids it did not include. At most 4096 ids per request.
+    @http.post(path: "/blobs/batch")
+    @http.body(ids)
+    fn get_blobs(ids: Vec<str>) -> http.Response fails { std.sys.IoError, http.Answered }
+
     /// Stores a draft changeset, sent as JSON, and returns its id. Nothing on main moves.
     @http.post(path: "/changesets", status: 201)
     @http.body(c)

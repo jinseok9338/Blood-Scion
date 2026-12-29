@@ -42,6 +42,8 @@ pub fn rebase(dir: str) -> Rebased
     let theirs_root = theirs_dir(dir)
     if std.sys.Fs.exists(theirs_root)? { std.sys.Fs.remove_tree(theirs_root)? }
     let out = Rebased { onto: head.clone(), updated: [], deleted: [], conflicts: [] }
+    let take: Vec<scion.File> = []
+    let keep_theirs: Vec<scion.File> = []
     for p in changed {
         let theirs_file = after.lookup(p)
         let theirs = if theirs_file is .Some(t) { t.blob.clone() } else { "" }
@@ -50,16 +52,18 @@ pub fn rebase(dir: str) -> Rebased
         if mine.contains(p) {
             if here != theirs {
                 out.conflicts.push(p.clone())
-                if !theirs.is_empty() { write_file(api, theirs_root, scion.File { path: p.clone(), blob: theirs, exec: if theirs_file is .Some(t) { t.exec } else { false } })? }
+                if theirs_file is .Some(t) { keep_theirs.push(t.clone()) }
             }
         } else if theirs.is_empty() {
             std.sys.Fs.remove(path)?
             out.deleted.push(p.clone())
         } else {
-            write_file(api, dir, scion.File { path: p.clone(), blob: theirs, exec: if theirs_file is .Some(t) { t.exec } else { false } })?
+            if theirs_file is .Some(t) { take.push(t.clone()) }
             out.updated.push(p.clone())
         }
     }
+    write_files(api.base, dir, take)?
+    write_files(api.base, theirs_root, keep_theirs)?
     out.updated.sort()
     out.deleted.sort()
     out.conflicts.sort()

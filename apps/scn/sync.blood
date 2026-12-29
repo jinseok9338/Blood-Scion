@@ -50,7 +50,7 @@ pub fn pull(dir: str) -> Pulled
     for p in out.deleted { if touched.contains(p) { clashes.push(p.clone()) } }
     if !clashes.is_empty() { fail Refused { kind: .LocalChanges, name: std.text.join(clashes, ", ") } }
 
-    for f in theirs { if out.updated.contains(f.path) { write_file(api, dir, f)? } }
+    write_files(api.base, dir, [f.clone() for f in theirs if out.updated.contains(f.path)])?
     for p in out.deleted { std.sys.Fs.remove(std.path.join(dir, p))? }
     s.base = head
     s.files = theirs
