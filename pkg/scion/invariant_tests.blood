@@ -1,6 +1,6 @@
 namespace scion
 
-priv fn landing(r: Repo, id: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+priv fn landing(r: Repo, id: str) -> Option<str> needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Missing, Broken } {
     try { .Some(r.land(id)?) } catch {
         Conflict { .. } | Invalid { .. } => .None,
         _ => ?,
@@ -17,7 +17,7 @@ priv struct Seen {
     first: Map<str, str>
 }
 
-priv fn random_commit(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Broken } {
+priv fn random_commit(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Broken } {
     let paths = ["a", "b", "A", "d/x", "d", "D/y"]
     let parent = seen.revs[t.pick(seen.revs.len())].clone()
     let path = paths[t.pick(paths.len())].clone()
@@ -31,7 +31,7 @@ priv fn random_commit(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.
     }
 }
 
-priv fn random_land(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+priv fn random_land(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Missing, Broken } {
     if seen.drafts.is_empty() { return }
     let d = seen.drafts[t.pick(seen.drafts.len())].clone()
     let before = snapshot(r)?
@@ -44,7 +44,7 @@ priv fn random_land(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs
 }
 
 test "random commits, landings and restarts keep main consistent" (seed: u64, mut t: std.Tape) {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let seen = Seen { revs: [""], drafts: [], first: Map.new() }
         let expected = ""
         for session in 0..4 {

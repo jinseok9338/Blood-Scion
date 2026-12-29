@@ -1,0 +1,45 @@
+namespace scion
+
+test "main, history and files come back from the stores after the local disk is lost" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.Mem } {
+        let (head, history) = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let a = r.land(edit(r, "", "a.txt", "one")?)?
+            let _ = edit(r, a, "draft.txt", "never landed")?
+            let b = r.land(edit(r, a, "a.txt", "two")?)?
+            (b, r.log("a.txt", 10))
+        }
+        for f in ["/r/log", "/r/blobs.pack"] { std.sys.Fs.remove(f)? }
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.head() == head
+        let got: Vec<str> = [l.id.clone() for l in r.log("a.txt", 10)]
+        let want: Vec<str> = [l.id.clone() for l in history]
+        assert got.len() == 2 && got == want
+        assert text_at(r, "main", "a.txt")? == "two"
+        let local = std.sys.Fs.read("/r/log")?
+        assert !local.is_empty()
+    }
+}
+
+test "two servers on one store land in one order, and the one behind catches up first" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.Mem } {
+        let a = Repo.open("/a")?
+        defer Repo.close(move a)
+        let b = Repo.open("/b")?
+        defer Repo.close(move b)
+        let first = a.land(edit(a, "", "x.txt", "from a")?)?
+        assert b.head() == ""
+        let draft = edits(b, first, [("y.txt", "from b")])?
+        let second = b.land(draft)?
+        assert b.head() == second
+        assert text_at(b, "main", "x.txt")? == "from a" && text_at(b, "main", "y.txt")? == "from b"
+        assert refusal(a, edit(a, first, "y.txt", "a did not see b")?)? == "conflict:y.txt"
+        assert a.head() == second
+        let third = a.land(edit(a, second, "x.txt", "a again")?)?
+        let _ = b.land(edit(b, third, "z.txt", "b again")?)?
+        assert a.log("", 10).len() + 1 == b.log("", 10).len()
+        assert text_at(b, "main", "x.txt")? == "a again"
+    }
+}

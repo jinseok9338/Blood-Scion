@@ -16,7 +16,7 @@ test "a server keeping blobs in S3 still answers an upload and gives the bytes b
     let bucket = scion.S3Config { endpoint: "http://127.0.0.1:19000", bucket: "scion-test", zone: "us-east-1", access: "scion", secret: "scion-secret" }
     let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.S3(bucket) } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.S3(bucket), scion.LogStore.None } {
         let (made, _) = scion.s3_call(bucket, http.Method.Put, "/scion-test", [])?
         assert made == 200 || made == 409
         let bytes = std.bytes.of_str("kept in the bucket")

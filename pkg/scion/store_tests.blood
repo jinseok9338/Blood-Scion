@@ -1,7 +1,7 @@
 namespace scion
 
 test "blobs and their delta bases read back from the store after the local pack is lost" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.None } {
         let ids: Vec<str> = []
         {
             let r = Repo.open("/r")?
@@ -22,7 +22,7 @@ test "blobs and their delta bases read back from the store after the local pack 
 }
 
 test "a blob neither on disk nor in the store is not found, and a bad store record is refused" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let id = hex_id(std.bytes.of_str("never stored"))

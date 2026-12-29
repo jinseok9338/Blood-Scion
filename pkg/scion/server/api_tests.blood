@@ -1,14 +1,14 @@
 namespace scion.server
 
 priv fn landed_edit(r: scion.Repo, parent: str, path: str, text: str) -> str
-    needs { std.sys.Fs, scion.BlobStore }
+    needs { std.sys.Fs, scion.BlobStore, scion.LogStore }
     fails { std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Broken }
 {
     let blob = r.put_blob(std.bytes.of_str(text), "")?
     r.land(r.commit(scion.Changeset { parent: parent.clone(), author: "t", message: "edit $path", time: 1, changes: [scion.Change { path: path.clone(), blob }] })?)?
 }
 
-priv fn land_two_edits() -> (str, str) needs { std.sys.Fs, std.sys.Random, scion.BlobStore } fails { std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Broken, scion.AlreadyOpen } {
+priv fn land_two_edits() -> (str, str) needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore } fails { std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Broken, scion.AlreadyOpen } {
     let r = scion.Repo.open("/r")?
     defer scion.Repo.close(move r)
     let v1 = landed_edit(r, "", "f", "1")?
@@ -17,7 +17,7 @@ priv fn land_two_edits() -> (str, str) needs { std.sys.Fs, std.sys.Random, scion
 }
 
 test "an empty repository has no head and no log" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         assert api.head()? == ""
         assert api.log(.None, .None)?.is_empty()
@@ -25,7 +25,7 @@ test "an empty repository has no head and no log" {
 }
 
 test "head and log over HTTP show what was landed, newest first" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let (v1, v2) = land_two_edits()?
         provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
             let api = scion.Api.Http.Client { base: "http://local" }
@@ -38,7 +38,7 @@ test "head and log over HTTP show what was landed, newest first" {
 }
 
 test "the log limit is capped and a bad limit is a client error" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let _ = land_two_edits()?
         provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
             assert http.call(.Get, "/log?limit=999999").status == 200
@@ -49,7 +49,7 @@ test "the log limit is capped and a bad limit is a client error" {
 }
 
 test "llms.txt explains the server and lists every endpoint it serves" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let res = http.call(.Get, "/llms.txt")
         assert res.status == 200
         let text = std.bytes.to_str(res.body.as_bytes())?
@@ -64,7 +64,7 @@ test "llms.txt explains the server and lists every endpoint it serves" {
 }
 
 test "a blob reads back byte for byte under the id its upload returned" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let bytes: Vec<u8> = [0, 1, 2, 255, 10, 13]
         let id = api.put_blob(bytes, .None)?
@@ -75,7 +75,7 @@ test "a blob reads back byte for byte under the id its upload returned" {
 }
 
 test "a malformed blob id is a 400 with the reason and an unknown one is a 404" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let bad = http.call(.Get, "/blobs/nope")
         assert bad.status == 400
         let problem = std.json.decode_bytes<scion.Problem>(bad.body.as_bytes())?
@@ -92,7 +92,7 @@ test "the upload limit on the route is the repository's blob limit" {
 }
 
 test "a blob corrupted on disk is a server error, not the caller's" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let id = api.put_blob([104, 101, 108, 108, 111], .None)?
         let pack = std.sys.Fs.read("/r/blobs.pack")?
