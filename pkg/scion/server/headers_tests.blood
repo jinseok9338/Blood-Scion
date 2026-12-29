@@ -1,0 +1,30 @@
+namespace scion.server
+
+priv fn header_of(r: http.TestRes, name: str) -> str {
+    for (k, v) in r.headers { if k.lower() == name { return v.clone() } }
+    ""
+}
+
+test "every answer, refusals included, carries the security headers; blobs download as attachments" {
+    let token = "scn_headers"
+    let t = Tokens.parse(token_line(token, Role.Write, "w", 9_999_999_999))?
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Audit.Mem } {
+        provide { Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50), Hardened } {
+            let auth = "Bearer $token"
+            let put = http.call_exchange(http.TestReq.put("/blobs").header("authorization", auth).body_bytes(std.bytes.of_str("hello")))
+            assert put.status == 200
+            let id = scion.hex_id(std.bytes.of_str("hello"))
+            let answers = [
+                http.call_exchange(http.TestReq.get("/head").header("authorization", auth)),
+                http.call_exchange(http.TestReq.get("/head")),
+                http.call_exchange(http.TestReq.get("/llms.txt").header("authorization", auth)),
+                http.call_exchange(http.TestReq.get("/blobs/$id").header("authorization", auth)),
+            ]
+            assert [a.status for a in answers] == [200u16, 401u16, 200u16, 200u16]
+            for a in answers { for (name, value) in SECURITY_HEADERS { assert header_of(a, name) == value } }
+            assert header_of(answers[2], "content-type") == "text/plain; charset=utf-8"
+            assert header_of(answers[3], "content-disposition") == "attachment"
+            assert header_of(answers[0], "content-disposition") == ""
+        }
+    }
+}
