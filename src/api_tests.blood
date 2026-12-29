@@ -1,0 +1,41 @@
+namespace scion
+
+priv fn land_two_edits() -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let r = Repo.open("/r")?
+    defer Repo.close(move r)
+    let v1 = r.land(edit(r, "", "f", "1")?)?
+    let v2 = r.land(edit(r, v1, "g", "2")?)?
+    (v1, v2)
+}
+
+test "an empty repository has no head and no log" {
+    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
+        let api = Api.Http.Client { base: "http://local" }
+        assert api.head()? == ""
+        assert api.log(.None, .None)?.is_empty()
+    }
+}
+
+test "head and log over HTTP show what was landed, newest first" {
+    provide { std.sys.MemFs } {
+        let (v1, v2) = land_two_edits()?
+        provide { Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
+            let api = Api.Http.Client { base: "http://local" }
+            assert api.head()? == v2
+            assert [line.id.clone() for line in api.log(.None, .None)?] == [v2.clone(), v1.clone()]
+            assert [line.id.clone() for line in api.log(.Some("f"), .None)?] == [v1.clone()]
+            assert api.log(.None, .Some(1))?.len() == 1
+        }
+    }
+}
+
+test "the log limit is capped and a bad limit is a client error" {
+    provide { std.sys.MemFs } {
+        let _ = land_two_edits()?
+        provide { Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
+            assert http.call(.Get, "/log?limit=999999").status == 200
+            assert http.call(.Get, "/log?limit=nope").status == 400
+            assert http.call(.Get, "/nope").status == 404
+        }
+    }
+}

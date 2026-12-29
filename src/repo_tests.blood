@@ -175,3 +175,18 @@ test "reopening rebuilds the same main from the log, dropping a torn tail" {
         assert text_at(r, "main", "f")? == "3"
     }
 }
+
+test "a repository open in one place is refused in another" {
+    provide { std.sys.MemFs } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let why = try {
+            Repo.close(move Repo.open("/r")?)
+            ""
+        } catch {
+            Refused { why, .. } => why,
+            _ => ?,
+        }
+        assert why == "/r is already open in another process"
+    }
+}
