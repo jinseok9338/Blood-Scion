@@ -55,7 +55,7 @@ pub fn Tokens.parse(text: str) -> Tokens fails { BadTokens } {
 pub fn Tokens.len(t: Tokens) -> u64 { t.by_hash.len() }
 
 /// The hex SHA-256 the tokens file keeps for `token`.
-pub fn token_hash(token: str) -> str {
+pub fn token_hash(token: str) -> str ensures { r => scion.is_id(r) } {
     let out = ""
     std.enc.push_hex(mut out, std.crypto.sha256(std.bytes.of_str(token)), 32)
     out
@@ -67,7 +67,7 @@ pub fn token_line(token: str, role: Role, name: str, expires: u64) -> str {
 }
 
 /// A new token: `scn_` and 32 random bytes, base64url.
-pub fn new_token() -> str needs { std.sys.Random } fails { std.os.Errno } {
+pub fn new_token() -> str needs { std.sys.Random } fails { std.os.Errno } ensures { r => r.len() == 47 } {
     "scn_${std.enc.base64_str(std.sys.Random.bytes(32)?, std.enc.Base64.UrlNoPad)}"
 }
 

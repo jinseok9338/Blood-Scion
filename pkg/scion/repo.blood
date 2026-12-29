@@ -157,7 +157,7 @@ priv fn sync_log(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { std.
 }
 
 /// Stores a draft. Nothing on main moves.
-pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } ensures { r => is_id(r) } {
     c.check()?
     for ch in c.changes {
         if !ch.blob.is_empty() && !r.has_blob(ch.blob)? {
@@ -180,7 +180,7 @@ pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobSt
 }
 
 /// Rebases the draft and its unlanded parents onto main and moves main, all or nothing.
-pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } {
+pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
     r.state.with { mut s =>
         if !s.index.drafts.contains(id) && s.index.landed.get_view(id) is .None { catch_up(r.log, mut s)? }
         let landed = ""

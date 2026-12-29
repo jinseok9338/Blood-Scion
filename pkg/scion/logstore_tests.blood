@@ -83,3 +83,51 @@ test "when PostgreSQL drops the connection, the write it broke fails and the nex
         }
     }
 }
+
+/// Lands a random draft with its stack, and checks the answer against every landing seen so far,
+/// from either server: a draft keeps the id it first landed under, and a new landing moves main.
+priv fn shared_land(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Missing, Broken } {
+    if seen.drafts.is_empty() { return }
+    let d = seen.drafts[t.pick(seen.drafts.len())].clone()
+    let landed: Option<Landed> = try { .Some(r.land_stack(d)?) } catch { Conflict { .. } | Invalid { .. } => .None, _ => ? }
+    let .Some(l) = landed else { return }
+    let fresh = seen.first.get_view(d).is_none()
+    for x in l.landed {
+        if seen.first.get_view(x.draft) is .Some(was) { assert x.id == was } else { seen.first.insert(x.draft.clone(), x.id.clone()) }
+        seen.revs.push(x.id.clone())
+    }
+    if fresh { assert l.head == (seen.first.get_cloned(d) ?? "") }
+}
+
+priv fn shared_step(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+    if t.bool() { random_commit(r, mut t, mut seen)? } else { shared_land(r, mut t, mut seen)? }
+}
+
+test "two servers on one store, under random commits, landings and lost disks, agree on main" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.Mem } {
+        let seen = Seen { revs: [""], drafts: [], first: Map.new() }
+        let agreed = ""
+        for session in 0..4 {
+            for dir in ["/a", "/b"] {
+                if session > 0 && t.pick(3) == 0 {
+                    for f in ["log", "blobs.pack"] { std.sys.Fs.remove(std.path.join(dir, f))? }
+                }
+            }
+            let a = Repo.open("/a")?
+            defer Repo.close(move a)
+            let b = Repo.open("/b")?
+            defer Repo.close(move b)
+            let _ = a.health()?
+            let _ = b.health()?
+            if session > 0 { assert snapshot(a)? == agreed && snapshot(b)? == agreed }
+            for _ in 0..t.pick(20) + 1 {
+                if t.bool() { shared_step(a, mut t, mut seen)? } else { shared_step(b, mut t, mut seen)? }
+            }
+            let _ = a.health()?
+            let _ = b.health()?
+            agreed = snapshot(a)?
+            assert snapshot(b)? == agreed
+            for f in b.list("main", "")? { let _ = a.get_blob(f.blob)? }
+        }
+    }
+}
