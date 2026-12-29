@@ -11,25 +11,45 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    env:
-      BLOOD_VERSION: 0.0.26
-      BLOOD_SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
     steps:
       - uses: actions/checkout@v5
-      - name: Install Blood
-        run: |
-          archive=blood-$BLOOD_VERSION-linux-x86_64.tar.gz
-          curl -fsSLO https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive
-          echo "$BLOOD_SHA256  $archive" | sha256sum -c
-          dir=$HOME/.blood/toolchains/v$BLOOD_VERSION
-          mkdir -p "$dir" "$HOME/.blood/bin"
-          tar xzf "$archive" -C "$dir"
-          echo anomalyco/blood > "$dir/.source-repo"
-          echo "$BLOOD_SHA256" > "$dir/.archive-sha256"
-          ln -sfn toolchains/v$BLOOD_VERSION "$HOME/.blood/default"
-          ln -sf ../default/blood "$HOME/.blood/bin/blood"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: blood --version
+      - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood test
       - run: blood lint
       - run: ./scripts/check-comments.sh
+
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          printf '%s\n' "$TITLE" | grep -qE '^(feat|fix|ci|docs|chore|refactor|test|perf)(\([^)]*\))?!?: ' || {
+            echo "PR title must start with feat:, fix:, ci:, docs:, chore:, refactor:, test: or perf: (add ! if it breaks clients)"
+            exit 1
+          }
+
+  release:
+    if: github.event_name == 'push'
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: version
+        run: echo "next=$(./scripts/next-version.sh)" >> "$GITHUB_OUTPUT"
+      - if: steps.version.outputs.next != ''
+        run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - if: steps.version.outputs.next != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.next }}
+        run: |
+          printf 'namespace scion\n\npub const VERSION: str = "%s"\n' "$VERSION" > src/version.blood
+          blood build scion.main -o scion-linux-x86_64
+          gh release create "v$VERSION" scion-linux-x86_64 --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes

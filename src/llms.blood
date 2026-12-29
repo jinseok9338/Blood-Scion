@@ -1,0 +1,30 @@
+/// What `/llms.txt` says: the concepts by hand, the version and endpoints from the code.
+namespace scion
+
+priv const LLMS_INTRO: str = r#"# Blood Scion
+
+> A small version control server, written in Blood. Clients send changesets; the server lands them on a single `main` line, rebasing on the server so that edits to different files never need a client-side rebase.
+
+## Concepts
+
+- Blob: file contents, addressed by the 64-hex-digit BLAKE3 hash of its bytes. At most 256 MiB.
+- Changeset: `{ parent, author, message, time, changes, origin }`. `changes` lists only the files that differ from `parent`: `{ path, blob, exec }`, where an empty `blob` deletes the path. Its id is the BLAKE3 hash of its JSON. `parent` is `""` for the empty root.
+- Draft: a stored changeset that is not on main yet. Drafts can stack: a draft's parent may be another draft.
+- Land: puts a draft and its unlanded parent drafts on top of main, all or nothing. Each landed changeset gets a new id on main and keeps the draft id in `origin`. Landing the same draft again returns the first result.
+- Conflict: landing is refused, and main does not move, when a file the stack changes was changed on main after the stack's base by someone else, when it deletes a file that is not there, or when a path would be both a file and a directory. The refusal lists the paths.
+- Paths: relative, `/`-separated, no empty, `.` or `..` parts, no backslash or control bytes, and nothing under `.scn` or `.git`.
+- Durability: the server answers only after the change is synced to disk. After a power cut it reopens at a prefix of what it acknowledged.
+"#
+
+pub fn llms_txt() -> str {
+    let out = LLMS_INTRO.clone()
+    out.push("\n## API\n\nServer version $VERSION serves exactly these endpoints. Responses are JSON unless noted.\n\n")
+    for ep in Api.Http.contract().endpoints {
+        let query = [p.wire_name.clone() for p in ep.params if p.location == .Query]
+        let suffix = if query.is_empty() { "" } else { "?${std.text.join(query, "&")}" }
+        out.push("- `${http.method_name(ep.method)} ${ep.path}$suffix`")
+        if !ep.summary.is_empty() { out.push(": ${ep.summary}") }
+        out.push("\n")
+    }
+    out
+}

@@ -23,6 +23,13 @@
 
 - 저장소에 새 문서를 만들지 않는다. 이 파일과 README 만 둔다.
 - 계획·할 일·설계 논의는 GitHub issue 에 쓴다.
+- 사용자·LLM 용 설명은 서버의 `GET /llms.txt` 하나다. 개념은 `src/llms.blood` 에 손으로 쓰고, 엔드포인트 목록은 `Api` 의 `///` 와 경로에서 만들어진다. 개념이 바뀌는 PR 은 `src/llms.blood` 도 고친다.
+
+## 버전
+
+- main 에 push 될 때마다 CI 가 커밋 접두어로 다음 버전을 정해 `vX.Y.Z` 태그와 GitHub Release(리눅스 바이너리)를 만든다(`scripts/next-version.sh`).
+- `feat` → minor, `fix` → patch, `!` 또는 `BREAKING CHANGE:` → major(1.0 전에는 minor). 그 밖의 접두어만 있으면 릴리스하지 않는다.
+- `src/version.blood` 는 `0.0.0-dev` 로 둔다. 릴리스 빌드만 덮어쓴다.
 
 ## 커밋 전
 
@@ -37,3 +44,4 @@ blood lint
 ## PR
 
 - 한 PR 은 추가 400줄 이하. 넘으면 stacked PR 로 나눈다.
+- PR 제목은 `feat:`·`fix:`·`ci:`·`docs:`·`chore:`·`refactor:`·`test:`·`perf:` 로 시작한다(CI 가 검사). squash merge 하면 제목이 그대로 버전을 정한다.
