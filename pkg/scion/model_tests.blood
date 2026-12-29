@@ -68,3 +68,15 @@ test "batch frames read back what was written, and a cut body is refused" {
     let cut = try { let _ = read_frames(body[0..body.len() - 1])?; false } catch { std.Malformed { .. } => true }
     assert cut
 }
+
+test "stored blobs come back as their original bytes, compressed or written before compression" {
+    for text in ["", "a", std.text.repeat("same line\n", 1000)] {
+        let bytes = std.bytes.of_str(text)
+        let id = hex_id(bytes)
+        assert unpack_blob(pack_blob(bytes), id) == .Some(bytes.clone())
+        assert unpack_blob(bytes, id) == .Some(bytes.clone())
+        assert unpack_blob(std.bytes.of_str("jello"), id) == .None
+    }
+    let long = std.bytes.of_str(std.text.repeat("same line\n", 1000))
+    assert pack_blob(long).len() < long.len() / 10
+}
