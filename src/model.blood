@@ -28,7 +28,7 @@ pub struct Entry {
     pub sets: Vec<Changeset>
 }
 
-pub fn hex_id(bytes: [u8]) -> str {
+pub fn hex_id(bytes: [u8]) -> str ensures { r => is_id(r) } {
     let digest = std.hash.blake3(bytes)
     let out = ""
     std.enc.push_hex(mut out, digest, 32)
