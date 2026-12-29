@@ -107,3 +107,29 @@ pub fn tokens_from_env(vars: Vec<(str, str)>) -> Option<Tokens> needs { std.sys.
     }
     .None
 }
+
+/// Who a request came from, for the `author` a commit records.
+pub service Identity {
+    /// The name of the token in `authorization`, or `.None` when the server takes no tokens and
+    /// a commit keeps the author it was sent with.
+    fn of(authorization: Option<str>) -> Option<str>
+}
+
+/// No tokens: authors are what clients send.
+pub layer Identity.Anyone: Identity {
+    fn of(_authorization: Option<str>) -> Option<str> { .None }
+}
+
+/// Authors are the names of the tokens the [[Gate]] let through.
+pub layer Identity.FromTokens(t: Tokens): Identity {
+    fn of(authorization: Option<str>) -> Option<str> { bearer_name(t, authorization) }
+}
+
+/// The name of the token an `Authorization: Bearer` header carries, if the server knows it.
+pub fn bearer_name(t: Tokens, authorization: Option<str>) -> Option<str> {
+    let .Some(h) = authorization else { return .None }
+    let token = (h.strip_prefix("Bearer ") ?? "").trim()
+    if token.is_empty() { return .None }
+    let .Some(g) = t.by_hash.get_cloned(token_hash(token)) else { return .None }
+    .Some(g.name.clone())
+}

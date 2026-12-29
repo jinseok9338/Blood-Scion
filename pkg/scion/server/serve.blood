@@ -43,16 +43,14 @@ priv fn listen(dir: str, port: u16, tokens: Option<Tokens>)
     needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, scion.BlobStore, scion.LogStore }
     fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen, http.RouteConflict }
 {
-    provide { Live(dir), scion.Api.Http.App } {
-        let notice = torn_notice(dir)?
-        if !notice.is_empty() { std.sys.Stdio.eprintln(notice) }
-        if tokens is .Some(t) {
-            std.sys.Stdio.eprintln("auth: ${t.len()} token(s) accepted; listening on every address")
-            provide { Gate(t) } { run(http.ANY_ADDR, port)? }
-        } else {
-            std.sys.Stdio.eprintln("auth: off (no SCION_TOKENS_FILE), so only this machine may connect: listening on 127.0.0.1")
-            provide { Open } { run(http.LOOPBACK, port)? }
-        }
+    let notice = torn_notice(dir)?
+    if !notice.is_empty() { std.sys.Stdio.eprintln(notice) }
+    if tokens is .Some(t) {
+        std.sys.Stdio.eprintln("auth: ${t.len()} token(s) accepted; listening on every address")
+        provide { Identity.FromTokens(t), Live(dir), scion.Api.Http.App, Gate(t) } { run(http.ANY_ADDR, port)? }
+    } else {
+        std.sys.Stdio.eprintln("auth: off (no SCION_TOKENS_FILE), so only this machine may connect: listening on 127.0.0.1")
+        provide { Identity.Anyone, Live(dir), scion.Api.Http.App, Open } { run(http.LOOPBACK, port)? }
     }
 }
 
