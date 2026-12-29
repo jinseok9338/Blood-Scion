@@ -8,7 +8,7 @@ pub struct Invalid {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset }
+pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds }
 
 /// The revision or file named does not exist. Answers 404.
 pub struct Missing {
@@ -33,7 +33,19 @@ pub struct Broken {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Broken.Kind { CorruptLog, WrongParent, WriteFailed, StoreFailed }
+pub enum Broken.Kind { CorruptLog, CorruptRecord, WrongParent, WriteFailed, StoreFailed }
+
+/// A stored copy of blob `id` does not match its id, or the blob it is a delta from is gone: the
+/// server's storage is at fault, not the request. Answers 500.
+pub struct Damaged {
+    pub id: str
+    /// Where, for operators only: never sent to clients.
+    pub at: str
+}
+
+pub fn Damaged.problem(e: Damaged) -> Problem {
+    Problem { error: "damaged", why: "the stored copy of this blob is damaged", paths: [e.id.clone()] }
+}
 
 /// Another process holds the repository's lock.
 pub struct AlreadyOpen {
@@ -60,6 +72,7 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
         .BadAuthor => "author must be 1 to $MAX_AUTHOR bytes without control characters",
         .LongMessage => "message is over $MAX_MESSAGE bytes",
         .TooManyUploads => "$MAX_UPLOADS uploads are open, finish one or try again after a restart",
+        .TooManyIds => "more than $BATCH_IDS ids in one request",
         .WrongOffset => "the part does not start where the upload ends; GET /uploads/{id} gives its size",
     }
     Problem { error: "invalid", why, paths: e.paths.clone() }
@@ -77,6 +90,7 @@ pub fn Conflict.problem(e: Conflict) -> Problem {
 pub fn Broken.problem(e: Broken) -> Problem {
     let why = match e.kind {
         .CorruptLog => "log is corrupt at byte ${e.at}",
+        .CorruptRecord => "log store record ${e.at} is corrupt",
         .WrongParent => "log moves main from the wrong parent at byte ${e.at}",
         .WriteFailed => "a log write failed, restart the server",
         .StoreFailed => "a store did not answer, try again",

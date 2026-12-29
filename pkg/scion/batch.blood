@@ -7,6 +7,19 @@ pub const BATCH_BYTES: u64 = 67_108_864
 /// A batch request names at most this many ids, so its JSON stays under the default body limit.
 pub const BATCH_IDS: u64 = 4096
 
+/// The frames of `ids`, in order, until the answer passes about [[BATCH_BYTES]]; the client asks
+/// again for the ids it left out.
+pub fn Repo.get_blobs(r: Repo, ids: [str]) -> std.bytes.Bytes needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
+    if ids.len() > BATCH_IDS { fail Invalid { kind: .TooManyIds } }
+    let out = std.bytes.Bytes.new()
+    for id in ids {
+        if out.len() >= BATCH_BYTES { break }
+        let bytes = r.get_blob(id)?
+        push_frame(mut out, id, bytes)
+    }
+    out
+}
+
 pub fn push_frame(mut out: std.bytes.Bytes, id: str, bytes: [u8]) requires is_id(id) {
     out.push_str(id)
     out.push_u64_le(bytes.len())

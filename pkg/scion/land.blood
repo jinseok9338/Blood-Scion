@@ -5,11 +5,12 @@ priv fn Index.touched(x: Index, path: str) -> u64 {
     if x.history.get_view(path) is .Some(ts) { ts[ts.len() - 1].pos } else { 0 }
 }
 
-/// The changesets that put draft `id` and its unlanded parents on top of main, or why not.
+/// The changesets that put draft `id` and its unlanded parents on top of main, or why not. A draft
+/// already landed is `Invalid` here: [[Repo.land]] answers it with its first result before asking.
 /// Cost depends on the files changed, not on the size of the repo.
 pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Invalid, Conflict } ensures { r => r.len() > 0 } {
     let c = x.chain(id)?
-    if c.drafts.is_empty() { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
+    if c.drafts.is_empty() || x.landed.contains(id) { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
     let own: Set<u64> = Set.new()
     for d in c.drafts {
         if x.landed.get_view(d) is .Some(pos) { let _ = own.insert(pos) }

@@ -10,7 +10,7 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
 
     fn head() -> str { repo.head() }
 
-    fn health() -> str fails { std.sys.IoError, http.Answered } {
+    fn health() -> str fails { http.Answered } {
         repo.health() catch { scion.Broken { kind, at, detail } => fail answer_broken("health", kind, at, detail), std.sys.IoError { kind, path } => fail internal("health", "${std.text.show(kind)} $path") }
     }
 
@@ -19,9 +19,10 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
     }
 
     // shortcut: a blob sent here is held whole in memory, so clients send blobs over UPLOAD_PART through /uploads; cap this route at UPLOAD_PART once every client does.
-    fn put_blob(data: [u8], base: Option<str>) -> str fails { std.sys.IoError, http.Answered } {
+    fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered } {
         repo.put_blob(data, base ?? "") catch {
             scion.Invalid { kind, paths } => fail answer("put_blob", 400, scion.Invalid { kind, paths }.problem()),
+            scion.Damaged { id: bad, at } => fail answer_damaged("put_blob", bad, at),
             scion.Broken { kind, at, detail } => fail answer_broken("put_blob", kind, at, detail),
             std.sys.IoError { kind, path } => fail internal("put_blob", "${std.text.show(kind)} $path"),
         }
@@ -53,37 +54,34 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
         repo.finish_upload(id, base ?? "") catch {
             scion.Invalid { kind, paths } => fail answer("finish_upload", 400, scion.Invalid { kind, paths }.problem()),
             scion.Missing { kind, name } => fail answer("finish_upload", 404, scion.Missing { kind, name }.problem()),
+            scion.Damaged { id: bad, at } => fail answer_damaged("finish_upload", bad, at),
             scion.Broken { kind, at, detail } => fail answer_broken("finish_upload", kind, at, detail),
             std.sys.IoError { kind, path } => fail internal("finish_upload", "${std.text.show(kind)} $path"),
         }
     }
 
-    fn get_blob(id: str) -> Vec<u8> fails { std.sys.IoError, http.Answered } {
+    fn get_blob(id: str) -> Vec<u8> fails { http.Answered } {
         repo.get_blob(id) catch {
             scion.Invalid { kind, paths } => fail answer("get_blob", 400, scion.Invalid { kind, paths }.problem()),
-            std.sys.IoError { kind: .NotFound, .. } => fail answer("get_blob", 404, scion.Missing { kind: .Blob, name: id.clone() }.problem()),
+            scion.Missing { kind, name } => fail answer("get_blob", 404, scion.Missing { kind, name }.problem()),
+            scion.Damaged { id: bad, at } => fail answer_damaged("get_blob", bad, at),
             scion.Broken { kind, at, detail } => fail answer_broken("get_blob", kind, at, detail),
             std.sys.IoError { kind, path } => fail internal("get_blob", "${std.text.show(kind)} $path"),
         }
     }
 
-    fn get_blobs(ids: Vec<str>) -> http.Response fails { std.sys.IoError, http.Answered } {
-        if ids.len() > scion.BATCH_IDS { fail answer("get_blobs", 400, scion.Invalid { kind: .TooLarge, paths: [] }.problem()) }
-        let out = std.bytes.Bytes.new()
-        for id in ids {
-            if out.len() >= scion.BATCH_BYTES { break }
-            let bytes = repo.get_blob(id) catch {
-                scion.Invalid { kind, paths } => fail answer("get_blobs", 400, scion.Invalid { kind, paths }.problem()),
-                std.sys.IoError { kind: .NotFound, .. } => fail answer("get_blobs", 404, scion.Missing { kind: .Blob, name: id.clone() }.problem()),
+    fn get_blobs(ids: Vec<str>) -> http.Response fails { http.Answered } {
+        let out = repo.get_blobs(ids) catch {
+            scion.Invalid { kind, paths } => fail answer("get_blobs", 400, scion.Invalid { kind, paths }.problem()),
+            scion.Missing { kind, name } => fail answer("get_blobs", 404, scion.Missing { kind, name }.problem()),
+            scion.Damaged { id: bad, at } => fail answer_damaged("get_blobs", bad, at),
             scion.Broken { kind, at, detail } => fail answer_broken("get_blobs", kind, at, detail),
-                std.sys.IoError { kind, path } => fail internal("get_blobs", "${std.text.show(kind)} $path"),
-            }
-            scion.push_frame(mut out, id, bytes)
+            std.sys.IoError { kind, path } => fail internal("get_blobs", "${std.text.show(kind)} $path"),
         }
         http.Response.bytes(200, std.bytes.Bytes.into_vec(move out))
     }
 
-    fn commit(c: scion.Changeset, authorization: Option<str>) -> str fails { std.sys.IoError, http.Answered } {
+    fn commit(c: scion.Changeset, authorization: Option<str>) -> str fails { http.Answered } {
         let sent = c.clone()
         if Identity.of(authorization) is .Some(name) { sent.author = name.clone() }
         repo.commit(move sent) catch {
@@ -94,7 +92,7 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
         }
     }
 
-    fn land(id: str) -> scion.Landed fails { std.sys.IoError, http.Answered } {
+    fn land(id: str) -> scion.Landed fails { http.Answered } {
         repo.land_stack(id) catch {
             scion.Invalid { kind, paths } => fail answer("land", 400, scion.Invalid { kind, paths }.problem()),
             scion.Missing { kind, name } => fail answer("land", 404, scion.Missing { kind, name }.problem()),
@@ -131,6 +129,13 @@ priv fn answer_broken(op: str, kind: scion.Broken.Kind, at: u64, detail: str) ->
     let p = scion.Broken { kind, at }.problem()
     Audit.record(Event { event: "failed", route: op.clone(), status: 503, detail: if detail.is_empty() { p.why.clone() } else { detail.clone() } })
     http.Answered { answer: http.Response.json(503, p) }
+}
+
+/// A damaged stored blob: the client learns which blob, the audit log where.
+priv fn answer_damaged(op: str, id: str, at: str) -> http.Answered needs { Audit } {
+    let p = scion.Damaged { id: id.clone(), at: at.clone() }.problem()
+    Audit.record(Event { event: "failed", route: op.clone(), status: 500, detail: "damaged: $at" })
+    http.Answered { answer: http.Response.json(500, p) }
 }
 
 /// A disk error: the client learns nothing about the server's files, the audit log does.

@@ -1,6 +1,6 @@
 namespace scion
 
-priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken, AlreadyOpen, std.Malformed } {
+priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, std.Malformed } {
     let (head, history) = {
         let r = Repo.open(dir)?
         defer Repo.close(move r)
@@ -20,7 +20,7 @@ priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobS
     assert !std.sys.Fs.read(std.path.join(dir, "log"))?.is_empty()
 }
 
-priv fn two_servers_one_order(a_dir: str, b_dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken, AlreadyOpen, std.Malformed } {
+priv fn two_servers_one_order(a_dir: str, b_dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, std.Malformed } {
     let a = Repo.open(a_dir)?
     defer Repo.close(move a)
     let b = Repo.open(b_dir)?
@@ -99,7 +99,7 @@ priv fn shared_land(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs
     if fresh { assert l.head == (seen.first.get_cloned(d) ?? "") }
 }
 
-priv fn shared_step(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+priv fn shared_step(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
     if t.bool() { random_commit(r, mut t, mut seen)? } else { shared_land(r, mut t, mut seen)? }
 }
 

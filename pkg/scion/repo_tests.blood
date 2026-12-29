@@ -1,12 +1,12 @@
 namespace scion
 
-priv fn put_text(r: Repo, text: str) -> str needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Broken } {
+priv fn put_text(r: Repo, text: str) -> str needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
     r.put_blob(std.bytes.of_str(text), "")?
 }
 
 priv fn edit(r: Repo, parent: str, path: str, text: str) -> str
     needs { std.sys.Fs, BlobStore, LogStore }
-    fails { std.sys.IoError, Invalid, Missing, Broken }
+    fails { std.sys.IoError, Invalid, Missing, Damaged, Broken }
 {
     let blob = put_text(r, text)?
     r.commit(Changeset {
@@ -20,7 +20,7 @@ priv fn edit(r: Repo, parent: str, path: str, text: str) -> str
 
 priv fn text_at(r: Repo, rev: str, path: str) -> str
     needs { std.sys.Fs, BlobStore }
-    fails { std.sys.IoError, Invalid, Missing, Broken, std.Malformed }
+    fails { std.sys.IoError, Invalid, Missing, Damaged, Broken, std.Malformed }
 {
     let f = r.file_at(rev, path)?
     std.bytes.to_str(r.get_blob(f.blob)?)?
@@ -197,7 +197,7 @@ test "a repository open in one place is refused in another" {
     }
 }
 
-priv fn edits(r: Repo, parent: str, changes: Vec<(str, str)>) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+priv fn edits(r: Repo, parent: str, changes: Vec<(str, str)>) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
     let list: Vec<Change> = []
     for (path, text) in changes {
         let blob = if text.is_empty() { "" } else { put_text(r, text)? }
