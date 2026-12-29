@@ -76,8 +76,7 @@ test "when PostgreSQL drops the connection, the write it broke fails and the nex
                 defer Repo.close(move r)
                 let first = r.land(edit(r, "", "a.txt", "one")?)?
                 assert kill_connections(app)? == 1
-                let draft = try { edit(r, first, "a.txt", "two")? } catch { Broken { kind: .StoreFailed, .. } => "", _ => ? }
-                assert draft.is_empty()
+                assert try { let _ = edit(r, first, "a.txt", "two")?; false } catch { Broken { kind: .StoreFailed, .. } => true, _ => ? }
                 let second = r.land(edit(r, first, "a.txt", "two")?)?
                 assert r.head() == second && text_at(r, "main", "a.txt")? == "two"
             }
