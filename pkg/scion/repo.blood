@@ -136,7 +136,7 @@ priv fn sync_log(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { std.
 }
 
 /// Stores a draft. Nothing on main moves.
-pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Missing, Broken } {
+pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
     c.check()?
     for ch in c.changes {
         if !ch.blob.is_empty() && !r.has_blob(ch.blob)? {

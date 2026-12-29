@@ -4,7 +4,7 @@ namespace scion.server
 pub const LOG_LIMIT: u64 = 100
 
 /// Serves the repository in `dir`, which only this process may open.
-pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen } {
+pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.BlobStore } fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen } {
     let repo: scion.Repo = scion.Repo.open(dir)?
     defer scion.Repo.close(move repo)
 
@@ -27,6 +27,7 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random } fails {
         repo.get_blob(id) catch {
             scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
             std.sys.IoError { kind: .NotFound, .. } => fail answer(404, scion.Missing { kind: .Blob, name: id.clone() }.problem()),
+            scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()),
             _ => ?,
         }
     }
@@ -39,6 +40,7 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random } fails {
             let bytes = repo.get_blob(id) catch {
                 scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
                 std.sys.IoError { kind: .NotFound, .. } => fail answer(404, scion.Missing { kind: .Blob, name: id.clone() }.problem()),
+            scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()),
                 _ => ?,
             }
             scion.push_frame(mut out, id, bytes)

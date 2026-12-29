@@ -1,0 +1,34 @@
+namespace scion
+
+test "blobs and their delta bases read back from the store after the local pack is lost" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } {
+        let ids: Vec<str> = []
+        {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            ids.push(r.put_blob(version(0), "")?)
+            for n in 1..5 { ids.push(r.put_blob(version(n), ids[ids.len() - 1])?) }
+            assert (r.state.with { mut s => s.packed.get_cloned(ids[4]) } ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }).depth == 4
+        }
+        std.sys.Fs.remove("/r/blobs.pack")?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.state.with { mut s => s.packed.len() } == 0
+        for n in 0..5 {
+            assert r.has_blob(ids[n])?
+            assert r.get_blob(ids[n])? == version(n)
+        }
+    }
+}
+
+test "a blob neither on disk nor in the store is not found, and a bad store record is refused" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let id = hex_id(std.bytes.of_str("never stored"))
+        assert !r.has_blob(id)?
+        assert try { r.get_blob(id)?; false } catch { std.sys.IoError { kind: .NotFound, .. } => true, _ => ? }
+        BlobStore.put(id, pack_record(id, "", pack_blob(std.bytes.of_str("something else"))).view_of())?
+        assert try { r.get_blob(id)?; false } catch { std.sys.IoError { kind: .Invalid, .. } => true, _ => ? }
+    }
+}
