@@ -42,7 +42,30 @@ pub fn hex_id(bytes: [u8]) -> str {
     out
 }
 
-pub fn Changeset.id(c: Changeset) -> str { hex_id(std.bytes.of_str(std.json.encode(c))) }
+/// BLAKE3 of the canonical encoding, so ids never depend on how the JSON library writes.
+pub fn Changeset.id(c: Changeset) -> str { hex_id(std.bytes.of_str(c.canonical())) }
+
+/// Version tag, then length-prefixed fields in a fixed order, with changes sorted by path.
+/// Changing this changes every id: bump the tag and keep the golden test honest.
+pub fn Changeset.canonical(c: Changeset) -> str {
+    let out = "scion.changeset.v1\n"
+    push_field(mut out, c.parent)
+    push_field(mut out, c.author)
+    push_field(mut out, c.message)
+    push_field(mut out, "${c.time}")
+    push_field(mut out, c.origin)
+    push_field(mut out, "${c.changes.len()}")
+    let changes = c.changes.clone()
+    changes.sort_by { a, b => a.path.cmp(b.path) }
+    for ch in changes {
+        push_field(mut out, ch.path)
+        push_field(mut out, ch.blob)
+        push_field(mut out, if ch.exec { "1" } else { "0" })
+    }
+    out
+}
+
+priv fn push_field(mut out: str, field: str) { out.push("${field.len()}:$field\n") }
 
 pub fn is_id(s: str) -> bool {
     if s.len() != 64 { return false }
