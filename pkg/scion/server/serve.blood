@@ -110,7 +110,7 @@ priv fn run(addr: u32, port: u16)
 }
 
 priv fn run_exchange(addr: u32, port: u16)
-    needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+    needs { http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict }
 {
     let router = http.compile_exchange()?

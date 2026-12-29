@@ -9,7 +9,7 @@ test "S3 settings come from SCION_S3_* variables, all or none" {
     with_region.push(("SCION_S3_REGION", "auto"))
     assert (s3_from_env(with_region)? ?? fail std.NotFound {}).zone == "auto"
     let missing = try { let _ = s3_from_env([("SCION_S3_ENDPOINT", "https://a.example"), ("SCION_S3_BUCKET", "")])?; [] } catch { BadConfig { missing } => missing, _ => ? }
-    assert missing == ["SCION_S3_BUCKET", "SCION_S3_ACCESS_KEY", "SCION_S3_SECRET_KEY"]
+    assert missing == ["SCION_S3_BUCKET (blobs in S3 need it)", "SCION_S3_ACCESS_KEY (blobs in S3 need it)", "SCION_S3_SECRET_KEY (blobs in S3 need it)"]
 }
 
 test "a server keeping blobs in S3 still answers an upload and gives the bytes back after its pack is lost" {
@@ -64,4 +64,17 @@ test "stores off this machine must be reached over verified TLS" {
         ("postgres://u@localhost/scion", "ok"),
         ("mysql://u@db.example/scion", "bad"),
     ] { assert verdict_pg(url) == want }
+}
+
+test "secrets can come from files named by SCION_*_FILE, but not from both places" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/run")?
+        std.sys.Fs.write("/run/s3-secret", std.bytes.of_str("s3cr3t\n"))?
+        std.sys.Fs.write("/run/pg-url", std.bytes.of_str("postgres://u:p@db.example/scion?sslmode=require\r\n"))?
+        let vars: Vec<(str, str)> = [("SCION_S3_SECRET_KEY_FILE", "/run/s3-secret"), ("SCION_PG_URL_FILE", "/run/pg-url"), ("SCION_TOKENS_FILE", "/run/tokens"), ("HOME", "/h")]
+        let got = with_secret_files(vars)?
+        assert got == [("SCION_S3_SECRET_KEY", "s3cr3t"), ("SCION_PG_URL", "postgres://u:p@db.example/scion?sslmode=require"), ("SCION_TOKENS_FILE", "/run/tokens"), ("HOME", "/h")]
+        let both: Vec<(str, str)> = [("SCION_PG_URL", "x"), ("SCION_PG_URL_FILE", "/run/pg-url")]
+        assert try { let _ = with_secret_files(both)?; false } catch { BadConfig { .. } => true, _ => ? }
+    }
 }

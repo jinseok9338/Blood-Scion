@@ -51,9 +51,13 @@ priv fn pg_first(url: str) -> Mutex<Vec<pg.Conn>>
     Mutex.new(move v)
 }
 
-/// Two servers starting on an empty database would both create the table, and PostgreSQL fails
+/// Creates the table unless it exists, so a role with only SELECT and INSERT on it can run the
+/// server. Two servers starting on an empty database would both create it, and PostgreSQL fails
 /// one of two concurrent `CREATE TABLE IF NOT EXISTS`; a transaction-scoped advisory lock orders them.
 priv fn pg_create_table(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } fails { Broken } {
+    let found = pg_query(mut c, "SELECT to_regclass('scion_log') IS NOT NULL", [])?
+    let cell: Option<Vec<u8>> = if found.len() == 1 { found[0][0].clone() } else { .None }
+    if cell is .Some(b) && b.len() == 1 && b[0] == 't' { return }
     c.tx({ mut t =>
         let _ = pg_query(mut t, "SELECT pg_advisory_xact_lock(7239164183104655619)", [])?
         let _ = pg_exec(mut t, "CREATE TABLE IF NOT EXISTS scion_log (repo text NOT NULL, pos bigint NOT NULL, body text NOT NULL, PRIMARY KEY (repo, pos))", [])?
