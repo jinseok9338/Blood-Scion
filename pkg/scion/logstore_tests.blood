@@ -59,3 +59,28 @@ test "with the log in PostgreSQL, a lost local disk comes back and two servers s
         }
     }
 }
+
+priv fn kill_connections(app: str) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+    let c = pg.connect(pg.Config.from_url(TEST_PG)?)?
+    defer pg.Conn.close(move c)
+    let r = c.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $$1", [pg.Param.text(app)], 0, pg.PrepareMode.None)?
+    r.rows.len().to_i64()
+}
+
+test "when PostgreSQL drops the connection, the write it broke fails and the next one reconnects" {
+    provide { std.sys.Host } {
+        let app = "scion-reconnect-${std.sys.Clock.wall().ns}"
+        provide { LogStore.Pg("$TEST_PG&application_name=$app", app) } {
+            provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } {
+                let r = Repo.open("/r")?
+                defer Repo.close(move r)
+                let first = r.land(edit(r, "", "a.txt", "one")?)?
+                assert kill_connections(app)? == 1
+                let draft = try { edit(r, first, "a.txt", "two")? } catch { Broken { kind: .StoreFailed, .. } => "", _ => ? }
+                assert draft.is_empty()
+                let second = r.land(edit(r, first, "a.txt", "two")?)?
+                assert r.head() == second && text_at(r, "main", "a.txt")? == "two"
+            }
+        }
+    }
+}
