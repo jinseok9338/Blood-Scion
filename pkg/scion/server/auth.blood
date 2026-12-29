@@ -91,6 +91,7 @@ pub fn access(t: Tokens, method: http.Method, pattern: str, authorization: Optio
 pub const DEFAULT_RATE: u64 = 50
 
 /// A token bucket: up to `10 * rate` requests at once, refilled at `rate` per second.
+@derive(Copy)
 pub struct Bucket {
     /// Requests left, in thousandths.
     priv milli: u64
@@ -113,11 +114,13 @@ pub fn Bucket.full(now_ms: u64, rate: u64) -> Bucket { Bucket { milli: rate * 10
 
 /// Refuses requests [[access]] does not allow, before their body is read, and requests over
 /// `rate` per second per token with 429.
-pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock } {
+pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock, Audit } {
     let buckets: Mutex<Map<str, Bucket>> = Mutex.new(Map.new())
     fn check_head(req: http.Request) -> http.HeadVerdict {
         let now_ns = std.sys.Clock.wall().ns.to_u64()
-        match access(t, req.method(), req.route_pattern() ?? "", req.header("authorization"), now_ns / 1_000_000_000) {
+        let method = http.method_name(req.method())
+        let route: str = (req.route_pattern() ?? "").to_owned()
+        match access(t, req.method(), route, req.header("authorization"), now_ns / 1_000_000_000) {
             Access.Allowed { name } => {
                 let ms = std.sys.Clock.now() / 1_000_000
                 let ok = name == "anyone" || buckets.with { mut m =>
@@ -126,12 +129,22 @@ pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock } {
                     m.insert(name.clone(), b)
                     took
                 }
-                if ok { http.HeadVerdict.for_head(req.head) } else {
+                if ok {
+                    Audit.record(Event { event: "allowed", who: name.clone(), method: method.clone(), route: route.clone() })
+                    http.HeadVerdict.for_head(req.head)
+                } else {
+                    Audit.record(Event { event: "refused", who: name.clone(), method: method.clone(), route: route.clone(), status: 429, detail: "rate limit" })
                     http.HeadVerdict.Reply(http.Response.json(429, scion.Problem { error: "rate_limited", why: "this token sent more than $rate requests a second" }).with_header("retry-after", "1"))
                 }
             },
-            Access.Unauthenticated => http.HeadVerdict.Reply(http.Response.json(401, scion.Problem { error: "unauthenticated", why: "send Authorization: Bearer <token> with a token that has not expired" }).with_header("www-authenticate", "Bearer")),
-            Access.Forbidden { .. } => http.HeadVerdict.Reply(http.Response.json(403, scion.Problem { error: "forbidden", why: "this token may only read" })),
+            Access.Unauthenticated => {
+                Audit.record(Event { event: "refused", method: method.clone(), route: route.clone(), status: 401, detail: if req.header("authorization") is .Some(_) { "unknown or expired token" } else { "no token" } })
+                http.HeadVerdict.Reply(http.Response.json(401, scion.Problem { error: "unauthenticated", why: "send Authorization: Bearer <token> with a token that has not expired" }).with_header("www-authenticate", "Bearer"))
+            },
+            Access.Forbidden { name } => {
+                Audit.record(Event { event: "refused", who: name.clone(), method: method.clone(), route: route.clone(), status: 403, detail: "read token writing" })
+                http.HeadVerdict.Reply(http.Response.json(403, scion.Problem { error: "forbidden", why: "this token may only read" }))
+            },
         }
     }
 }

@@ -48,7 +48,9 @@ SCION_TOKENS_FILE=tokens scn serve myrepo -p 8080
 SCN_TOKEN=scn_... scn clone http://server:8080 work
 ```
 
-The file holds only each token's SHA-256, its role (`read` or `write`), a name and an expiry. Remove a line and restart to revoke a token. Each token may make `SCION_RATE` requests a second (default 50, bursts of 500); more get 429. A commit's author is the token's name. Put a TLS proxy in front: tokens must not cross a network in plain HTTP.
+The file holds only each token's SHA-256, its role (`read` or `write`), a name and an expiry. Remove a line and restart to revoke a token. Each token may make `SCION_RATE` requests a second (default 50, bursts of 500); more get 429. A commit's author is the token's name.
+
+**Audit log.** The server writes one JSON line per security event to standard error: every request the token check lets in or refuses (401, 403, 429), and every refused or failed answer with its cause (store errors, disk errors). Tokens are never logged; clients get only generic reasons for 5xx answers. Ship standard error off the host. Put a TLS proxy in front: tokens must not cross a network in plain HTTP.
 
 A running server describes itself and its whole API at `GET /llms.txt`. `GET /health` answers main once the blob and log stores answer, and 503 while one does not. On SIGTERM or SIGINT the server stops accepting connections and gives requests in flight 30 s to finish.
 
