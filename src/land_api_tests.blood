@@ -55,3 +55,18 @@ test "bad drafts, unknown revisions and landing a main id are refused with their
         assert http.call(.Post, "/changesets", "", "not json").status == 422
     }
 }
+
+test "files and listings read any revision over HTTP, and unknown ones are 404" {
+    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
+        let api = Api.Http.Client { base: "http://local" }
+        let v1 = api.land(draft_over_http(api, "", "src/a.txt", "one")?)?.head
+        let draft = draft_over_http(api, v1, "src/b.txt", "two")?
+        let f = api.file("main", "src/a.txt")?
+        assert api.get_blob(f.blob)? == std.bytes.of_str("one")
+        assert [x.path.clone() for x in api.list(draft, .Some("src"))?] == ["src/a.txt", "src/b.txt"]
+        assert api.list("main", .None)?.len() == 1
+        assert http.call(.Get, "/files/main/src/b.txt").status == 404
+        assert http.call(.Get, "/files/nope/src/a.txt").status == 404
+        assert http.call(.Get, "/list/nope").status == 404
+    }
+}
