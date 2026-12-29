@@ -4,6 +4,13 @@ namespace scn
 @derive(cli.Command)
 @cli.Command(name: "scn")
 pub enum Command {
+    /// Serves the repository in `dir`, so scn can clone from it. Creates `dir` if needed.
+    Serve {
+        @cli.Command(positional: true, help: "Folder that holds the repository")
+        dir: str,
+        @cli.Command(short: "p", help: "Port to listen on", default: "8080")
+        port: u16,
+    },
     /// Makes `dir` a working copy of main on `server`.
     Clone {
         @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
@@ -45,13 +52,22 @@ pub enum Command {
 }
 
 pub fn run(cmd: Command)
-    needs { http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio }
-    fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
+    needs { http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll }
+    fails {
+        http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused,
+        scion.Broken, scion.AlreadyOpen, http.RouteConflict,
+    }
 {
     match cmd {
+        .Serve { dir, port } => {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Stdio.eprintln("scn ${scion.server.VERSION}: serving $dir on http://localhost:$port (clone it with scn clone http://localhost:$port <dir>)")
+            scion.server.serve(dir, port)?
+        },
         .Clone { server, dir } => clone(scion.Api.Http.Client { base: server.clone() }, dir)?,
         .Status { dir } => {
-            for d in diff(dir, load_state(dir)?)? {
+            let root = find_root(dir)?
+            for d in diff(root, load_state(root)?)? {
                 let mark = match d.kind { .Added => "A", .Modified => "M", .Deleted => "D" }
                 std.sys.Stdio.write_out(std.bytes.of_str("$mark ${d.path}\n"))?
             }
@@ -59,17 +75,17 @@ pub fn run(cmd: Command)
         .Commit { message, dir } => {
             let author = std.sys.Env.var("USER") ?? "unknown"
             let time = std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
-            let id = commit(dir, message, author, time)?
+            let id = commit(find_root(dir)?, message, author, time)?
             std.sys.Stdio.write_out(std.bytes.of_str("draft $id\n"))?
         },
         .Land { dir } => {
-            let (landed, pulled) = land(dir)?
+            let (landed, pulled) = land(find_root(dir)?)?
             for l in landed.landed { std.sys.Stdio.write_out(std.bytes.of_str("landed ${l.draft[0..12]} as ${l.id[0..12]}\n"))? }
             show_pulled(pulled)?
         },
-        .Pull { dir } => show_pulled(pull(dir)?)?,
+        .Pull { dir } => show_pulled(pull(find_root(dir)?)?)?,
         .Log { path, limit, dir } => {
-            let api = scion.Api.Http.Client { base: load_state(dir)?.server.clone() }
+            let api = scion.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
             for l in api.log(if path.is_empty() { .None } else { .Some(path.clone()) }, .Some(limit))? {
                 std.sys.Stdio.write_out(std.bytes.of_str("${l.id[0..12]} ${l.author}: ${l.message}\n"))?
             }
@@ -88,7 +104,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("scn: $path: $kind"); 1 },
         std.Malformed { .. } | std.json.Bad { .. } => { std.sys.Stdio.eprintln("scn: .scn/state.json is damaged"); 1 },
         http.ClientError.Response { status, body, .. } => { std.sys.Stdio.eprintln("scn: ${server_said(status, body)}"); 1 },
-        http.ClientError.Request { url, .. } => { std.sys.Stdio.eprintln("scn: cannot reach $url"); 1 },
+        http.ClientError.Request { url, .. } => {
+            std.sys.Stdio.eprintln("scn: cannot reach $url: is the server running? Start one with scn serve <repo dir>")
+            1
+        },
+        scion.Broken { kind, at } => { std.sys.Stdio.eprintln("scn: ${scion.Broken { kind, at }.problem().why}"); 1 },
+        scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scn: $dir is already served by another process"); 1 },
+        http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
+            | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. }
+            | http.RouteConflict.BacktrackLimitExceeded { .. } => {
+            std.sys.Stdio.eprintln("scn: the server's routes clash, this is a bug in scn")
+            1
+        },
         u => cli.report(u),
     }
 }

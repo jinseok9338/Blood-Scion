@@ -32,7 +32,8 @@
 
 - `.blood` 파일 하나는 300줄 이하(`scripts/check-size.sh`, CI 가 검사). 넘기 전에 코드가 이미 나뉘는 자리에서 자른다. 예: 판정(`land.blood`)과 인덱스 유지(`index.blood`). `priv` 메서드는 파일 밖에서 못 부르므로, 그것을 쓰는 함수와 같이 옮긴다.
 - 같은 접두어 파일이 셋 이상이면 `x/` 폴더로 묶는다(공식 가이드). `x.blood` 와 `x_tests.blood` 는 둘로 센다.
-- workspace 다(`workspace.blood`). `pkg/scion` 은 서버와 클라이언트가 같이 쓰는 코어(모델·실패·인덱스·land·저장소·`Api` 정의), `apps/scion-server` 는 서버(`Live` layer·`main`·`/llms.txt`), `apps/scn` 은 CLI. 권한(`caps`)이 다른 실행 파일은 앱을 따로 둔다.
+- workspace 다(`workspace.blood`). `pkg/scion` 은 서버와 클라이언트가 같이 쓰는 코어(모델·실패·인덱스·land·저장소·`Api` 정의), `pkg/scion/server`(`scion.server`) 는 서버 라이브러리(`Live` layer·`serve`·`/llms.txt`·버전), `apps/scion-server` 는 서버 실행 파일(`main` 만), `apps/scn` 은 CLI(`scn serve` 로 서버도 띄운다). 권한(`caps`)이 다른 실행 파일은 앱을 따로 둔다.
+- 앱 package 는 다른 package 의 `deps` 에 넣을 수 없다(앱의 `main` 만 `std.sys.Host` 를 줄 수 있다). 두 앱이 같이 쓸 코드는 `pkg/` 라이브러리로 둔다.
 - 앱 폴더와 package 이름은 kebab-case, namespace 는 snake_case(`scion-server` → `scion_server`). 다른 package 의 이름은 `scion.Repo` 처럼 전체 경로로 쓴다.
 - 의존 package 의 `Dep` 에는 그 package 가 쓰는 권한을 모두 적는다. 하위 의존의 `Grant` 는 `workspace.blood` 에 둔다.
 
@@ -48,13 +49,13 @@
 
 - 저장소에 새 문서를 만들지 않는다. 이 파일과 README 만 둔다.
 - 계획·할 일·설계 논의는 GitHub issue 에 쓴다.
-- 사용자·LLM 용 설명은 서버의 `GET /llms.txt` 하나다. 개념은 `apps/scion-server/llms.blood` 에 손으로 쓰고, 엔드포인트 목록은 `Api` 의 `///` 와 경로에서 만들어진다. 개념이 바뀌는 PR 은 이 파일도 고친다.
+- 사용자·LLM 용 설명은 서버의 `GET /llms.txt` 하나다. 개념은 `pkg/scion/server/llms.blood` 에 손으로 쓰고, 엔드포인트 목록은 `Api` 의 `///` 와 경로에서 만들어진다. 개념이 바뀌는 PR 은 이 파일도 고친다.
 
 ## 버전
 
 - main 에 push 될 때마다 CI 가 커밋 접두어로 다음 버전을 정해 `vX.Y.Z` 태그와 GitHub Release(리눅스 바이너리)를 만든다(`scripts/next-version.sh`).
 - `feat` → minor, `fix` → patch, `!` 또는 `BREAKING CHANGE:` → major(1.0 전에는 minor). 그 밖의 접두어만 있으면 릴리스하지 않는다.
-- `apps/scion-server/version.blood` 는 `0.0.0-dev` 로 둔다. 릴리스 빌드만 덮어쓴다.
+- `pkg/scion/server/version.blood` 는 `0.0.0-dev` 로 둔다. 릴리스 빌드만 덮어쓴다.
 
 ## 커밋 전
 

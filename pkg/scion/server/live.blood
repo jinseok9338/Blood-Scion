@@ -1,5 +1,5 @@
 /// Serves a scion repository over HTTP.
-namespace scion_server
+namespace scion.server
 
 pub const LOG_LIMIT: u64 = 100
 

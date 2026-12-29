@@ -14,7 +14,7 @@ test "the command line names the subcommand and its arguments" {
 }
 
 test "clone writes main's files and remembers where they came from" {
-    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         seed(api, "README.md", "hello")?
         seed(api, "src/a/b.txt", "deep")?
@@ -28,7 +28,7 @@ test "clone writes main's files and remembers where they came from" {
 }
 
 test "an empty repository clones to an empty working copy, and cloning twice is refused" {
-    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         clone(api, "/w")?
         assert load_state("/w")?.base == ""
@@ -38,7 +38,7 @@ test "an empty repository clones to an empty working copy, and cloning twice is 
 }
 
 test "a path that would leave the working copy is never written" {
-    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str("x"))?
         let refused = try { write_file(api, "/w", scion.File { path: "../escape", blob })?; false } catch { Refused { kind, .. } => kind == .UnsafePath, _ => ? }
@@ -51,4 +51,23 @@ test "a refusal from the server is shown by its reason" {
     let body = std.bytes.of_str(std.json.encode(scion.Problem { error: "conflict", why: "main changed these paths", paths: ["f", "g"] }))
     assert server_said(409, body) == "main changed these paths: f, g"
     assert server_said(502, std.bytes.of_str("<html>")) == "the server answered 502"
+}
+
+test "commands find the working copy from any folder inside it, and say how to make one" {
+    provide { std.sys.MemFs, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        clone(api, "/w")?
+        std.sys.Fs.make_dir_all("/w/src/deep")?
+        assert find_root("/w/src/deep")? == "/w"
+        assert find_root("/w")? == "/w"
+        std.sys.Fs.make_dir_all("/elsewhere")?
+        let why = try { let _ = find_root("/elsewhere")?; "" } catch { Refused { kind, name } => Refused { kind, name }.why(), _ => ? }
+        assert why.contains("scn clone <server> <dir>")
+    }
+}
+
+test "serve takes a folder and an optional port" {
+    let cmd = cli.parse<Command>(["serve", "repo", "-p", "9000"])?
+    assert cmd is .Serve { dir, port } && dir == "repo" && port == 9000
+    assert cli.parse<Command>(["serve", "repo"])? is .Serve { port, .. } && port == 8080
 }

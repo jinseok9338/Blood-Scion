@@ -1,4 +1,4 @@
-namespace scion_server
+namespace scion.server
 
 priv fn draft_over_http(api: scion.Api.Http.Client, parent: str, path: str, text: str) -> str needs { http.Call } fails { http.ClientError } {
     let blob = api.put_blob(std.bytes.of_str(text))?

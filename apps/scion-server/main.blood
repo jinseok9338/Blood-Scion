@@ -9,11 +9,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { http.RouteConfl
         return 2
     }
     try {
-        provide { std.sys.Host, Live(args[0]), scion.Api.Http.App } {
-            std.sys.Stdio.eprintln("scion: serving ${args[0]} on :$port")
-            let options = http.ServeOptions { addr: http.ANY_ADDR, config: http.Config { max_body: scion.MAX_BLOB } }
-            http.serve_with(port.to_u16(), options, { _ => .Continue })?
-        }
+        std.sys.Stdio.eprintln("scion ${scion.server.VERSION}: serving ${args[0]} on :$port")
+        provide { std.sys.Host } { scion.server.serve(args[0], port.to_u16())? }
         0
     } catch {
         scion.Broken { kind, at } => { std.sys.Stdio.eprintln("scion: ${scion.Broken { kind, at }.problem().why}"); 1 },

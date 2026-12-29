@@ -1,4 +1,4 @@
-namespace scion_server
+namespace scion.server
 
 /// Release builds overwrite this with the version CI computed from the commits on main.
 pub const VERSION: str = "0.0.0-dev"

@@ -24,7 +24,7 @@ pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, Corrup
 
 pub fn Refused.why(e: Refused) -> str {
     match e.kind {
-        .NotAWorkingCopy => "${e.name} is not a scn working copy",
+        .NotAWorkingCopy => "${e.name} is not inside a scn working copy: make one with scn clone <server> <dir>",
         .AlreadyAWorkingCopy => "${e.name} is already a scn working copy",
         .UnsafePath => "the server sent an unsafe path: ${e.name}",
         .CorruptBlob => "blob ${e.name} does not match its id",
@@ -36,6 +36,18 @@ pub fn Refused.why(e: Refused) -> str {
 }
 
 priv fn state_path(dir: str) -> str { std.path.join(std.path.join(dir, STATE_DIR), "state.json") }
+
+/// The working copy holding `dir`: `dir` itself or the nearest folder above it with a `.scn`.
+pub fn find_root(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let at = std.path.normalize(dir)
+    for _ in 0..64 {
+        if std.sys.Fs.exists(state_path(at))? { return at }
+        let up = std.path.normalize(std.path.join(at, ".."))
+        if up == at { break }
+        at = up
+    }
+    fail Refused { kind: .NotAWorkingCopy, name: dir.clone() }
+}
 
 priv fn load_state(dir: str) -> State needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Refused } {
     let path = state_path(dir)
