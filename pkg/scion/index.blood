@@ -181,8 +181,10 @@ priv fn Index.line(x: Index, pos: u64) -> LogLine requires pos >= 1 && pos <= x.
 }
 
 /// Folds one record in. Replaying the log and serving a live write both end here. A changeset
-/// that would be refused on the way in is a corrupt log, whoever wrote it.
+/// that would be refused on the way in, or a landing of a draft the log does not hold or has
+/// landed already, is a corrupt log, whoever wrote it.
 pub fn Index.apply(mut x: Index, move e: Entry) fails { Broken } {
+    if !e.lands.is_empty() && (!e.main || !e.sets.is_empty()) { fail Broken { kind: .CorruptLog } }
     for c in e.sets {
         c.check() catch { Invalid { .. } => fail Broken { kind: .CorruptLog } }
         if !e.main {
@@ -190,28 +192,38 @@ pub fn Index.apply(mut x: Index, move e: Entry) fails { Broken } {
             continue
         }
         if c.parent != x.head() { fail Broken { kind: .WrongParent } }
-        let pos = x.main.len() + 1
-        for ch in c.changes {
-            let live = x.at(ch.path, pos).is_some()
-            let keep = !ch.blob.is_empty()
-            if keep != live {
-                for dir in dirs_above(ch.path) {
-                    let n = x.dirs.get_cloned(dir) ?? 0
-                    x.dirs.insert(dir.clone(), if keep { n + 1 } else { n - 1 })
-                }
-            }
-            if keep {
-                for dir in dirs_above(ch.path) { x.folded.insert(dir.lower(), dir.clone()) }
-                x.folded.insert(ch.path.lower(), ch.path.clone())
-            }
-            let t = Touch { pos, blob: ch.blob.clone(), exec: ch.exec }
-            let at = x.history.ensure_str(ch.path, [])
-            x.history.push_at(at, move t)
-        }
-        let id = c.id()
-        x.main_pos.insert(id.clone(), pos)
-        x.main_ids.push(id)
-        if !c.origin.is_empty() { x.landed.insert(c.origin.clone(), pos) }
-        x.main.push(c.clone())
+        x.put_on_main(c)
     }
+    for origin in e.lands {
+        if x.landed.contains(origin) { fail Broken { kind: .CorruptLog } }
+        let .Some(draft) = x.drafts.get_cloned(origin) else { fail Broken { kind: .CorruptLog } }
+        x.put_on_main(Changeset { parent: x.head(), origin: origin.clone(), ..draft })
+    }
+}
+
+/// Puts `c`, whose parent is the head, on top of main.
+priv fn Index.put_on_main(mut x: Index, c: Changeset) {
+    let pos = x.main.len() + 1
+    for ch in c.changes {
+        let live = x.at(ch.path, pos).is_some()
+        let keep = !ch.blob.is_empty()
+        if keep != live {
+            for dir in dirs_above(ch.path) {
+                let n = x.dirs.get_cloned(dir) ?? 0
+                x.dirs.insert(dir.clone(), if keep { n + 1 } else { n - 1 })
+            }
+        }
+        if keep {
+            for dir in dirs_above(ch.path) { x.folded.insert(dir.lower(), dir.clone()) }
+            x.folded.insert(ch.path.lower(), ch.path.clone())
+        }
+        let t = Touch { pos, blob: ch.blob.clone(), exec: ch.exec }
+        let at = x.history.ensure_str(ch.path, [])
+        x.history.push_at(at, move t)
+    }
+    let id = c.id()
+    x.main_pos.insert(id.clone(), pos)
+    x.main_ids.push(id)
+    if !c.origin.is_empty() { x.landed.insert(c.origin.clone(), pos) }
+    x.main.push(c.clone())
 }

@@ -1,0 +1,41 @@
+namespace scion
+
+priv fn draft_of(parent: str, path: str) -> Changeset {
+    Changeset { parent: parent.clone(), author: "t", message: "", time: 0, changes: [Change { path: path.clone(), blob: hex_id(std.bytes.of_str(path)) }] }
+}
+
+/// An index with two drafts from an empty main: `a.txt`, then `b.txt` on top of it.
+priv fn two_drafts() -> (Index, str, str) needs { std.sys.Random } fails { std.os.Errno, Broken } {
+    let x = Index.new(std.crypto.SipKey.random()?)
+    let a = draft_of("", "a.txt")
+    let b = draft_of(a.id(), "b.txt")
+    let (ida, idb) = (a.id(), b.id())
+    x.apply(Entry { main: false, sets: [a] })?
+    x.apply(Entry { main: false, sets: [b] })?
+    (x, ida, idb)
+}
+
+test "a landing that names its drafts gives the same main as one that repeats them" {
+    provide { std.sys.Random.Fixed } {
+        let (old, a, b) = two_drafts()?
+        let sets = old.plan_land(b) catch { Missing { .. } | Invalid { .. } | Conflict { .. } => [] }
+        assert sets.len() == 2
+        old.apply(Entry { main: true, sets })?
+        let (new, _, _) = two_drafts()?
+        new.apply(Entry { main: true, lands: [a.clone(), b.clone()] })?
+        assert new.main_ids == old.main_ids && new.head() == old.head()
+        assert new.landed.get_cloned(a) == .Some(1u64) && new.landed.get_cloned(b) == .Some(2u64)
+    }
+}
+
+test "a landing of a draft the log does not hold, or holds landed already, is a corrupt log" {
+    provide { std.sys.Random.Fixed } {
+        let (x, a, _) = two_drafts()?
+        x.apply(Entry { main: true, lands: [a.clone()] })?
+        let unknown = std.text.repeat("f", 64)
+        for (main, id) in [(true, a.clone()), (true, unknown), (false, a.clone())] {
+            assert try { x.apply(Entry { main, lands: [id.clone()] })?; false } catch { Broken { kind, .. } => kind == .CorruptLog }
+        }
+        assert x.main_ids.len() == 1
+    }
+}

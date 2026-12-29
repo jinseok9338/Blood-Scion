@@ -197,7 +197,7 @@ pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails {
             } else {
                 let sets = s.index.plan_land(id)?
                 let tip = sets[sets.len() - 1].id()
-                if record(r.log, mut s, Entry { main: true, sets })? { landed = tip } else { catch_up(r.log, mut s)? }
+                if record(r.log, mut s, Entry { main: true, lands: [c.origin.clone() for c in sets] })? { landed = tip } else { catch_up(r.log, mut s)? }
             }
         }
         sync_log(r.log, mut s)?
