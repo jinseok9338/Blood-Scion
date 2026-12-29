@@ -2,56 +2,86 @@
 namespace scion
 
 /// Records of the repository `repo` in table `scion_log` of the database at `url`. Each
-/// position is a primary key, so of two writers at one position exactly one gets it.
+/// position is a primary key, so of two writers at one position exactly one gets it. A lost
+/// connection fails the call it broke as `Broken`; the next call connects again.
 pub layer LogStore.Pg(url: str, repo: str): LogStore
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { Broken }
 {
-    let conn: Mutex<pg.Conn> = pg_open(url)?
-    defer pg_close(move conn)
+    let idle: Mutex<Vec<pg.Conn>> = pg_first(url)?
+    defer pg_close_all(move idle)
 
     fn read_from(from: u64) -> Vec<Entry> fails { Broken } {
-        conn.with { mut c =>
-            let rows = pg_query(mut c, "SELECT body FROM scion_log WHERE repo = $$1 AND pos >= $$2::bigint ORDER BY pos", [pg.Param.text(repo), pg.Param.text("$from")])?
-            let out: Vec<Entry> = []
-            for row in rows {
-                let body: Option<Vec<u8>> = row[0].clone()
-                let .Some(b) = body else { fail Broken { kind: .StoreFailed } }
-                out.push(std.json.decode_bytes<Entry>(b) catch { std.json.Bad { .. } => fail Broken { kind: .CorruptLog, at: from + out.len() } })
-            }
-            out
+        let c = pg_take(idle, url)?
+        defer pg_give(idle, move c)
+        let rows = pg_query(mut c, "SELECT body FROM scion_log WHERE repo = $$1 AND pos >= $$2::bigint ORDER BY pos", [pg.Param.text(repo), pg.Param.text("$from")])?
+        let out: Vec<Entry> = []
+        for row in rows {
+            let body: Option<Vec<u8>> = row[0].clone()
+            let .Some(b) = body else { fail Broken { kind: .StoreFailed } }
+            out.push(std.json.decode_bytes<Entry>(b) catch { std.json.Bad { .. } => fail Broken { kind: .CorruptLog, at: from + out.len() } })
         }
+        out
     }
 
     fn append(at: u64, e: Entry) -> bool fails { Broken } {
-        conn.with { mut c =>
-            let body = std.json.encode(e)
-            let added = pg_exec(mut c, "INSERT INTO scion_log (repo, pos, body) SELECT $$1, $$2::bigint, $$3 WHERE $$2::bigint = 0 OR EXISTS (SELECT 1 FROM scion_log WHERE repo = $$1 AND pos = $$2::bigint - 1) ON CONFLICT DO NOTHING", [pg.Param.text(repo), pg.Param.text("$at"), pg.Param.text(body)])?
-            if added == 1 { return true }
-            let taken = pg_query(mut c, "SELECT 1 FROM scion_log WHERE repo = $$1 AND pos = $$2::bigint", [pg.Param.text(repo), pg.Param.text("$at")])?
-            if taken.is_empty() { fail Broken { kind: .StoreFailed } }
-            false
-        }
+        let c = pg_take(idle, url)?
+        defer pg_give(idle, move c)
+        let added = pg_exec(mut c, "INSERT INTO scion_log (repo, pos, body) SELECT $$1, $$2::bigint, $$3 WHERE $$2::bigint = 0 OR EXISTS (SELECT 1 FROM scion_log WHERE repo = $$1 AND pos = $$2::bigint - 1) ON CONFLICT DO NOTHING", [pg.Param.text(repo), pg.Param.text("$at"), pg.Param.text(std.json.encode(e))])?
+        if added == 1 { return true }
+        if pg_query(mut c, "SELECT 1 FROM scion_log WHERE repo = $$1 AND pos = $$2::bigint", [pg.Param.text(repo), pg.Param.text("$at")])?.is_empty() { fail Broken { kind: .StoreFailed } }
+        false
     }
 }
 
-priv fn pg_open(url: str) -> Mutex<pg.Conn>
+/// Connects once at start, so a wrong URL stops the server instead of failing its first write.
+priv fn pg_first(url: str) -> Mutex<Vec<pg.Conn>>
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { Broken }
 {
-    try {
-        let c = pg.connect(pg.Config.from_url(url)?)?
-        let _ = c.exec("CREATE TABLE IF NOT EXISTS scion_log (repo text NOT NULL, pos bigint NOT NULL, body text NOT NULL, PRIMARY KEY (repo, pos))", [], 0, pg.PrepareMode.None) catch {
-            e => {
-                pg.Conn.close(move c)
-                fail e
-            },
-        }
-        Mutex.new(move c)
-    } catch { _ => fail Broken { kind: .StoreFailed } }
+    let c = pg_connect(url)?
+    let _ = pg_exec(mut c, "CREATE TABLE IF NOT EXISTS scion_log (repo text NOT NULL, pos bigint NOT NULL, body text NOT NULL, PRIMARY KEY (repo, pos))", []) catch {
+        e => {
+            pg.Conn.close(move c)
+            fail e
+        },
+    }
+    let v: Vec<pg.Conn> = []
+    v.push(move c)
+    Mutex.new(move v)
 }
 
-priv fn pg_close(move conn: Mutex<pg.Conn>) needs { std.sys.Net, std.sys.Poll } { pg.Conn.close(move Mutex.into_inner(move conn)) }
+priv fn pg_connect(url: str) -> pg.Conn
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { Broken }
+{
+    try { pg.connect(pg.Config.from_url(url)?)? } catch { _ => fail Broken { kind: .StoreFailed } }
+}
+
+/// An idle connection, or a new one when none is left.
+priv fn pg_take(idle: Mutex<Vec<pg.Conn>>, url: str) -> pg.Conn
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { Broken }
+{
+    let kept: Option<pg.Conn> = idle.with { mut v => if v.is_empty() { .None } else { .Some(v.pop() catch { std.NotFound { .. } => return .None }) } }
+    match move kept {
+        .Some(c) => c,
+        .None => pg_connect(url)?,
+    }
+}
+
+/// Keeps a connection for the next call, unless it broke.
+priv fn pg_give(idle: Mutex<Vec<pg.Conn>>, move c: pg.Conn) needs { std.sys.Net, std.sys.Poll } {
+    if c.is_closed() {
+        pg.Conn.close(move c)
+        return
+    }
+    idle.with { mut v => v.push(move c) }
+}
+
+priv fn pg_close_all(move idle: Mutex<Vec<pg.Conn>>) needs { std.sys.Net, std.sys.Poll } {
+    for c in move Mutex.into_inner(move idle) { pg.Conn.close(move c) }
+}
 
 priv fn pg_exec(mut c: pg.Conn, sql: str, params: [pg.Param]) -> i64 needs { std.sys.Net, std.sys.Poll } fails { Broken } {
     c.exec(sql, params, 0, pg.PrepareMode.Auto) catch { _ => fail Broken { kind: .StoreFailed } }
