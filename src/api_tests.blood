@@ -1,6 +1,6 @@
 namespace scion
 
-priv fn land_two_edits() -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+priv fn land_two_edits() -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken, AlreadyOpen } {
     let r = Repo.open("/r")?
     defer Repo.close(move r)
     let v1 = r.land(edit(r, "", "f", "1")?)?
@@ -70,8 +70,11 @@ test "a malformed blob id is a 400 with the reason and an unknown one is a 404" 
     provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
         let bad = http.call(.Get, "/blobs/nope")
         assert bad.status == 400
-        assert std.bytes.to_str(bad.body.as_bytes())?.contains("bad blob id")
-        assert http.call(.Get, "/blobs/${std.text.repeat("0", 64)}").status == 404
+        let problem = std.json.decode_bytes<Problem>(bad.body.as_bytes())?
+        assert problem == Problem { error: "invalid", why: "bad blob id", paths: ["nope"] }
+        let missing = http.call(.Get, "/blobs/${std.text.repeat("0", 64)}")
+        assert missing.status == 404
+        assert std.json.decode_bytes<Problem>(missing.body.as_bytes())?.error == "missing"
     }
 }
 

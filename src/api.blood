@@ -18,7 +18,7 @@ pub service Api {
 
     /// The file contents stored under `id`, as raw bytes.
     @http.get(path: "/blobs/{id}")
-    fn get_blob(id: str) -> Vec<u8> fails { std.NotFound, std.sys.IoError, http.Answered }
+    fn get_blob(id: str) -> Vec<u8> fails { std.sys.IoError, http.Answered }
 
     /// This description, as plain text.
     @http.get(path: "/llms.txt")
@@ -28,7 +28,7 @@ pub service Api {
 pub const LOG_LIMIT: u64 = 100
 
 /// Serves the repository in `dir`, which only this process may open.
-pub layer Api.Live(dir: str): Api needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+pub layer Api.Live(dir: str): Api needs { std.sys.Fs } fails { std.sys.IoError, Broken, AlreadyOpen } {
     let repo: Repo = Repo.open(dir)?
     defer Repo.close(move repo)
 
@@ -41,15 +41,15 @@ pub layer Api.Live(dir: str): Api needs { std.sys.Fs } fails { std.sys.IoError, 
     // shortcut: each upload is held whole in memory, stream it to disk when concurrent large uploads matter.
     fn put_blob(data: Vec<u8>) -> str fails { std.sys.IoError, http.Answered } {
         repo.put_blob(data) catch {
-            Refused { why, paths } => fail answered(Refused { why, paths }),
+            Invalid { kind, paths } => fail answer(400, Invalid { kind, paths }.problem()),
             _ => ?,
         }
     }
 
-    fn get_blob(id: str) -> Vec<u8> fails { std.NotFound, std.sys.IoError, http.Answered } {
+    fn get_blob(id: str) -> Vec<u8> fails { std.sys.IoError, http.Answered } {
         repo.get_blob(id) catch {
-            Refused { why, paths } => fail answered(Refused { why, paths }),
-            std.sys.IoError { kind: .NotFound, .. } => fail std.NotFound {},
+            Invalid { kind, paths } => fail answer(400, Invalid { kind, paths }.problem()),
+            std.sys.IoError { kind: .NotFound, .. } => fail answer(404, Missing { kind: .Blob, name: id.clone() }.problem()),
             _ => ?,
         }
     }
@@ -57,7 +57,6 @@ pub layer Api.Live(dir: str): Api needs { std.sys.Fs } fails { std.sys.IoError, 
     fn llms() -> http.Response { http.Response.text(200, llms_txt()) }
 }
 
-/// A refusal answers 400 with its reason and paths as JSON.
-priv fn answered(move e: Refused) -> http.Answered {
-    http.Answered { answer: http.Response.json(400, e) }
+priv fn answer(status: u16, move p: Problem) -> http.Answered {
+    http.Answered { answer: http.Response.json(status, p) }
 }

@@ -1,12 +1,12 @@
 namespace scion
 
-priv fn put_text(r: Repo, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+priv fn put_text(r: Repo, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Invalid } {
     r.put_blob(std.bytes.of_str(text))?
 }
 
 priv fn edit(r: Repo, parent: str, path: str, text: str) -> str
     needs { std.sys.Fs }
-    fails { std.sys.IoError, Refused }
+    fails { std.sys.IoError, Invalid, Missing, Broken }
 {
     let blob = put_text(r, text)?
     r.commit(Changeset {
@@ -20,7 +20,7 @@ priv fn edit(r: Repo, parent: str, path: str, text: str) -> str
 
 priv fn text_at(r: Repo, rev: str, path: str) -> str
     needs { std.sys.Fs }
-    fails { std.sys.IoError, Refused, std.Malformed }
+    fails { std.sys.IoError, Invalid, Missing, std.Malformed }
 {
     let f = r.file_at(rev, path)?
     std.bytes.to_str(r.get_blob(f.blob)?)?
@@ -52,7 +52,10 @@ test "changes to different files land without a rebase by the client" {
 
 priv fn refusal(r: Repo, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     try { r.land(id)? } catch {
-        Refused { why, paths } => "$why:${std.text.join(paths, ",")}",
+        Conflict { paths } => "conflict:${std.text.join(paths, ",")}",
+        Invalid { kind, paths } => "invalid:${Invalid { kind, paths }.problem().why}",
+        Missing { name, .. } => "missing:$name",
+        Broken { .. } => "broken",
         _ => ?,
     }
 }
@@ -184,14 +187,14 @@ test "a repository open in one place is refused in another" {
             Repo.close(move Repo.open("/r")?)
             ""
         } catch {
-            Refused { why, .. } => why,
+            AlreadyOpen { dir } => dir,
             _ => ?,
         }
-        assert why == "/r is already open in another process"
+        assert why == "/r"
     }
 }
 
-priv fn edits(r: Repo, parent: str, changes: Vec<(str, str)>) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+priv fn edits(r: Repo, parent: str, changes: Vec<(str, str)>) -> str needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Missing, Broken } {
     let list: Vec<Change> = []
     for (path, text) in changes {
         let blob = if text.is_empty() { "" } else { put_text(r, text)? }

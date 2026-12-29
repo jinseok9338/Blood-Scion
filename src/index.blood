@@ -74,7 +74,7 @@ pub struct Chain {
     priv drafts: Vec<str>
 }
 
-pub fn Index.chain(x: Index, rev: str) -> Chain fails { Refused } {
+pub fn Index.chain(x: Index, rev: str) -> Chain fails { Missing } {
     let drafts: Vec<str> = []
     let at = rev.clone()
     loop {
@@ -92,7 +92,7 @@ pub fn Index.chain(x: Index, rev: str) -> Chain fails { Refused } {
             return Chain { base, drafts }
         }
         let .Some(d) = x.drafts.get_view(at) else {
-            fail Refused { why: "unknown revision $rev" }
+            fail Missing { kind: .Revision, name: rev.clone() }
         }
         let up = d.parent.clone()
         drafts.push(at.clone())
@@ -111,7 +111,7 @@ priv fn Index.overlay(x: Index, c: Chain) -> Map<str, Change> {
     over
 }
 
-pub fn Index.file_at(x: Index, rev: str, path: str) -> File fails { Refused } {
+pub fn Index.file_at(x: Index, rev: str, path: str) -> File fails { Missing } {
     let c = x.chain(rev)?
     let over = x.overlay(c)
     if over.get_view(path) is .Some(ch) {
@@ -121,7 +121,7 @@ pub fn Index.file_at(x: Index, rev: str, path: str) -> File fails { Refused } {
     } else {
         if x.at(path, c.base) is .Some(f) { return f }
     }
-    fail Refused { why: "no such file", paths: [path.clone()] }
+    fail Missing { kind: .File, name: path.clone() }
 }
 
 priv fn under(path: str, prefix: str) -> bool {
@@ -130,7 +130,7 @@ priv fn under(path: str, prefix: str) -> bool {
 }
 
 // shortcut: scans every path ever touched, keep a sorted index when repos pass about a million paths.
-pub fn Index.list(x: Index, rev: str, prefix: str) -> Vec<File> fails { Refused } {
+pub fn Index.list(x: Index, rev: str, prefix: str) -> Vec<File> fails { Missing } {
     let c = x.chain(rev)?
     let over = x.overlay(c)
     let out: Vec<File> = []
@@ -183,9 +183,9 @@ priv fn Index.line(x: Index, pos: u64) -> LogLine {
 
 /// The changesets that put draft `id` and its unlanded parents on top of main, or why not.
 /// Cost depends on the files changed, not on the size of the repo.
-pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Refused } {
+pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Invalid, Conflict } {
     let c = x.chain(id)?
-    if c.drafts.is_empty() { fail Refused { why: "not a draft" } }
+    if c.drafts.is_empty() { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
     let own: Set<u64> = Set.new()
     for d in c.drafts {
         if x.landed.get_view(d) is .Some(pos) { let _ = own.insert(pos) }
@@ -199,7 +199,7 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Refused } {
     let parent = x.head()
     for d in c.drafts {
         if x.landed.contains(d) { continue }
-        let .Some(draft) = x.drafts.get_view(d) else { fail Refused { why: "unknown draft $d" } }
+        let .Some(draft) = x.drafts.get_view(d) else { fail Missing { kind: .Revision, name: d.clone() } }
         for ch in draft.changes {
             let last = x.touched(ch.path)
             let live = over.lookup(ch.path) ?? x.at(ch.path, x.main.len()).is_some()
@@ -238,7 +238,7 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Refused } {
         parent = next.id()
         sets.push(next)
     }
-    if !clash.is_empty() { fail Refused { why: "conflict", paths: clash } }
+    if !clash.is_empty() { fail Conflict { paths: clash } }
     sets
 }
 
@@ -249,13 +249,13 @@ priv fn Index.alive(x: Index, name: str, over: Map<str, bool>, delta: Map<str, i
 }
 
 /// Folds one record in. Replaying the log and serving a live write both end here.
-pub fn Index.apply(mut x: Index, move e: Entry) fails { Refused } {
+pub fn Index.apply(mut x: Index, move e: Entry) fails { Broken } {
     for c in e.sets {
         if !e.main {
             x.drafts.insert(c.id(), c.clone())
             continue
         }
-        if c.parent != x.head() { fail Refused { why: "log moves main from the wrong parent" } }
+        if c.parent != x.head() { fail Broken { kind: .WrongParent } }
         let pos = x.main.len() + 1
         for ch in c.changes {
             let live = x.at(ch.path, pos).is_some()

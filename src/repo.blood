@@ -31,7 +31,7 @@ priv fn encode_record(e: Entry) -> std.bytes.Bytes {
 
 /// Replays the log up to the first bad record. A power cut can lose any unsynced write,
 /// and nothing is acknowledged before a sync, so everything after it was never acknowledged.
-priv fn replay(log: [u8]) -> (Index, u64) fails { Refused } {
+priv fn replay(log: [u8]) -> (Index, u64) fails { Broken } {
     let index = Index.new()
     let at: u64 = 0
     while at < log.len() {
@@ -44,22 +44,22 @@ priv fn replay(log: [u8]) -> (Index, u64) fails { Refused } {
         let body = log[at + HEADER..next]
         if !std.hash.blake3(body).eq(log[at + 4..at + HEADER]) { break }
         let e = std.json.decode_bytes<Entry>(body) catch {
-            std.json.Bad { .. } => fail Refused { why: "log is corrupt at byte $at" },
+            std.json.Bad { .. } => fail Broken { kind: .CorruptLog, at },
         }
-        index.apply(move e)?
+        index.apply(move e) catch { Broken { kind, .. } => fail Broken { kind, at } }
         at = next
     }
     (index, at)
 }
 
 /// Copies a dropped log tail to `log.torn.<offset>` before cutting it, in case the disk went bad after a sync.
-pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs } fails { std.sys.IoError, Broken, AlreadyOpen } {
     std.sys.Fs.make_dir_all(std.path.join(dir, "blobs"))?
     let path = std.path.join(dir, "log")
     let log = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move log)
     std.sys.Fs.lock(log, std.os.FlockMode.ExclusiveNonBlocking) catch {
-        std.sys.IoError { .. } => fail Refused { why: "$dir is already open in another process" },
+        std.sys.IoError { .. } => fail AlreadyOpen { dir: dir.clone() },
     }
     let bytes = std.sys.Fs.read(path)?
     let (index, end) = replay(bytes)?
@@ -85,8 +85,8 @@ pub fn Repo.close(move r: Repo) needs { std.sys.Fs } {
 
 priv fn Repo.blob_path(r: Repo, id: str) -> str { "${r.dir}/blobs/${id[0..2]}/${id[2..64]}" }
 
-pub fn Repo.put_blob(r: Repo, bytes: [u8]) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
-    if bytes.len() > MAX_BLOB { fail Refused { why: "file is over 256 MiB" } }
+pub fn Repo.put_blob(r: Repo, bytes: [u8]) -> str needs { std.sys.Fs } fails { std.sys.IoError, Invalid } {
+    if bytes.len() > MAX_BLOB { fail Invalid { kind: .TooLarge } }
     let id = hex_id(bytes)
     let path = r.blob_path(id)
     if !std.sys.Fs.exists(path)? {
@@ -97,8 +97,8 @@ pub fn Repo.put_blob(r: Repo, bytes: [u8]) -> str needs { std.sys.Fs } fails { s
 }
 
 /// A blob whose bytes no longer match its id fails as `Invalid`: the disk is at fault, not the caller.
-pub fn Repo.get_blob(r: Repo, id: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
-    if !is_id(id) { fail Refused { why: "bad blob id" } }
+pub fn Repo.get_blob(r: Repo, id: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, Invalid } {
+    if !is_id(id) { fail Invalid { kind: .BadBlobId, paths: [id.clone()] } }
     let path = r.blob_path(id)
     let bytes = std.sys.Fs.read(path)?
     if hex_id(bytes) != id { fail std.sys.IoError { kind: .Invalid, path } }
@@ -106,8 +106,8 @@ pub fn Repo.get_blob(r: Repo, id: str) -> Vec<u8> needs { std.sys.Fs } fails { s
 }
 
 /// Appends one record and folds it in. The caller holds the state lock.
-priv fn append(log: std.os.Fd, mut s: State, move e: Entry) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
-    if s.broken { fail Refused { why: "log write failed earlier, restart the server" } }
+priv fn append(log: std.os.Fd, mut s: State, move e: Entry) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if s.broken { fail Broken { kind: .WriteFailed } }
     let rec = encode_record(e)
     s.broken = true
     let done: u64 = 0
@@ -120,11 +120,11 @@ priv fn append(log: std.os.Fd, mut s: State, move e: Entry) needs { std.sys.Fs }
 }
 
 /// Returns once the log is on disk up to `end`. One sync serves every writer waiting here.
-priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     r.synced.with { mut done =>
         if done < end {
             let (upto, broken) = r.state.with { mut s => (s.end, s.broken) }
-            if broken { fail Refused { why: "log write failed earlier, restart the server" } }
+            if broken { fail Broken { kind: .WriteFailed } }
             std.sys.Fs.sync(r.log, std.os.SyncMode.Stable) catch {
                 e => {
                     r.state.with { mut s => s.broken = true }
@@ -137,11 +137,11 @@ priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys
 }
 
 /// Stores a draft. Nothing on main moves.
-pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Missing, Broken } {
     c.check()?
     for ch in c.changes {
         if !ch.blob.is_empty() && !std.sys.Fs.exists(r.blob_path(ch.blob))? {
-            fail Refused { why: "blob was never uploaded", paths: [ch.path.clone()] }
+            fail Invalid { kind: .BlobNotUploaded, paths: [ch.path.clone()] }
         }
     }
     c.origin = ""
@@ -158,7 +158,7 @@ pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs } fails
 }
 
 /// Rebases the draft and its unlanded parents onto main and moves main, all or nothing.
-pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } {
     let (landed, end) = r.state.with { mut s =>
         if !s.index.landed.contains(id) {
             let sets = s.index.plan_land(id)?
@@ -173,11 +173,11 @@ pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs } fails { std.sys.I
 
 pub fn Repo.head(r: Repo) -> str { r.state.with { mut s => s.index.head() } }
 
-pub fn Repo.file_at(r: Repo, rev: str, path: str) -> File fails { Refused } {
+pub fn Repo.file_at(r: Repo, rev: str, path: str) -> File fails { Missing } {
     r.state.with { mut s => s.index.file_at(rev, path)? }
 }
 
-pub fn Repo.list(r: Repo, rev: str, prefix: str) -> Vec<File> fails { Refused } {
+pub fn Repo.list(r: Repo, rev: str, prefix: str) -> Vec<File> fails { Missing } {
     r.state.with { mut s => s.index.list(rev, prefix)? }
 }
 
