@@ -16,6 +16,7 @@ priv const LLMS_INTRO: str = r#"# Blood Scion
 - Errors: a request the server refuses answers JSON `{ error, why, paths }`. `error` is `invalid` (400, the request is malformed), `missing` (404, no such revision or file), `conflict` (409, `paths` lists what clashed) or `broken` (503, the server must restart before writing again).
 - Client: `scn` works on a folder like git, from any folder inside it. `scn serve <repo dir> [-p port]` runs a server; `scn clone <server> <dir>` fetches main; `scn status` shows A/M/D; `scn commit -m <msg>` records a draft (commits stack); `scn land` puts the drafts on main and pulls; `scn pull` updates to main; `scn rebase` after a refused land moves your changes onto main uncommitted, marking files main changed too as conflicts; `scn log [path]`. Working-copy state is `.scn/state.json`.
 - Durability: the server answers only after the change is synced to disk. After a power cut it reopens at a prefix of what it acknowledged.
+- Access: send `Authorization: Bearer <token>`. A `read` token may call every GET; a `write` token may also upload, commit and land. No or unknown or expired token: 401 with `WWW-Authenticate: Bearer`; a read token writing: 403. `GET /health` needs no token. `scn` sends the token in `SCN_TOKEN`; `scn token <name> [--read-only] [--days N]` makes one and prints the line for the server's `SCION_TOKENS_FILE`, which keeps only its SHA-256. A server without that file listens on 127.0.0.1 only.
 "#
 
 pub fn llms_txt() -> str {

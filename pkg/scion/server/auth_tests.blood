@@ -1,0 +1,43 @@
+namespace scion.server
+
+test "a token reaches only what its role allows, and anything else is refused before the body" {
+    let reader = "scn_reader-token"
+    let writer = "scn_writer-token"
+    let old = "scn_expired-token"
+    let t = Tokens.parse("# tokens\n\n${token_line(reader, Role.Read, "ci", 2000)}\n${token_hash(writer)}  write  alice 2000\n${token_line(old, Role.Write, "old", 999)}\n")?
+    assert t.len() == 3
+    let cases: Vec<(http.Method, str, Option<str>, Access)> = [
+        (http.Method.Get, "/health", .None, Access.Allowed { name: "anyone" }),
+        (http.Method.Get, "/head", .None, Access.Unauthenticated),
+        (http.Method.Get, "/head", .Some("Basic abc"), Access.Unauthenticated),
+        (http.Method.Get, "/head", .Some("Bearer "), Access.Unauthenticated),
+        (http.Method.Get, "/head", .Some("Bearer scn_unknown"), Access.Unauthenticated),
+        (http.Method.Get, "/head", .Some("Bearer $reader"), Access.Allowed { name: "ci" }),
+        (http.Method.Get, "/files/{rev}/*path", .Some("Bearer $writer"), Access.Allowed { name: "alice" }),
+        (http.Method.Put, "/blobs", .Some("Bearer $reader"), Access.Forbidden { name: "ci" }),
+        (http.Method.Post, "/land/{id}", .Some("Bearer $reader"), Access.Forbidden { name: "ci" }),
+        (http.Method.Post, "/land/{id}", .Some("Bearer $writer"), Access.Allowed { name: "alice" }),
+        (http.Method.Put, "/blobs", .None, Access.Unauthenticated),
+        (http.Method.Get, "/head", .Some("Bearer $old"), Access.Unauthenticated),
+    ]
+    for (method, pattern, auth, want) in cases { assert access(t, method, pattern, auth, 1000) == want }
+    assert access(t, http.Method.Get, "/head", .Some("Bearer $reader"), 2000) == Access.Allowed { name: "ci" }
+    assert access(t, http.Method.Get, "/head", .Some("Bearer $reader"), 2001) == Access.Unauthenticated
+}
+
+test "a tokens file line that is not a hash, a role and a name is refused with its line number" {
+    let good = token_hash("x")
+    for (text, line) in [("$good admin bob 9", 1u64), ("\nnot-a-hash read bob 9", 2u64), ("$good read bob", 1u64), ("$good read bob soon", 1u64), ("$good read bob 9 extra", 1u64)] {
+        let got = try { let _ = Tokens.parse(text)?; 0u64 } catch { BadTokens { line } => line }
+        assert got == line
+    }
+}
+
+test "new tokens are long, url-safe and different every time" {
+    provide { std.sys.Host } {
+        let a = new_token()?
+        let b = new_token()?
+        assert a != b && a.starts_with("scn_") && a.len() == 47
+        for b in std.bytes.of_str(a) { assert (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' }
+    }
+}
