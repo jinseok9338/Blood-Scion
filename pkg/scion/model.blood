@@ -28,20 +28,21 @@ pub struct Entry {
     pub sets: Vec<Changeset>
 }
 
+/// The SHA-256 of `bytes` in lowercase hex: a blob's id.
 pub fn hex_id(bytes: [u8]) -> str ensures { r => is_id(r) } {
-    let digest = std.hash.blake3(bytes)
+    let digest = std.crypto.sha256(bytes)
     let out = ""
     std.enc.push_hex(mut out, digest, 32)
     out
 }
 
-/// BLAKE3 of the canonical encoding, so ids never depend on how the JSON library writes.
+/// SHA-256 of the canonical encoding, so ids never depend on how the JSON library writes.
 pub fn Changeset.id(c: Changeset) -> str { hex_id(std.bytes.of_str(c.canonical())) }
 
 /// Version tag, then length-prefixed fields in a fixed order, with changes sorted by path.
 /// Changing this changes every id: bump the tag and keep the golden test honest.
 pub fn Changeset.canonical(c: Changeset) -> str {
-    let out = "scion.changeset.v1\n"
+    let out = "scion.changeset.v2\n"
     push_field(mut out, c.parent)
     push_field(mut out, c.author)
     push_field(mut out, c.message)
