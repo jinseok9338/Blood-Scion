@@ -46,8 +46,7 @@ priv fn replay(log: [u8], key: std.crypto.SipKey) -> (Index, u64, u64) fails { B
     while at < log.len() {
         let left = log.len() - at
         if left < HEADER { break }
-        let r = std.bytes.Reader.new(log[at..at + 4])
-        let len = (r.u32_le() ?? 0).to_u64()
+        let len = std.bytes.load_u32_le(log, at).to_u64()
         if left - HEADER < len { break }
         let next = at + HEADER + len
         let body = log[at + HEADER..next]
@@ -63,7 +62,7 @@ priv fn replay(log: [u8], key: std.crypto.SipKey) -> (Index, u64, u64) fails { B
 }
 
 /// Copies a dropped log tail to `log.torn.<offset>` before cutting it, in case the disk went bad after a sync.
-pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, Broken, AlreadyOpen } {
+pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen } {
     std.sys.Fs.make_dir_all(std.path.join(dir, "blobs"))?
     for kept in ["spool", "uploads"] {
         let path = std.path.join(dir, kept)
@@ -78,7 +77,7 @@ pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore 
         _ => ?,
     }
     let bytes = std.sys.Fs.read(path)?
-    let key = std.crypto.SipKey.random() catch { std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "no entropy for the index key" } }
+    let key = std.crypto.SipKey.random()?
     let (index, end, count) = replay(bytes, key)?
     if end < bytes.len() {
         let torn = std.path.join(dir, "log.torn.$end")

@@ -1,6 +1,6 @@
 namespace scion
 
-priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, std.Malformed } {
+priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, std.Malformed } {
     let (head, history) = {
         let r = Repo.open(dir)?
         defer Repo.close(move r)
@@ -20,7 +20,7 @@ priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobS
     assert !std.sys.Fs.read(std.path.join(dir, "log"))?.is_empty()
 }
 
-priv fn two_servers_one_order(a_dir: str, b_dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, std.Malformed } {
+priv fn two_servers_one_order(a_dir: str, b_dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, std.Malformed } {
     let a = Repo.open(a_dir)?
     defer Repo.close(move a)
     let b = Repo.open(b_dir)?
@@ -129,5 +129,13 @@ test "two servers on one store, under random commits, landings and lost disks, a
             assert snapshot(b)? == agreed
             for f in b.list("main", "")? { let _ = a.get_blob(f.blob)? }
         }
+    }
+}
+
+test "a log entry that would be refused on the way in stops the replay as a corrupt log" {
+    provide { std.sys.Random.Fixed } {
+        let x = Index.new(std.crypto.SipKey.random()?)
+        let bad = Changeset { parent: "", author: "t", message: "", time: 0, changes: [Change { path: "../x" }] }
+        assert try { x.apply(Entry { main: true, sets: [bad] })?; false } catch { Broken { kind, .. } => kind == .CorruptLog }
     }
 }

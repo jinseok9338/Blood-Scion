@@ -18,3 +18,4 @@ Each release carries `provenance.sigstore.json` (SLSA build provenance for the b
 
 - Blood's TLS and cryptography, including the SHA-256 used for ids and the HMAC-SHA256 used to sign S3 requests, are unaudited (Blood's own warning). Terminate TLS in front of the server with an audited implementation.
 - Progress against OWASP ASVS 5.0 level 2 is tracked in GitHub issues.
+- The server does not encrypt what it stores and does not scan uploads. Turn on encryption at rest in the stores (server-side encryption for R2 or S3, an encrypted volume for the repository directory and PostgreSQL), and treat downloaded files as untrusted: blobs are served as `application/octet-stream` with `Content-Disposition: attachment`.

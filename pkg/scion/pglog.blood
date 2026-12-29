@@ -87,7 +87,7 @@ priv fn pg_take(idle: Mutex<Vec<pg.Conn>>, url: str) -> pg.Conn
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { Broken }
 {
-    let kept: Option<pg.Conn> = idle.with { mut v => if v.is_empty() { .None } else { .Some(v.pop() catch { std.NotFound { .. } => return .None }) } }
+    let kept: Option<pg.Conn> = idle.with { mut v => v.try_pop() }
     match move kept {
         .Some(c) => c,
         .None => pg_connect(url)?,
