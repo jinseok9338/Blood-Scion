@@ -1,0 +1,31 @@
+/// Many blobs in one body: per blob its 64-character id, its length as 8 bytes little-endian, its bytes.
+namespace scion
+
+/// A batch answer stops adding blobs once it passes this size; the client asks again for the rest.
+pub const BATCH_BYTES: u64 = 67_108_864
+
+/// A batch request names at most this many ids, so its JSON stays under the default body limit.
+pub const BATCH_IDS: u64 = 4096
+
+pub fn push_frame(mut out: std.bytes.Bytes, id: str, bytes: [u8]) requires is_id(id) {
+    out.push_str(id)
+    out.push_u64_le(bytes.len())
+    out.push_bytes(bytes)
+}
+
+/// Splits a batch body back into `(id, bytes)` pairs. A body cut short or with a bad id fails.
+pub fn read_frames(body: [u8]) -> Vec<(str, Vec<u8>)> fails { std.Malformed } {
+    let out: Vec<(str, Vec<u8>)> = []
+    let at: u64 = 0
+    while at < body.len() {
+        if body.len() - at < 72 { fail std.Malformed { at } }
+        let id = std.bytes.to_str(body[at..at + 64])?
+        if !is_id(id) { fail std.Malformed { at } }
+        let len = std.bytes.load_u64_le(body, at + 64)
+        let start = at + 72
+        if body.len() - start < len { fail std.Malformed { at } }
+        out.push((id, body[start..start + len].to_vec()))
+        at = start + len
+    }
+    out
+}

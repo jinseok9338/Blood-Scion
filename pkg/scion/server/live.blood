@@ -30,6 +30,21 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random } fails {
         }
     }
 
+    fn get_blobs(ids: Vec<str>) -> http.Response fails { std.sys.IoError, http.Answered } {
+        if ids.len() > scion.BATCH_IDS { fail answer(400, scion.Invalid { kind: .TooLarge, paths: [] }.problem()) }
+        let out = std.bytes.Bytes.new()
+        for id in ids {
+            if out.len() >= scion.BATCH_BYTES { break }
+            let bytes = repo.get_blob(id) catch {
+                scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
+                std.sys.IoError { kind: .NotFound, .. } => fail answer(404, scion.Missing { kind: .Blob, name: id.clone() }.problem()),
+                _ => ?,
+            }
+            scion.push_frame(mut out, id, bytes)
+        }
+        http.Response.bytes(200, std.bytes.Bytes.into_vec(move out))
+    }
+
     fn commit(c: scion.Changeset) -> str fails { std.sys.IoError, http.Answered } {
         repo.commit(c.clone()) catch {
             scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),

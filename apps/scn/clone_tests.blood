@@ -41,7 +41,7 @@ test "a path that would leave the working copy is never written" {
     provide { std.sys.MemFs, std.sys.Random.Fixed, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str("x"))?
-        let refused = try { write_file(api, "/w", scion.File { path: "../escape", blob })?; false } catch { Refused { kind, .. } => kind == .UnsafePath, _ => ? }
+        let refused = try { write_files("http://local", "/w", [scion.File { path: "../escape", blob }])?; false } catch { Refused { kind, .. } => kind == .UnsafePath, _ => ? }
         assert refused
         assert !std.sys.Fs.exists("/escape")?
     }
@@ -81,11 +81,30 @@ test "a blob over the generated client's 8 MiB cap still downloads whole" {
             r.put_blob(big)?
         }
         provide { scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-            assert fetch_blob("http://local", id)? == big
+            write_files("http://local", "/w", [scion.File { path: "big.bin", blob: id.clone() }, scion.File { path: "copy/big.bin", blob: id }])?
+            assert std.sys.Fs.read("/w/big.bin")? == big && std.sys.Fs.read("/w/copy/big.bin")? == big
         }
     }
 }
 
 test "files are created executable or not, never anything else" {
     assert file_mode(true) == 0o755 && file_mode(false) == 0o644
+}
+
+test "more files than one batch request may name arrive over several requests" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let files: Vec<scion.File> = []
+        {
+            let r = scion.Repo.open("/r")?
+            defer scion.Repo.close(move r)
+            for i in 0..10 { files.push(scion.File { path: "f/$i", blob: r.put_blob(std.bytes.of_str("$i"))? }) }
+        }
+        files.push(scion.File { path: "again/0", blob: files[0].blob.clone() })
+        provide { scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+            write_files_by("http://local", "/w", files, 3)?
+            for i in 0..10 { assert std.sys.Fs.read_text("/w/f/$i")? == "$i" }
+            assert std.sys.Fs.read_text("/w/again/0")? == "0"
+            assert http.call(.Post, "/blobs/batch", "", std.json.encode([files[0].blob.clone() for _ in 0..scion.BATCH_IDS + 1])).status == 400
+        }
+    }
 }

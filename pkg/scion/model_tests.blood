@@ -55,3 +55,16 @@ test "a path listed twice is refused wherever the copies sit in the list" {
     let refused = try { c.check()?; false } catch { Invalid { kind, paths } => kind == .DuplicatePath && paths == ["b"] }
     assert refused
 }
+
+test "batch frames read back what was written, and a cut body is refused" {
+    let a = hex_id(std.bytes.of_str("a"))
+    let b = hex_id(std.bytes.of_str(""))
+    let out = std.bytes.Bytes.new()
+    push_frame(mut out, a, std.bytes.of_str("a"))
+    push_frame(mut out, b, [])
+    let body = out.view_of()
+    let frames = read_frames(body)?
+    assert frames.len() == 2 && frames[0].0 == a && frames[0].1 == std.bytes.of_str("a") && frames[1].0 == b && frames[1].1.is_empty()
+    let cut = try { let _ = read_frames(body[0..body.len() - 1])?; false } catch { std.Malformed { .. } => true }
+    assert cut
+}
