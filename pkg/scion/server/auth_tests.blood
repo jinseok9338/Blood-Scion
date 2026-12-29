@@ -42,7 +42,7 @@ test "new tokens are long, url-safe and different every time" {
     }
 }
 
-priv fn author_of_commit(claimed: str, authorization: Option<str>) -> str needs { std.sys.Fs, scion.BlobStore, scion.LogStore, Identity, Audit, std.sys.Random } fails { std.sys.IoError, http.ClientError, scion.Broken, scion.AlreadyOpen } {
+priv fn author_of_commit(claimed: str, authorization: Option<str>) -> str needs { std.sys.Fs, scion.BlobStore, scion.LogStore, Identity, Audit, std.sys.Random } fails { std.os.Errno, std.sys.IoError, http.ClientError, scion.Broken, scion.AlreadyOpen } {
     provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str(claimed), .None)?
@@ -75,10 +75,14 @@ test "a token may burst ten seconds' worth of requests, then gets its rate back 
     assert !b.take(500, 5)
 }
 
-test "the rate comes from SCION_RATE, and anything but a positive number means the default" {
-    for (k, v, want) in [("SCION_RATE", "7", 7u64), ("SCION_RATE", "0", DEFAULT_RATE), ("SCION_RATE", "x", DEFAULT_RATE), ("OTHER", "9", DEFAULT_RATE)] {
+test "the rate comes from SCION_RATE, and a value that is not a number above 0 is refused" {
+    for (k, v, want) in [("SCION_RATE", "7", 7u64), ("SCION_RATE", "", DEFAULT_RATE), ("OTHER", "9", DEFAULT_RATE)] {
         let vars: Vec<(str, str)> = [(k.clone(), v.clone())]
-        assert rate_from_env(vars) == want
+        assert rate_from_env(vars)? == want
+    }
+    for v in ["0", "x", "-1", "1.5"] {
+        let vars: Vec<(str, str)> = [("SCION_RATE", v.clone())]
+        assert try { let _ = rate_from_env(vars)?; false } catch { BadConfig { .. } => true }
     }
 }
 

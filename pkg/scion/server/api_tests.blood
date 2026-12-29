@@ -8,7 +8,7 @@ priv fn landed_edit(r: scion.Repo, parent: str, path: str, text: str) -> str
     r.land(r.commit(scion.Changeset { parent: parent.clone(), author: "t", message: "edit $path", time: 1, changes: [scion.Change { path: path.clone(), blob }] })?)?
 }
 
-priv fn land_two_edits() -> (str, str) needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore } fails { std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Damaged, scion.Broken, scion.AlreadyOpen } {
+priv fn land_two_edits() -> (str, str) needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore } fails { std.os.Errno, std.sys.IoError, scion.Invalid, scion.Missing, scion.Conflict, scion.Damaged, scion.Broken, scion.AlreadyOpen } {
     let r = scion.Repo.open("/r")?
     defer scion.Repo.close(move r)
     let v1 = landed_edit(r, "", "f", "1")?

@@ -17,11 +17,13 @@
 
 타입과 effect 로 실패와 의존을 드러내서, 빠뜨린 처리는 컴파일러가 막게 한다.
 
-- 실패는 종류마다 타입 하나다(`pkg/scion/failure.blood`): `Invalid` 400, `Missing` 404, `Conflict` 409, `Broken` 503, `AlreadyOpen` 시작 실패. 새 실패도 이 중 하나거나 새 타입이다. 문자열로 실패 종류를 가르지 않는다(`why == "..."` 금지).
+- 실패는 종류마다 타입 하나다(`pkg/scion/failure.blood`): `Invalid` 400, `Missing` 404, `Conflict` 409, `Damaged` 500(저장된 사본이 망가짐), `Broken` 503, `AlreadyOpen` 시작 실패. 새 실패도 이 중 하나거나 새 타입이다. 문자열로 실패 종류를 가르지 않는다(`why == "..."` 금지).
 - `fails { .. }` 에는 그 함수가 실제로 낼 수 있는 것만 적는다. 읽기 함수가 `Conflict` 를 적지 않듯, 시그니처가 곧 실패 문서다.
 - 실패 타입은 `struct` + `kind: X.Kind` enum 이다. Blood 0.0.26 의 `catch` 는 enum 값을 통째로 받지 못하지만 struct 는 `X { kind, paths } => ..` 로 받아 다시 만들 수 있다.
 - `catch` 는 타입을 이름으로 받고, 나머지는 `_ => ?` 로 넘긴다. 실패를 삼키는 `_ => 기본값` 은 테스트 밖에서 쓰지 않는다.
-- HTTP 경계(`Api.Live`)에서 실패마다 응답을 한 번 만든다. 연산의 `fails` 를 `http.Answered`·`std.NotFound`·`std.sys.IoError` 로 좁혀 두어, 변환을 빠뜨리면 컴파일이 안 된다.
+- HTTP 경계(`Api.Live`)에서 실패마다 응답을 한 번 만든다. 연산의 `fails` 를 `http.Answered` 로 좁혀 두어, 변환을 빠뜨리면 컴파일이 안 된다.
+- `IoError` 는 디스크·네트워크 오류일 때만 쓴다. "없음"·"망가짐"·"엔트로피 없음" 같은 경우를 `IoError { path: "설명 문장" }` 으로 만들지 않는다. 받은 실패 타입(`std.os.Errno` 등)을 그대로 넘기거나 새 타입을 만든다.
+- `?? ()`·`let _ = try` 로 실패를 버리는 것은 `defer`·`errdefer` 정리에서만 한다. 일어날 수 없는 실패는 `ensures` 로 그렇다고 적는다(`serve.blood` `set_fixed`, `pack.blood` `finish`).
 - 디스크·네트워크·시계·환경은 `needs` 로 드러낸다. 판정 로직(`index.blood`)은 `needs` 없는 순수 함수로 둔다. 구현이 하나면 service 를 새로 만들지 않는다.
 - 테스트는 `provide` 로 갈아 끼운다: `std.sys.MemFs`, 전원 차단은 `std.sim.SimDisk` + `std.sys.SimFs`, HTTP 는 `http.Call.Loopback`.
 - 여닫는 자원은 `linear`(`Repo`), 정리는 `defer`·`errdefer`.
@@ -68,12 +70,12 @@
 blood check
 ./scripts/test-services.sh
 blood test
-blood lint
+./scripts/check-contracts.sh
 ./scripts/check-comments.sh
 ./scripts/check-size.sh
 ```
 
-다섯 다 통과해야 한다. `test-services.sh` 는 `blood test` 의 저장소 시험이 쓰는 SeaweedFS(`127.0.0.1:19000`)와 PostgreSQL(`127.0.0.1:15432`)을 Docker 로 띄운다. `blood test` 는 테스트가 닿지 않는 코드(예: `main`)를 건너뛸 수 있어서 `blood check` 가 따로 필요하다.
+다섯 다 통과해야 한다. `check-contracts.sh` 는 `blood lint` 를 돌리고 advice(`unused_fails` 등)도 실패로 친 뒤, 위 규칙 중 grep 으로 잡히는 것(`?? ()`, 버려진 `try`, 값으로 삼키는 `catch { _ => .. }`, `IoError.path` 의 문장, 토큰 이름 비교)을 막는다. grep 이 못 잡는 것은 리뷰와 테스트가 지킨다. `test-services.sh` 는 `blood test` 의 저장소 시험이 쓰는 SeaweedFS(`127.0.0.1:19000`)와 PostgreSQL(`127.0.0.1:15432`)을 Docker 로 띄운다. `blood test` 는 테스트가 닿지 않는 코드(예: `main`)를 건너뛸 수 있어서 `blood check` 가 따로 필요하다.
 
 ## PR
 

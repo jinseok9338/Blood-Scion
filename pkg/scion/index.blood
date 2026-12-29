@@ -180,9 +180,11 @@ priv fn Index.line(x: Index, pos: u64) -> LogLine requires pos >= 1 && pos <= x.
     }
 }
 
-/// Folds one record in. Replaying the log and serving a live write both end here.
+/// Folds one record in. Replaying the log and serving a live write both end here. A changeset
+/// that would be refused on the way in is a corrupt log, whoever wrote it.
 pub fn Index.apply(mut x: Index, move e: Entry) fails { Broken } {
     for c in e.sets {
+        c.check() catch { Invalid { .. } => fail Broken { kind: .CorruptLog } }
         if !e.main {
             x.drafts.insert(c.id(), c.clone())
             continue

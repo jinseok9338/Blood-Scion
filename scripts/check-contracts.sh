@@ -1,0 +1,35 @@
+#!/bin/sh
+src=$(find pkg apps -name '*.blood' -not -name '*_tests.blood')
+bad=0
+
+report() {
+    [ -z "$2" ] && return
+    echo "$2"
+    echo "-> $1"
+    echo
+    bad=1
+}
+
+lint=$(blood lint 2>&1)
+code=$?
+if [ $code -ne 0 ] || echo "$lint" | grep -q 'lint\['; then
+    echo "$lint" | grep 'lint\['
+    echo "-> blood lint findings, advice included, fail here: an unused fails or needs is a signature that lies."
+    echo
+    bad=1
+fi
+
+report "a failure dropped with ?? () outside defer cleanup: name the kinds you expect, or show it cannot happen with ensures." \
+    "$(grep -nE '\?\? *\(\)' $src | grep -vE 'defer')"
+report "a try whose failure is thrown away: only defer and errdefer cleanup may do that." \
+    "$(grep -nE 'let _[^=]*= *try ' $src | grep -vE 'defer')"
+report "a catch-all arm that turns any failure into a value: name the types, and pass the rest on with _ => ?." \
+    "$(grep -nE 'catch \{ *_ *=> *[^?f ]' $src)"
+report "a sentence in IoError.path: the path holds a path. Give the case its own failure type." \
+    "$(grep -nE 'IoError \{[^}]*path: "[^"$]* [^"]*"' $src)"
+report "access decided by a token name: add an Access variant instead." \
+    "$(grep -nE 'name *(==|!=) *"' pkg/scion/server/auth.blood)"
+
+[ $bad -eq 0 ] && exit 0
+echo "Signatures must say what the code does: see AGENTS.md (실패와 의존)."
+exit 1

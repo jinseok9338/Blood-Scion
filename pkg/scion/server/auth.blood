@@ -47,7 +47,7 @@ pub fn Tokens.parse(text: str) -> Tokens fails { BadTokens } {
         let parts: Vec<str> = [p.clone() for p in line.split(" ") if !p.is_empty()]
         if parts.len() != 4 || !scion.is_id(parts[0]) { fail BadTokens { line: n } }
         let role = if parts[1] == "read" { Role.Read } else if parts[1] == "write" { Role.Write } else { fail BadTokens { line: n } }
-        let expires = std.num.parse_u64(parts[3]) catch { _ => fail BadTokens { line: n } }
+        let expires = std.num.parse_u64(parts[3]) catch { std.Malformed { .. } | std.Overflow { .. } => fail BadTokens { line: n } }
         if parts[2].len() > scion.MAX_AUTHOR { fail BadTokens { line: n } }
         for i in 0..parts[2].len() { if parts[2].byte(i) < 33 || parts[2].byte(i) > 126 { fail BadTokens { line: n } } }
         by_hash.insert(parts[0].clone(), Grant { role, name: parts[2].clone(), expires })
@@ -164,11 +164,11 @@ pub struct AccessConfig {
 
 /// The tokens in the file `SCION_TOKENS_FILE` names and the rate in `SCION_RATE`, or `.None`
 /// when `SCION_TOKENS_FILE` is unset: then the server listens on 127.0.0.1 only.
-pub fn access_from_env(vars: Vec<(str, str)>) -> Option<AccessConfig> needs { std.sys.Fs } fails { std.sys.IoError, BadTokens } {
+pub fn access_from_env(vars: Vec<(str, str)>) -> Option<AccessConfig> needs { std.sys.Fs } fails { std.sys.IoError, BadTokens, BadConfig } {
     for (k, v) in vars {
         if k == "SCION_TOKENS_FILE" && !v.is_empty() {
             let text = std.bytes.to_str(std.sys.Fs.read(v)?) ?? fail BadTokens { line: 0 }
-            return .Some(AccessConfig { tokens: Tokens.parse(text)?, rate: rate_from_env(vars) })
+            return .Some(AccessConfig { tokens: Tokens.parse(text)?, rate: rate_from_env(vars)? })
         }
     }
     .None
@@ -200,12 +200,14 @@ pub fn bearer_name(t: Tokens, authorization: Option<str>) -> Option<str> {
     .Some(g.name.clone())
 }
 
-/// Requests per second per token, from `SCION_RATE`, or [[DEFAULT_RATE]].
-pub fn rate_from_env(vars: Vec<(str, str)>) -> u64 {
+/// Requests per second per token, from `SCION_RATE`, or [[DEFAULT_RATE]] when it is not set. A
+/// value that is not a whole number above 0 is refused at start, not replaced by the default.
+pub fn rate_from_env(vars: Vec<(str, str)>) -> u64 fails { BadConfig } {
     for (k, v) in vars {
-        if k == "SCION_RATE" {
-            let n = std.num.parse_u64(v) ?? 0
-            if n > 0 { return n }
+        if k == "SCION_RATE" && !v.is_empty() {
+            let n = std.num.parse_u64(v) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+            if n == 0 { fail BadConfig { missing: ["a whole number of requests a second above 0 in SCION_RATE"] } }
+            return n
         }
     }
     DEFAULT_RATE

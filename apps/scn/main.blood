@@ -68,7 +68,7 @@ pub enum Command {
 pub fn run(cmd: Command)
     needs { http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals }
     fails {
-        http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused,
+        http.ClientError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, Refused,
         scion.Broken, scion.AlreadyOpen, http.RouteConflict, scion.server.BadConfig, scion.server.BadTokens, scion.server.Insecure,
     }
 {
@@ -81,7 +81,7 @@ pub fn run(cmd: Command)
         },
         .Token { name, read_only, days } => {
             if name.is_empty() || name.contains(" ") || days == 0 { fail Refused { kind: .BadTokenName, name: name.clone() } }
-            let token = scion.server.new_token() catch { std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "no entropy for a token" } }
+            let token = scion.server.new_token()?
             let expires = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + days * 86_400
             let line = scion.server.token_line(token, if read_only { scion.server.Role.Read } else { scion.server.Role.Write }, name, expires)
             std.sys.Stdio.write_out(std.bytes.of_str("$token\n"))?
@@ -148,7 +148,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         },
         scion.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("scn: ${scion.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"); 1 },
         scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scn: $dir is already served by another process"); 1 },
-        scion.server.BadTokens { line } => { std.sys.Stdio.eprintln("scn: SCION_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name>`"); 1 },
+        std.os.Errno { .. } => { std.sys.Stdio.eprintln("scn: the system gave no random bytes"); 1 },
+        scion.server.BadTokens { line } => { std.sys.Stdio.eprintln("scn: SCION_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name> <expires, unix seconds>`"); 1 },
         scion.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("scn: $setting $why"); 1 },
         scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("scn: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }

@@ -4,7 +4,7 @@ namespace scion.server
 pub const LOG_LIMIT: u64 = 100
 
 /// Serves the repository in `dir`, which only this process may open.
-pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore, Identity, Audit } fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen } {
+pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore, Identity, Audit } fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen } {
     let repo: scion.Repo = scion.Repo.open(dir)?
     defer scion.Repo.close(move repo)
 
@@ -32,6 +32,7 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
         repo.start_upload() catch {
             scion.Invalid { kind, paths } => fail answer("start_upload", 400, scion.Invalid { kind, paths }.problem()),
             std.sys.IoError { kind, path } => fail internal("start_upload", "${std.text.show(kind)} $path"),
+            std.os.Errno { .. } => fail internal("start_upload", "no entropy for an upload id"),
         }
     }
 

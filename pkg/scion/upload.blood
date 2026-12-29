@@ -21,9 +21,9 @@ pub fn is_upload_id(s: str) -> bool {
 priv fn Repo.upload_path(r: Repo, id: str) -> str requires is_upload_id(id) { "${r.dir}/uploads/$id" }
 
 /// Opens an empty upload and returns its id, unguessable so only the client that opened it can add to it.
-pub fn Repo.start_upload(r: Repo) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Invalid } ensures { id => is_upload_id(id) } {
+pub fn Repo.start_upload(r: Repo) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Invalid } ensures { id => is_upload_id(id) } {
     if std.sys.Fs.list(std.path.join(r.dir, "uploads"))?.len() >= MAX_UPLOADS { fail Invalid { kind: .TooManyUploads } }
-    let raw = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "no entropy for an upload id" } }
+    let raw = std.sys.Random.bytes(16)?
     let id = ""
     std.enc.push_hex(mut id, raw, 16)
     let f = std.sys.Fs.open(r.upload_path(id), std.sys.OpenHow.CreateNew)?

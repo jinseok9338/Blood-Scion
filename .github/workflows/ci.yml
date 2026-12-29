@@ -17,7 +17,7 @@ jobs:
       - run: blood check
       - run: ./scripts/test-services.sh
       - run: blood test
-      - run: blood lint
+      - run: ./scripts/check-contracts.sh
       - run: ./scripts/check-comments.sh
       - run: ./scripts/check-size.sh
 
