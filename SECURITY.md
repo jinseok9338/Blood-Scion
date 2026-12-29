@@ -10,6 +10,10 @@ Include what is affected, how to reproduce it, and the version (`scion` prints i
 
 Only the latest release gets security fixes.
 
+## Verifying a release
+
+Each release carries `provenance.sigstore.json` (SLSA build provenance for the binaries and the SBOM) and `sbom.cdx.json` (CycloneDX 1.6: the Blood toolchain and every locked package with its hash). Check a binary with `gh attestation verify scion-linux-x86_64 --repo jinseok9338/Blood-Scion`.
+
 ## Known limits
 
 - Blood's TLS and cryptography, including the BLAKE3 used for ids and the HMAC-SHA256 used to sign S3 requests, are unaudited (Blood's own warning). Terminate TLS in front of the server with an audited implementation.
