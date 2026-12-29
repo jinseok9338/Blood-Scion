@@ -206,6 +206,16 @@ pub fn Repo.land_stack(r: Repo, id: str) -> Landed needs { std.sys.Fs, LogStore 
 
 pub fn Repo.head(r: Repo) -> str { r.state.with { mut s => s.index.head() } }
 
+/// Main once the [[BlobStore]] and the [[LogStore]] have answered, with what other servers wrote
+/// since this one last wrote folded in.
+pub fn Repo.health(r: Repo) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Broken } {
+    let _ = BlobStore.has(hex_id([]))?
+    r.state.with { mut s =>
+        catch_up(r.log, mut s)?
+        s.index.head()
+    }
+}
+
 pub fn Repo.file_at(r: Repo, rev: str, path: str) -> File fails { Missing } {
     r.state.with { mut s => s.index.file_at(rev, path)? }
 }

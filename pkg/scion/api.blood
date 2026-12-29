@@ -49,4 +49,9 @@ pub service Api {
     /// This description, as plain text.
     @http.get(path: "/llms.txt")
     fn llms() -> http.Response
+
+    /// Main as this server sees it, once its blob and log stores answer: 503 while either does
+    /// not, so a load balancer stops sending it requests.
+    @http.get(path: "/health")
+    fn health() -> str fails { std.sys.IoError, http.Answered }
 }
