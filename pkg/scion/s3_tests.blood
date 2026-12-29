@@ -8,15 +8,19 @@ test "signatures match the ones botocore 1.45.9 computes for the same requests" 
     let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     let aws = S3Config { endpoint: "", bucket: "examplebucket", zone: "us-east-1", access: "AKIAIOSFODNN7EXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
     let cases = [
-        (aws, "GET", "examplebucket.s3.amazonaws.com", "/test.txt", "20130524T000000Z", "bytes=0-9",
+        (aws, "GET", "examplebucket.s3.amazonaws.com", "/test.txt", "", "20130524T000000Z", "bytes=0-9",
             "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"),
-        (test_bucket(), "PUT", "127.0.0.1:19001", "/scion-test", "20261229T094622Z", "",
+        (test_bucket(), "PUT", "127.0.0.1:19001", "/scion-test", "", "20261229T094622Z", "",
             "AWS4-HMAC-SHA256 Credential=scion/20261229/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=c9389825b68c192dabbaace305c2a0d9770df3eae9fe2270e9f509b8f4d6fe8b"),
+        (test_bucket(), "PUT", "127.0.0.1:19000", "/scion-test/obj", "partNumber=2&uploadId=${uri_encode("a/b+c~d")}", "20261229T094622Z", "",
+            "AWS4-HMAC-SHA256 Credential=scion/20261229/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=41dc131f0092899d9ca6d21186f3d28d55f637a2457100cbc708369c8270db8a"),
+        (test_bucket(), "POST", "127.0.0.1:19000", "/scion-test/obj", "uploads=", "20261229T094622Z", "",
+            "AWS4-HMAC-SHA256 Credential=scion/20261229/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=75cccccd3d16564f4b472846ac5f6e754d236cb67c3444aad935f76a4626e3b5"),
     ]
-    for (c, method, host, path, at, range, want) in cases {
+    for (c, method, host, path, query, at, range, want) in cases {
         let headers: Vec<(str, str)> = [("x-amz-content-sha256", empty.clone()), ("x-amz-date", at.clone())]
         if !range.is_empty() { headers.push(("range", range.clone())) }
-        assert sigv4(c, method, host, path, headers, empty, at) == want
+        assert sigv4(c, S3Target { method: method.clone(), host: host.clone(), path: path.clone(), query: query.clone() }, headers, empty, at) == want
     }
 }
 
@@ -24,7 +28,7 @@ test "blobs read back from an S3 bucket after the local pack is lost" {
     let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
     provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.S3(test_bucket()), LogStore.None } {
-        let (made, _) = s3_call(test_bucket(), http.Method.Put, "/scion-test", [])?
+        let made = s3_call(test_bucket(), http.Method.Put, "/scion-test", "", [])?.status
         assert made == 200 || made == 409
         let ids: Vec<str> = []
         {
@@ -38,6 +42,46 @@ test "blobs read back from an S3 bucket after the local pack is lost" {
         defer Repo.close(move r)
         for n in 0..5 { assert r.get_blob(ids[n])? == version(n) }
         assert !BlobStore.has(hex_id(std.bytes.of_str("never stored")))?
+    }
+    }
+}
+
+test "query values are percent-encoded except unreserved bytes, as SigV4 wants" {
+    assert uri_encode("a/b+c~d") == "a%2Fb%2Bc~d"
+    assert uri_encode("Az09-_.~ =") == "Az09-_.~%20%3D"
+}
+
+priv fn noise(len: u64, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let x = seed | 1
+    for _ in 0..len {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        out.push((x & 255).to_u8())
+    }
+    out
+}
+
+test "a record longer than one part goes up in parts and reads back after the local pack is lost" {
+    let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.S3(test_bucket()), LogStore.None } {
+        let made = s3_call(test_bucket(), http.Method.Put, "/scion-test", "", [])?.status
+        assert made == 200 || made == 409
+        let big = noise(2 * S3_PART + 1000, 7)
+        let gone = s3_call(test_bucket(), http.Method.Delete, "/scion-test/${hex_id(big)}", "", [])?.status
+        assert gone == 204 || gone == 404
+        let id = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            r.put_blob(big, "")?
+        }
+        assert std.sys.Fs.list("/r/spool")?.is_empty()
+        std.sys.Fs.remove("/r/blobs.pack")?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.get_blob(id)? == big
     }
     }
 }

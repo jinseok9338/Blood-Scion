@@ -13,6 +13,8 @@ priv struct State {
     priv synced: u64
     priv packed: std.SecureMap<str, PackEntry>
     priv pack_end: u64
+    /// How many records were built in `spool/` for a [[BlobStore]]: the name of the next one.
+    priv spooled: u64
     /// A failed write or sync leaves the disk unknown. Refuse writes until a restart replays it.
     priv broken: bool
 }
@@ -63,6 +65,9 @@ priv fn replay(log: [u8], key: std.crypto.SipKey) -> (Index, u64, u64) fails { B
 /// Copies a dropped log tail to `log.torn.<offset>` before cutting it, in case the disk went bad after a sync.
 pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, Broken, AlreadyOpen } {
     std.sys.Fs.make_dir_all(std.path.join(dir, "blobs"))?
+    let spool = std.path.join(dir, "spool")
+    if std.sys.Fs.exists(spool)? { std.sys.Fs.remove_tree(spool)? }
+    std.sys.Fs.make_dir_all(spool)?
     let path = std.path.join(dir, "log")
     let log = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move log)
@@ -77,7 +82,7 @@ pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore 
         std.sys.Fs.write_durable(torn, bytes[end..bytes.len()], std.os.SyncMode.Stable)?
         std.sys.Fs.truncate(log, end)?
     }
-    let state = State { index, end, count, synced: end, broken: false, packed: std.SecureMap.with_key(key), pack_end: 0 }
+    let state = State { index, end, count, synced: end, broken: false, packed: std.SecureMap.with_key(key), pack_end: 0, spooled: 0 }
     catch_up(log, mut state)?
     sync_log(log, mut state)?
     std.sys.Fs.sync(log, std.os.SyncMode.Stable)?
