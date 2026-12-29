@@ -12,7 +12,7 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check
       - run: ./scripts/test-services.sh
@@ -39,9 +39,11 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     concurrency: release
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - id: version
@@ -56,4 +58,18 @@ jobs:
           printf 'namespace scion.server\n\npub const VERSION: str = "%s"\n' "$VERSION" > pkg/scion/server/version.blood
           blood build scion_server.main -o scion-linux-x86_64
           blood build scn.main -o scn-linux-x86_64
-          gh release create "v$VERSION" scion-linux-x86_64 scn-linux-x86_64 --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+      - if: steps.version.outputs.next != ''
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            scion-linux-x86_64
+            scn-linux-x86_64
+      - if: steps.version.outputs.next != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.next }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" provenance.sigstore.json
+          gh release create "v$VERSION" scion-linux-x86_64 scn-linux-x86_64 provenance.sigstore.json --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes

@@ -52,7 +52,7 @@
 
 ## 문서
 
-- 저장소에 새 문서를 만들지 않는다. 이 파일과 README 만 둔다.
+- 저장소에 새 문서를 만들지 않는다. 이 파일과 README, 그리고 GitHub 가 정한 자리의 보안 신고 안내(`SECURITY.md`)만 둔다.
 - 계획·할 일·설계 논의는 GitHub issue 에 쓴다.
 - 사용자·LLM 용 설명은 서버의 `GET /llms.txt` 하나다. 개념은 `pkg/scion/server/llms.blood` 에 손으로 쓰고, 엔드포인트 목록은 `Api` 의 `///` 와 경로에서 만들어진다. 개념이 바뀌는 PR 은 이 파일도 고친다.
 
