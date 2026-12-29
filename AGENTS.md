@@ -28,6 +28,12 @@
 - 버그일 때만 깨지는 내부 조건은 `requires`·`ensures` 로 적는다. 깨지면 서버가 멈추므로 요청 검증에는 쓰지 않는다.
 - 여러 단계에 걸친 불변식은 `pkg/verify` 의 무작위 모델 테스트로 지킨다.
 
+## 파일과 폴더
+
+- `.blood` 파일 하나는 300줄 이하(`scripts/check-size.sh`, CI 가 검사). 넘기 전에 코드가 이미 나뉘는 자리에서 자른다. 예: 판정(`land.blood`)과 인덱스 유지(`index.blood`). `priv` 메서드는 파일 밖에서 못 부르므로, 그것을 쓰는 함수와 같이 옮긴다.
+- 같은 접두어 파일이 셋 이상이면 `x/` 폴더로 묶는다(공식 가이드). `x.blood` 와 `x_tests.blood` 는 둘로 센다.
+- 권한(`caps`)이 다른 실행 파일이 생기면 package 를 나눈다. `scn` CLI 를 시작할 때 workspace 로 나눈다: 공용 코어(모델·실패·인덱스·저장소·`Api` 정의), 서버 앱, `scn` 앱.
+
 ## 테스트
 
 - 실제 동작(저장된 내용, main 위치, 거절 사유)을 assert 한다. 빈 테스트·건너뛰는 테스트 금지.
@@ -53,9 +59,10 @@
 blood test
 blood lint
 ./scripts/check-comments.sh
+./scripts/check-size.sh
 ```
 
-셋 다 통과해야 한다. `blood-lint.json` 의 `unwired_export` 허용은 서버 `main` 이 생기면 지운다.
+넷 다 통과해야 한다. `blood-lint.json` 의 `unwired_export` 허용은 서버 `main` 이 생기면 지운다.
 
 ## PR
 
