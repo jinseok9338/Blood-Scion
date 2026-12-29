@@ -30,7 +30,7 @@ pub fn pull(dir: str) -> Pulled
     if !s.drafts.is_empty() { fail Refused { kind: .DraftsPending, name: dir.clone() } }
     let api = scion.Api.Http.Client { base: s.server.clone() }
     let head = api.head()?
-    let theirs = if head.is_empty() { [] } else { api.list(head, .None)? }
+    let theirs = if head.is_empty() { [] } else { listed(api, head)? }
     let mine: Map<str, scion.File> = Map.new()
     for f in s.files { mine.insert(f.path.clone(), f.clone()) }
     let touched: Set<str> = Set.new()

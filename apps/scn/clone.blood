@@ -4,14 +4,29 @@ namespace scn
 pub fn clone(api: scion.Api.Http.Client, dir: str) needs { http.Call, std.sys.Fs } fails { http.ClientError, std.sys.IoError, Refused } {
     if std.sys.Fs.exists(std.path.join(dir, STATE_DIR))? { fail Refused { kind: .AlreadyAWorkingCopy, name: dir.clone() } }
     let base = api.head()?
-    let files = api.list(if base.is_empty() { "main" } else { base }, .None)?
+    let files = listed(api, if base.is_empty() { "main" } else { base })?
     write_files(api.base, dir, files)?
     let s = State { server: api.base.clone(), base, files }
     for f in s.files { s.stamp(dir, f.path)? }
     s.save(dir)?
 }
 
-/// Fetches `f`'s blob, checks it against its id, and writes it under `dir`.
+/// The files of revision `rev`, refused when the server names a path that could leave the
+/// working copy or a blob that is not an id: what the server says is checked here, once.
+pub fn listed(api: scion.Api.Http.Client, rev: str) -> Vec<scion.File> needs { http.Call } fails { http.ClientError, Refused } {
+    let files = api.list(rev, .None)?
+    check_listed(files)?
+    files
+}
+
+/// Refuses a listing with a path that could leave the working copy or a blob that is not an id.
+pub fn check_listed(files: [scion.File]) fails { Refused } {
+    for f in files {
+        if !scion.is_safe_path(f.path) { fail Refused { kind: .UnsafePath, name: f.path.clone() } }
+        if !scion.is_id(f.blob) { fail Refused { kind: .CorruptBlob, name: f.path.clone() } }
+    }
+}
+
 /// Fetches the blobs of `files` a batch at a time, checks each against its id, and writes every
 /// file under `dir`. Working files are not synced one by one: the server can always send them again.
 pub fn write_files(server: str, dir: str, files: Vec<scion.File>) needs { http.Call, std.sys.Fs } fails { http.ClientError, std.sys.IoError, Refused } {
@@ -38,7 +53,7 @@ pub fn write_files_by(server: str, dir: str, files: Vec<scion.File>, per_request
             .with_max_response_bytes(scion.BATCH_BYTES + scion.MAX_BLOB + 72 * scion.BATCH_IDS)
         let res = http.Call.execute(req)?.filter_status_ok()?
         let frames = scion.read_frames(res.body) catch { std.Malformed { .. } => fail Refused { kind: .CorruptBlob, name: "batch" } }
-        if frames.is_empty() { fail Refused { kind: .CorruptBlob, name: "batch" } }
+        if frames.is_empty() || frames.len() > ask.len() { fail Refused { kind: .CorruptBlob, name: "batch" } }
         for k in 0..frames.len() {
             let (id, bytes) = frames[k]
             if id != ask[k] || scion.hex_id(bytes) != id { fail Refused { kind: .CorruptBlob, name: ask[k].clone() } }

@@ -108,3 +108,23 @@ test "more files than one batch request may name arrive over several requests" {
         }
     }
 }
+
+test "a listing naming a path outside the working copy or a blob that is not an id is refused" {
+    let id = std.text.repeat("a", 64)
+    for (path, blob, refused) in [
+        ("ok/file.txt", id.clone(), false),
+        ("../outside", id.clone(), true),
+        ("/etc/passwd", id.clone(), true),
+        (".scn/state.json", id.clone(), true),
+        ("a/../../b", id.clone(), true),
+        ("ok.txt", "../x", true),
+        ("ok.txt", "", true),
+    ] {
+        let got = try { check_listed([scion.File { path: path.clone(), blob: blob.clone() }])?; false } catch { Refused { .. } => true }
+        assert got == refused
+    }
+}
+
+test "ids from the server are shortened to 12 characters only when they are longer" {
+    for (id, want) in [(std.text.repeat("a", 64), std.text.repeat("a", 12)), ("abc", "abc"), ("", "")] { assert short(id) == want }
+}
