@@ -8,13 +8,18 @@ pub struct BadConfig {
 /// The S3 bucket blobs are kept in, from `SCION_S3_ENDPOINT`, `SCION_S3_BUCKET`,
 /// `SCION_S3_ACCESS_KEY`, `SCION_S3_SECRET_KEY` and `SCION_S3_REGION` (default `us-east-1`, which
 /// R2 takes as `auto`). `.None` when no `SCION_S3_*` variable is set: blobs stay on the local disk.
-pub fn s3_from_env(vars: Vec<(str, str)>) -> Option<scion.S3Config> fails { BadConfig } {
+pub fn s3_from_env(vars: Vec<(str, str)>) -> Option<scion.S3Config> fails { BadConfig, Insecure } {
     let get = Map.new()
     for (k, v) in vars { if k.starts_with("SCION_S3_") && !v.is_empty() { get.insert(k.clone(), v.clone()) } }
     if get.len() == 0 { return .None }
     let need = ["SCION_S3_ENDPOINT", "SCION_S3_BUCKET", "SCION_S3_ACCESS_KEY", "SCION_S3_SECRET_KEY"]
     let missing: Vec<str> = [n.clone() for n in need if !get.contains(n)]
     if !missing.is_empty() { fail BadConfig { missing } }
+    let endpoint = get.get_cloned("SCION_S3_ENDPOINT") ?? ""
+    let plain = endpoint.strip_prefix("http://") ?? ""
+    if !endpoint.starts_with("https://") && !(plain.len() > 0 && loopback(host_of(plain))) {
+        fail Insecure { setting: "SCION_S3_ENDPOINT", why: "must be https://, or http:// only to 127.0.0.1, ::1 or localhost" }
+    }
     .Some(scion.S3Config {
         endpoint: get.get_cloned("SCION_S3_ENDPOINT") ?? "",
         bucket: get.get_cloned("SCION_S3_BUCKET") ?? "",
@@ -32,8 +37,9 @@ pub struct PgConfig {
 }
 
 /// From `SCION_PG_URL` and `SCION_PG_REPO` (default `main`). `.None` when `SCION_PG_URL` is not
-/// set: the log stays on the local disk only.
-pub fn pg_from_env(vars: Vec<(str, str)>) -> Option<PgConfig> {
+/// set: the log stays on the local disk only. Off this machine the URL must ask for
+/// `sslmode=require` or `verify-full`, which verify the server's certificate and name.
+pub fn pg_from_env(vars: Vec<(str, str)>) -> Option<PgConfig> fails { BadConfig, Insecure } {
     let url = ""
     let repo = "main"
     for (k, v) in vars {
@@ -41,5 +47,26 @@ pub fn pg_from_env(vars: Vec<(str, str)>) -> Option<PgConfig> {
         if k == "SCION_PG_REPO" && !v.is_empty() { repo = v.clone() }
     }
     if url.is_empty() { return .None }
+    let cfg = pg.Config.from_url(url) catch { _ => fail BadConfig { missing: ["a postgres:// URL in SCION_PG_URL"] } }
+    let verified = cfg.sslmode == pg.SslMode.Require || cfg.sslmode == pg.SslMode.VerifyFull
+    if !verified && !loopback(cfg.host) { fail Insecure { setting: "SCION_PG_URL", why: "must set sslmode=require or sslmode=verify-full unless the database is on 127.0.0.1, ::1 or localhost" } }
     .Some(PgConfig { url, repo })
+}
+
+/// A store setting that would send data or credentials off this machine unencrypted.
+pub struct Insecure {
+    pub setting: str
+    pub why: str
+}
+
+priv fn loopback(host: str) -> bool { host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]" }
+
+/// The host of `rest`, the part of a URL after its scheme: up to the port or the path.
+priv fn host_of(rest: str) -> str {
+    let end = rest.len()
+    if rest.starts_with("[") {
+        for i in 0..rest.len() { if rest.byte(i) == ']' { return rest[0..i + 1].clone() } }
+    }
+    for i in 0..rest.len() { if rest.byte(i) == ':' || rest.byte(i) == '/' { end = std.num.min(end, i) } }
+    rest[0..end].clone()
 }

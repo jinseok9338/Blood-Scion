@@ -8,7 +8,7 @@ test "S3 settings come from SCION_S3_* variables, all or none" {
     let with_region = all.clone()
     with_region.push(("SCION_S3_REGION", "auto"))
     assert (s3_from_env(with_region)? ?? fail std.NotFound {}).zone == "auto"
-    let missing = try { let _ = s3_from_env([("SCION_S3_ENDPOINT", "https://a.example"), ("SCION_S3_BUCKET", "")])?; [] } catch { BadConfig { missing } => missing }
+    let missing = try { let _ = s3_from_env([("SCION_S3_ENDPOINT", "https://a.example"), ("SCION_S3_BUCKET", "")])?; [] } catch { BadConfig { missing } => missing, _ => ? }
     assert missing == ["SCION_S3_BUCKET", "SCION_S3_ACCESS_KEY", "SCION_S3_SECRET_KEY"]
 }
 
@@ -28,8 +28,40 @@ test "a server keeping blobs in S3 still answers an upload and gives the bytes b
 }
 
 test "the log goes to PostgreSQL only when SCION_PG_URL is set, under SCION_PG_REPO or main" {
-    assert pg_from_env([("SCION_PG_REPO", "x")]) is .None
-    let p = pg_from_env([("SCION_PG_URL", "postgres://h/db")]) ?? fail std.NotFound {}
-    assert p.url == "postgres://h/db" && p.repo == "main"
-    assert (pg_from_env([("SCION_PG_URL", "postgres://h/db"), ("SCION_PG_REPO", "web")]) ?? fail std.NotFound {}).repo == "web"
+    assert pg_from_env([("SCION_PG_REPO", "x")])? is .None
+    let p = pg_from_env([("SCION_PG_URL", "postgres://u@h/db?sslmode=require")])? ?? fail std.NotFound {}
+    assert p.url == "postgres://u@h/db?sslmode=require" && p.repo == "main"
+    assert (pg_from_env([("SCION_PG_URL", "postgres://u@h/db?sslmode=verify-full"), ("SCION_PG_REPO", "web")])? ?? fail std.NotFound {}).repo == "web"
+}
+
+priv fn verdict_s3(endpoint: str) -> str {
+    let vars: Vec<(str, str)> = [("SCION_S3_ENDPOINT", endpoint.clone()), ("SCION_S3_BUCKET", "b"), ("SCION_S3_ACCESS_KEY", "k"), ("SCION_S3_SECRET_KEY", "s")]
+    try { let _ = s3_from_env(vars)?; "ok" } catch { Insecure { .. } => "insecure", BadConfig { .. } => "bad" }
+}
+
+priv fn verdict_pg(url: str) -> str {
+    let vars: Vec<(str, str)> = [("SCION_PG_URL", url.clone())]
+    try { let _ = pg_from_env(vars)?; "ok" } catch { Insecure { .. } => "insecure", BadConfig { .. } => "bad" }
+}
+
+test "stores off this machine must be reached over verified TLS" {
+    for (endpoint, want) in [
+        ("https://acct.r2.cloudflarestorage.com", "ok"),
+        ("http://127.0.0.1:19000", "ok"),
+        ("http://localhost", "ok"),
+        ("http://[::1]:9000", "ok"),
+        ("http://s3.internal:9000", "insecure"),
+        ("http://127.0.0.1.attacker.example", "insecure"),
+        ("ftp://127.0.0.1", "insecure"),
+    ] { assert verdict_s3(endpoint) == want }
+    for (url, want) in [
+        ("postgres://u@db.example/scion?sslmode=require", "ok"),
+        ("postgres://u@db.example/scion?sslmode=verify-full", "ok"),
+        ("postgres://u@db.example/scion", "insecure"),
+        ("postgres://u@db.example/scion?sslmode=prefer", "insecure"),
+        ("postgres://u@db.example/scion?sslmode=disable", "insecure"),
+        ("postgres://u@127.0.0.1:15432/scion?sslmode=disable", "ok"),
+        ("postgres://u@localhost/scion", "ok"),
+        ("mysql://u@db.example/scion", "bad"),
+    ] { assert verdict_pg(url) == want }
 }
