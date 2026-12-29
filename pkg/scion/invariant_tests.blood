@@ -44,7 +44,7 @@ priv fn random_land(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs
 }
 
 test "random commits, landings and restarts keep main consistent" (seed: u64, mut t: std.Tape) {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
         let seen = Seen { revs: [""], drafts: [], first: Map.new() }
         let expected = ""
         for session in 0..4 {

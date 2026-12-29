@@ -17,16 +17,16 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Inv
 
     let clash: Vec<str> = []
     let sets: Vec<Changeset> = []
-    let over: Map<str, bool> = Map.new()
-    let delta: Map<str, i64> = Map.new()
-    let spelled: Map<str, str> = Map.new()
+    let over: std.SecureMap<str, bool> = std.SecureMap.with_key(x.key)
+    let delta: std.SecureMap<str, i64> = std.SecureMap.with_key(x.key)
+    let spelled: std.SecureMap<str, str> = std.SecureMap.with_key(x.key)
     let parent = x.head()
     for d in c.drafts {
         if x.landed.contains(d) { continue }
         let .Some(draft) = x.drafts.get_view(d) else { fail Missing { kind: .Revision, name: d.clone() } }
         for ch in draft.changes {
             let last = x.touched(ch.path)
-            let live = over.lookup(ch.path) ?? x.at(ch.path, x.main.len()).is_some()
+            let live = over.get_cloned(ch.path) ?? x.at(ch.path, x.main.len()).is_some()
             let keep = !ch.blob.is_empty()
             let moved_since_base = last > c.base && !own.contains(last)
             let deletes_missing = !keep && !live
@@ -35,7 +35,7 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Inv
             }
             if keep != live {
                 for dir in dirs_above(ch.path) {
-                    let n = delta.lookup(dir) ?? 0
+                    let n = delta.get_cloned(dir) ?? 0
                     delta.insert(dir.clone(), if keep { n + 1 } else { n - 1 })
                 }
             }
@@ -43,16 +43,16 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Inv
         }
         for ch in draft.changes {
             if ch.blob.is_empty() { continue }
-            let inside = (x.dirs.lookup(ch.path) ?? 0).to_i64() + (delta.lookup(ch.path) ?? 0)
+            let inside = (x.dirs.get_cloned(ch.path) ?? 0).to_i64() + (delta.get_cloned(ch.path) ?? 0)
             let blocked = inside > 0
             for dir in dirs_above(ch.path) {
-                if over.lookup(dir) ?? x.at(dir, x.main.len()).is_some() { blocked = true }
+                if over.get_cloned(dir) ?? x.at(dir, x.main.len()).is_some() { blocked = true }
             }
             let names = dirs_above(ch.path)
             names.push(ch.path.clone())
             for name in names {
                 let key = name.lower()
-                let other = spelled.lookup(key) ?? x.folded.lookup(key) ?? ""
+                let other = spelled.get_cloned(key) ?? x.folded.get_cloned(key) ?? ""
                 if !other.is_empty() && other != name && x.alive(other, over, delta) { blocked = true }
                 spelled.insert(key, name.clone())
             }
@@ -67,9 +67,9 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Inv
 }
 
 /// Whether `name` is a file or a non-empty directory once the stack so far has landed.
-priv fn Index.alive(x: Index, name: str, over: Map<str, bool>, delta: Map<str, i64>) -> bool {
-    let file = over.lookup(name) ?? x.at(name, x.main.len()).is_some()
-    file || (x.dirs.lookup(name) ?? 0).to_i64() + (delta.lookup(name) ?? 0) > 0
+priv fn Index.alive(x: Index, name: str, over: std.SecureMap<str, bool>, delta: std.SecureMap<str, i64>) -> bool {
+    let file = over.get_cloned(name) ?? x.at(name, x.main.len()).is_some()
+    file || (x.dirs.get_cloned(name) ?? 0).to_i64() + (delta.get_cloned(name) ?? 0) > 0
 }
 
 /// One draft and the main id it became.

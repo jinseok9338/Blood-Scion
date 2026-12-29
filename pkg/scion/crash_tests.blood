@@ -1,7 +1,7 @@
 namespace scion
 
 /// Lands two edits of one file plus a new file, then checks what a reboot finds.
-priv layer Sweep: std.sim.CutSweepTarget needs { std.sys.Fs } {
+priv layer Sweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random } {
     fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/r")? }
     fn run() fails { std.sys.IoError } {
         two_landings() catch {
@@ -18,7 +18,7 @@ priv layer Sweep: std.sim.CutSweepTarget needs { std.sys.Fs } {
     }
 }
 
-priv fn two_landings() needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken, AlreadyOpen } {
+priv fn two_landings() needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken, AlreadyOpen } {
     let r = Repo.open("/r")?
     defer Repo.close(move r)
     let v1 = r.land(edit(r, "", "f", "1")?)?
@@ -27,7 +27,7 @@ priv fn two_landings() needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Mi
 }
 
 /// Main is some prefix of the landings and every file on it is readable.
-priv fn whole_after_reboot() -> bool needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Missing, Broken, AlreadyOpen, std.Malformed } {
+priv fn whole_after_reboot() -> bool needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Invalid, Missing, Broken, AlreadyOpen, std.Malformed } {
     let r = Repo.open("/r")?
     defer Repo.close(move r)
     let n = r.log("", 10).len()
@@ -41,7 +41,7 @@ priv fn whole_after_reboot() -> bool needs { std.sys.Fs } fails { std.sys.IoErro
 }
 
 test "a power cut at any disk operation leaves a readable prefix of main" {
-    provide { std.sim.SimDisk(), std.sys.SimFs, Sweep } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, Sweep } {
         let s = std.sim.sim_fs_cut_sweep()?
         dbg(s.edges)
         dbg(s.first_bad())
@@ -51,7 +51,7 @@ test "a power cut at any disk operation leaves a readable prefix of main" {
 }
 
 test "a landing that was acknowledged survives a power cut" (seed: u64) {
-    provide { std.sim.SimDisk(), std.sys.SimFs } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/r")?
         let head = {
             let r = Repo.open("/r")?

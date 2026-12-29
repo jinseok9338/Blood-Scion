@@ -57,7 +57,7 @@ pub enum Command {
 }
 
 pub fn run(cmd: Command)
-    needs { http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll }
+    needs { http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random }
     fails {
         http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused,
         scion.Broken, scion.AlreadyOpen, http.RouteConflict,

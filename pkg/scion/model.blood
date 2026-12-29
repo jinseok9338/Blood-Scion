@@ -94,10 +94,13 @@ pub fn dirs_above(path: str) -> Vec<str> {
 
 pub fn Changeset.check(c: Changeset) fails { Invalid } {
     if c.changes.is_empty() { fail Invalid { kind: .EmptyChangeset } }
-    let seen: Set<str> = Set.new()
     for ch in c.changes {
         if !is_safe_path(ch.path) { fail Invalid { kind: .BadPath, paths: [ch.path.clone()] } }
         if !ch.blob.is_empty() && !is_id(ch.blob) { fail Invalid { kind: .BadBlobId, paths: [ch.path.clone()] } }
-        if !seen.insert(ch.path.clone()) { fail Invalid { kind: .DuplicatePath, paths: [ch.path.clone()] } }
+    }
+    let paths = [ch.path.clone() for ch in c.changes]
+    paths.sort()
+    for i in 1..paths.len() {
+        if paths[i] == paths[i - 1] { fail Invalid { kind: .DuplicatePath, paths: [paths[i].clone()] } }
     }
 }
