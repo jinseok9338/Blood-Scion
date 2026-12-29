@@ -3,12 +3,17 @@ namespace scion
 
 @derive(http.Api)
 pub service Api {
+    /// The id of the newest changeset on main, or "" when main is empty.
     @http.get(path: "/head")
     fn head() -> str
 
     /// Newest first. Without `path` it lists all of main.
     @http.get(path: "/log")
     fn log(path: Option<str>, limit: Option<u64>) -> Vec<LogLine>
+
+    /// This description, as plain text.
+    @http.get(path: "/llms.txt")
+    fn llms() -> http.Response
 }
 
 pub const LOG_LIMIT: u64 = 100
@@ -23,4 +28,6 @@ pub layer Api.Live(dir: str): Api needs { std.sys.Fs } fails { std.sys.IoError, 
     fn log(path: Option<str>, limit: Option<u64>) -> Vec<LogLine> {
         repo.log(path ?? "", std.num.min(limit ?? LOG_LIMIT, LOG_LIMIT))
     }
+
+    fn llms() -> http.Response { http.Response.text(200, llms_txt()) }
 }
