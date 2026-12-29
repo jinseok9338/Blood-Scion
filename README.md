@@ -27,7 +27,7 @@ Build with Blood 0.0.26, or take `scion-linux-x86_64` and `scn-linux-x86_64` fro
 ```sh
 blood build scn.main -o scn          # one binary: client and server
 
-scn serve myrepo -p 8080              # serve a repository (created if missing)
+scn serve myrepo -p 8080              # serve a repository (created if missing), on 127.0.0.1 without tokens
 scn clone http://localhost:8080 work  # in another terminal
 cd work
 echo hello > hello.txt
@@ -38,6 +38,17 @@ scn log
 ```
 
 If a land is refused because main changed the same files: `scn rebase`, fix the files marked `C` (main's version is under `.scn/theirs/`), then `scn commit` and `scn land` again.
+
+**Access.** Without `SCION_TOKENS_FILE` the server listens on 127.0.0.1 only. To serve others, make a token per user or CI job and put the printed line in that file:
+
+```sh
+scn token alice                 # prints the token once; the file line goes to stderr
+scn token ci --read-only --days 30
+SCION_TOKENS_FILE=tokens scn serve myrepo -p 8080
+SCN_TOKEN=scn_... scn clone http://server:8080 work
+```
+
+The file holds only each token's SHA-256, its role (`read` or `write`), a name and an expiry. Remove a line and restart to revoke a token. Put a TLS proxy in front: tokens must not cross a network in plain HTTP.
 
 A running server describes itself and its whole API at `GET /llms.txt`. `GET /health` answers main once the blob and log stores answer, and 503 while one does not. On SIGTERM or SIGINT the server stops accepting connections and gives requests in flight 30 s to finish.
 

@@ -1,0 +1,19 @@
+namespace scn
+
+/// Sends `token` as `Authorization: Bearer` with every request.
+pub layer Bearer(token: str): http.Call needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let signed = req.clone().with_bearer(token) catch {
+            e => fail http.ClientError.Request { method: req.method, url: req.url.clone(), kind: http.RequestError.InvalidHeader { err: e } },
+        }
+        http.Client.open(signed)?
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        http.Client.read_body(mut handle, max_bytes)?
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        http.Client.close_body(move handle)?
+    }
+}

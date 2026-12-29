@@ -45,6 +45,15 @@ pub enum Command {
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
     },
+    /// Makes a token for the server's SCION_TOKENS_FILE. Prints the token once; the server keeps only its hash.
+    Token {
+        @cli.Command(positional: true, help: "Who or what will use it, such as ci or alice")
+        name: str,
+        @cli.Command(help: "Allow reading only, not commit or land")
+        read_only: bool,
+        @cli.Command(help: "Days until it stops working", default: "90")
+        days: u64,
+    },
     /// Lists main's changesets, newest first, optionally only those touching one path.
     Log {
         @cli.Command(positional: true, help: "Only changes to this path", default: "")
@@ -60,14 +69,22 @@ pub fn run(cmd: Command)
     needs { http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals }
     fails {
         http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused,
-        scion.Broken, scion.AlreadyOpen, http.RouteConflict, scion.server.BadConfig,
+        scion.Broken, scion.AlreadyOpen, http.RouteConflict, scion.server.BadConfig, scion.server.BadTokens,
     }
 {
     match cmd {
         .Serve { dir, port } => {
             std.sys.Fs.make_dir_all(dir)?
             std.sys.Stdio.eprintln("scn ${scion.server.VERSION}: serving $dir on http://localhost:$port (clone it with scn clone http://localhost:$port <dir>)")
-            scion.server.serve(dir, port, scion.server.s3_from_env(std.sys.Env.vars())?, scion.server.pg_from_env(std.sys.Env.vars()))?
+            scion.server.serve(dir, port, scion.server.s3_from_env(std.sys.Env.vars())?, scion.server.pg_from_env(std.sys.Env.vars()), scion.server.tokens_from_env(std.sys.Env.vars())?)?
+        },
+        .Token { name, read_only, days } => {
+            if name.is_empty() || name.contains(" ") || days == 0 { fail Refused { kind: .BadTokenName, name: name.clone() } }
+            let token = scion.server.new_token() catch { std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "no entropy for a token" } }
+            let expires = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + days * 86_400
+            let line = scion.server.token_line(token, if read_only { scion.server.Role.Read } else { scion.server.Role.Write }, name, expires)
+            std.sys.Stdio.write_out(std.bytes.of_str("$token\n"))?
+            std.sys.Stdio.eprintln("Give the token above to its user as SCN_TOKEN; it is not shown again. Add this line to the server's SCION_TOKENS_FILE and restart it:\n$line")
         },
         .Clone { server, dir } => clone(scion.Api.Http.Client { base: server.clone() }, dir)?,
         .Status { dir } => {
@@ -110,7 +127,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     try {
         let cmd = cli.parse<Command>(std.os.args())?
         let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-        provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } { run(cmd)? }
+        let token = std.sys.Env.var_non_empty("SCN_TOKEN") ?? ""
+        provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch) } {
+            if token.is_empty() {
+                provide { http.Call.FromClient } { run(cmd)? }
+            } else {
+                provide { Bearer(token) } { run(cmd)? }
+            }
+        }
         0
     } catch {
         Refused { kind, name } => { std.sys.Stdio.eprintln("scn: ${Refused { kind, name }.why()}"); 1 },
@@ -123,6 +147,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         },
         scion.Broken { kind, at } => { std.sys.Stdio.eprintln("scn: ${scion.Broken { kind, at }.problem().why}"); 1 },
         scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scn: $dir is already served by another process"); 1 },
+        scion.server.BadTokens { line } => { std.sys.Stdio.eprintln("scn: SCION_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name>`"); 1 },
         scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("scn: blobs in S3 also need ${std.text.join(missing, ", ")}"); 1 },
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
             | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. }
