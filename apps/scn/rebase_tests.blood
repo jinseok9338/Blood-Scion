@@ -16,9 +16,11 @@ test "after a refused land, rebase keeps your edit as a conflict and the next la
         let r = rebase("/b")?
         assert r == Rebased { onto: api.head()?, updated: [], deleted: [], conflicts: ["f"] }
         assert std.sys.Fs.read_text("/b/f")? == "theirs"
+        assert std.sys.Fs.read_text("/b/.scn/theirs/f")? == "mine"
         assert load_state("/b")?.drafts.is_empty()
         write("/b/f", "both")?
         let _ = commit("/b", "resolve", "bo", 3)?
+        assert !std.sys.Fs.exists("/b/.scn/theirs")?
         let _ = land("/b")?
         assert api.get_blob(api.file("main", "f")?.blob)? == std.bytes.of_str("both")
     }

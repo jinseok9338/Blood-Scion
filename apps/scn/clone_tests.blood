@@ -71,3 +71,21 @@ test "serve takes a folder and an optional port" {
     assert cmd is .Serve { dir, port } && dir == "repo" && port == 9000
     assert cli.parse<Command>(["serve", "repo"])? is .Serve { port, .. } && port == 8080
 }
+
+test "a blob over the generated client's 8 MiB cap still downloads whole" {
+    provide { std.sys.MemFs } {
+        let big: Vec<u8> = Vec.filled(9 * 1024 * 1024, 7)
+        let id = {
+            let r = scion.Repo.open("/r")?
+            defer scion.Repo.close(move r)
+            r.put_blob(big)?
+        }
+        provide { scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+            assert fetch_blob("http://local", id)? == big
+        }
+    }
+}
+
+test "files are created executable or not, never anything else" {
+    assert file_mode(true) == 0o755 && file_mode(false) == 0o644
+}

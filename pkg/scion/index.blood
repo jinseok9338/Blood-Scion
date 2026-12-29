@@ -9,7 +9,7 @@ priv struct Touch {
     priv exec: bool
 }
 
-@derive(std.Json)
+@derive(std.Json, Eq, Show)
 pub struct File {
     pub path: str
     pub blob: str

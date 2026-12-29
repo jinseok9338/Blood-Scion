@@ -27,13 +27,14 @@ pub fn walk(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError }
 }
 
 pub fn diff(dir: str, s: State) -> Vec<Diff> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let known: Map<str, str> = Map.new()
-    for f in s.files { known.insert(f.path.clone(), f.blob.clone()) }
+    let known: Map<str, scion.File> = Map.new()
+    for f in s.files { known.insert(f.path.clone(), f.clone()) }
     let out: Vec<Diff> = []
     for path in walk(dir)? {
-        let id = scion.hex_id(std.sys.Fs.read(std.path.join(dir, path))?)
+        let full = std.path.join(dir, path)
+        let id = scion.hex_id(std.sys.Fs.read(full)?)
         if known.get_view(path) is .Some(was) {
-            if was != id { out.push(Diff { kind: .Modified, path: path.clone() }) }
+            if was.blob != id || was.exec != is_exec(full)? { out.push(Diff { kind: .Modified, path: path.clone() }) }
             known.remove(path)
         } else {
             out.push(Diff { kind: .Added, path: path.clone() })
@@ -61,9 +62,11 @@ pub fn commit(dir: str, message: str, author: str, time: u64) -> str
             changes.push(scion.Change { path: d.path.clone() })
             tree.remove(d.path)
         } else {
-            let blob = api.put_blob(std.sys.Fs.read(std.path.join(dir, d.path))?)?
-            changes.push(scion.Change { path: d.path.clone(), blob: blob.clone() })
-            tree.insert(d.path.clone(), scion.File { path: d.path.clone(), blob })
+            let full = std.path.join(dir, d.path)
+            let blob = api.put_blob(std.sys.Fs.read(full)?)?
+            let exec = is_exec(full)?
+            changes.push(scion.Change { path: d.path.clone(), blob: blob.clone(), exec })
+            tree.insert(d.path.clone(), scion.File { path: d.path.clone(), blob, exec })
         }
     }
     let parent = if s.drafts.is_empty() { s.base.clone() } else { s.drafts[s.drafts.len() - 1].clone() }
@@ -72,5 +75,7 @@ pub fn commit(dir: str, message: str, author: str, time: u64) -> str
     s.files = [f.clone() for f in tree.values_view()]
     s.files.sort_by { a, b => a.path.cmp(b.path) }
     s.save(dir)?
+    let theirs = theirs_dir(dir)
+    if std.sys.Fs.exists(theirs)? { std.sys.Fs.remove_tree(theirs)? }
     id
 }
