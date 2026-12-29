@@ -9,14 +9,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { http.RouteConfl
         return 2
     }
     try {
+        let store = scion.server.s3_from_env(std.sys.Env.vars())?
         std.sys.Stdio.eprintln("scion ${scion.server.VERSION}: serving ${args[0]} on :$port")
-        provide { std.sys.Host } {
-            scion.server.serve(args[0], port.to_u16())?
+        let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+        provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
+            scion.server.serve(args[0], port.to_u16(), store)?
         }
         0
     } catch {
         scion.Broken { kind, at } => { std.sys.Stdio.eprintln("scion: ${scion.Broken { kind, at }.problem().why}"); 1 },
         scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scion: $dir is already open in another process"); 1 },
+        scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("scion: blobs in S3 also need ${std.text.join(missing, ", ")}"); 1 },
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("scion: $path: $kind"); 1 },
         _ => ?,
     }

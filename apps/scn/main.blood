@@ -60,14 +60,14 @@ pub fn run(cmd: Command)
     needs { http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random }
     fails {
         http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused,
-        scion.Broken, scion.AlreadyOpen, http.RouteConflict,
+        scion.Broken, scion.AlreadyOpen, http.RouteConflict, scion.server.BadConfig,
     }
 {
     match cmd {
         .Serve { dir, port } => {
             std.sys.Fs.make_dir_all(dir)?
             std.sys.Stdio.eprintln("scn ${scion.server.VERSION}: serving $dir on http://localhost:$port (clone it with scn clone http://localhost:$port <dir>)")
-            scion.server.serve(dir, port)?
+            scion.server.serve(dir, port, scion.server.s3_from_env(std.sys.Env.vars())?)?
         },
         .Clone { server, dir } => clone(scion.Api.Http.Client { base: server.clone() }, dir)?,
         .Status { dir } => {
@@ -123,6 +123,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         },
         scion.Broken { kind, at } => { std.sys.Stdio.eprintln("scn: ${scion.Broken { kind, at }.problem().why}"); 1 },
         scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scn: $dir is already served by another process"); 1 },
+        scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("scn: blobs in S3 also need ${std.text.join(missing, ", ")}"); 1 },
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
             | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. }
             | http.RouteConflict.BacktrackLimitExceeded { .. } => {
