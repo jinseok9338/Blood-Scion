@@ -11,7 +11,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { http.RouteConfl
     try {
         provide { std.sys.Host, Api.Live(args[0]), Api.Http.App } {
             std.sys.Stdio.eprintln("scion: serving ${args[0]} on :$port")
-            http.serve_with(port.to_u16(), http.ServeOptions { addr: http.ANY_ADDR }, { _ => .Continue })?
+            let options = http.ServeOptions { addr: http.ANY_ADDR, config: http.Config { max_body: MAX_BLOB } }
+            http.serve_with(port.to_u16(), options, { _ => .Continue })?
         }
         0
     } catch {

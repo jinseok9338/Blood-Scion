@@ -29,6 +29,7 @@ pub struct Entry {
 }
 
 /// The request is valid to ask but the answer is no. `paths` says which files are why.
+@derive(std.Json)
 pub struct Refused {
     pub why: str
     pub paths: Vec<str> = []
