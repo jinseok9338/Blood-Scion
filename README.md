@@ -54,9 +54,9 @@ The file holds only each token's SHA-256, its role (`read` or `write`), a name a
 
 A running server describes itself and its whole API at `GET /llms.txt`. `GET /health` answers main once the blob and log stores answer, and 503 while one does not. On SIGTERM or SIGINT the server stops accepting connections and gives requests in flight 30 s to finish.
 
-To keep blobs in an S3-compatible bucket as well (S3, R2), so that a lost disk does not lose them, set all of `SCION_S3_ENDPOINT` (e.g. `https://<account>.r2.cloudflarestorage.com`), `SCION_S3_BUCKET`, `SCION_S3_ACCESS_KEY` and `SCION_S3_SECRET_KEY`, and optionally `SCION_S3_REGION` (default `us-east-1`).
+To keep blobs in an S3-compatible bucket as well (S3, R2), so that a lost disk does not lose them, set all of `SCION_S3_ENDPOINT` (e.g. `https://<account>.r2.cloudflarestorage.com`), `SCION_S3_BUCKET`, `SCION_S3_ACCESS_KEY` and `SCION_S3_SECRET_KEY`, and optionally `SCION_S3_REGION` (default `us-east-1`). The endpoint must be `https://` unless it is on 127.0.0.1, ::1 or localhost.
 
-To keep the log in PostgreSQL as well, set `SCION_PG_URL` (e.g. `postgres://user:pass@host/db`) and optionally `SCION_PG_REPO` (default `main`; one database can hold several repositories). With both a bucket and a database, a server started on an empty folder serves the same main, history and files; several servers on one database land in one order.
+To keep the log in PostgreSQL as well, set `SCION_PG_URL` (e.g. `postgres://user:pass@host/db`) and optionally `SCION_PG_REPO` (default `main`; one database can hold several repositories). Off this machine the URL must set `sslmode=require` or `sslmode=verify-full` (both check the certificate and the host name); the server refuses to start otherwise. With both a bucket and a database, a server started on an empty folder serves the same main, history and files; several servers on one database land in one order.
 
 ## How it works
 
