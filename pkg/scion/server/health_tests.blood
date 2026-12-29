@@ -1,0 +1,22 @@
+namespace scion.server
+
+priv layer DownBlobs: scion.BlobStore {
+    fn has(_id: str) -> bool fails { scion.Broken } { fail scion.Broken { kind: .StoreFailed } }
+    fn put(_id: str, _rec: [u8]) fails { scion.Broken } { fail scion.Broken { kind: .StoreFailed } }
+    fn get(_id: str) -> Option<Vec<u8>> fails { scion.Broken } { fail scion.Broken { kind: .StoreFailed } }
+}
+
+test "health answers main while the stores answer, and 503 when one does not" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.LogStore.Mem } {
+        provide { scion.BlobStore.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+            let api = scion.Api.Http.Client { base: "http://local" }
+            let blob = api.put_blob(std.bytes.of_str("x"), .None)?
+            let head = api.land(api.commit(scion.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [scion.Change { path: "x", blob }] })?)?.head
+            assert api.health()? == head
+        }
+        provide { DownBlobs, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+            let status = try { let _ = scion.Api.Http.Client { base: "http://local" }.health()?; 200u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
+            assert status == 503
+        }
+    }
+}

@@ -10,6 +10,10 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
 
     fn head() -> str { repo.head() }
 
+    fn health() -> str fails { std.sys.IoError, http.Answered } {
+        repo.health() catch { scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()), _ => ? }
+    }
+
     fn log(path: Option<str>, limit: Option<u64>) -> Vec<scion.LogLine> {
         repo.log(path ?? "", std.num.min(limit ?? LOG_LIMIT, LOG_LIMIT))
     }

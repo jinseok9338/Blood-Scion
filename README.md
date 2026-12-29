@@ -39,7 +39,7 @@ scn log
 
 If a land is refused because main changed the same files: `scn rebase`, fix the files marked `C` (main's version is under `.scn/theirs/`), then `scn commit` and `scn land` again.
 
-A running server describes itself and its whole API at `GET /llms.txt`.
+A running server describes itself and its whole API at `GET /llms.txt`. `GET /health` answers main once the blob and log stores answer, and 503 while one does not. On SIGTERM or SIGINT the server stops accepting connections and gives requests in flight 30 s to finish.
 
 To keep blobs in an S3-compatible bucket as well (S3, R2), so that a lost disk does not lose them, set all of `SCION_S3_ENDPOINT` (e.g. `https://<account>.r2.cloudflarestorage.com`), `SCION_S3_BUCKET`, `SCION_S3_ACCESS_KEY` and `SCION_S3_SECRET_KEY`, and optionally `SCION_S3_REGION` (default `us-east-1`).
 
