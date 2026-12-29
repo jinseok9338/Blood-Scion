@@ -1,0 +1,43 @@
+/// The HTTP API. The derived router serves it and the derived client calls it.
+namespace scion
+
+@derive(http.Api)
+pub service Api {
+    /// The id of the newest changeset on main, or "" when main is empty.
+    @http.get(path: "/head")
+    fn head() -> str
+
+    /// Newest first. Without `path` it lists all of main.
+    @http.get(path: "/log")
+    fn log(path: Option<str>, limit: Option<u64>) -> Vec<LogLine>
+
+    /// Stores file contents, sent as the raw body, and returns their id. Equal bytes get equal ids.
+    @http.put(path: "/blobs", body_plan: .Spool, max_body: 268435456)
+    @http.raw_body(data)
+    fn put_blob(data: Vec<u8>) -> str fails { std.sys.IoError, http.Answered }
+
+    /// The file contents stored under `id`, as raw bytes.
+    @http.get(path: "/blobs/{id}")
+    fn get_blob(id: str) -> Vec<u8> fails { std.sys.IoError, http.Answered }
+
+    /// Stores a draft changeset, sent as JSON, and returns its id. Nothing on main moves.
+    @http.post(path: "/changesets", status: 201)
+    @http.body(c)
+    fn commit(c: Changeset) -> str fails { std.sys.IoError, http.Answered }
+
+    /// Puts draft `id` and its unlanded parent drafts on main, all or nothing.
+    @http.post(path: "/land/{id}")
+    fn land(id: str) -> Landed fails { std.sys.IoError, http.Answered }
+
+    /// The file at `path` in revision `rev` (`main`, a main id or a draft id). Its bytes are at `/blobs/{blob}`.
+    @http.get(path: "/files/{rev}/*path")
+    fn file(rev: str, path: str) -> File fails { http.Answered }
+
+    /// Every file under `prefix` in revision `rev`, sorted by path. No `prefix` lists them all.
+    @http.get(path: "/list/{rev}")
+    fn list(rev: str, prefix: Option<str>) -> Vec<File> fails { http.Answered }
+
+    /// This description, as plain text.
+    @http.get(path: "/llms.txt")
+    fn llms() -> http.Response
+}

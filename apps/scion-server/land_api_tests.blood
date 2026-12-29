@@ -1,17 +1,17 @@
-namespace scion
+namespace scion_server
 
-priv fn draft_over_http(api: Api.Http.Client, parent: str, path: str, text: str) -> str needs { http.Call } fails { http.ClientError } {
+priv fn draft_over_http(api: scion.Api.Http.Client, parent: str, path: str, text: str) -> str needs { http.Call } fails { http.ClientError } {
     let blob = api.put_blob(std.bytes.of_str(text))?
-    api.commit(Changeset { parent: parent.clone(), author: "t", message: "edit $path", time: 1, changes: [Change { path: path.clone(), blob }] })?
+    api.commit(scion.Changeset { parent: parent.clone(), author: "t", message: "edit $path", time: 1, changes: [scion.Change { path: path.clone(), blob }] })?
 }
 
-priv fn problem_of(res: http.Response) -> Problem fails { std.json.Bad } {
-    std.json.decode_bytes<Problem>(res.body.as_bytes())?
+priv fn problem_of(res: http.Response) -> scion.Problem fails { std.json.Bad } {
+    std.json.decode_bytes<scion.Problem>(res.body.as_bytes())?
 }
 
 test "a stack committed over HTTP lands in order and landing it again answers the same" {
-    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
-        let api = Api.Http.Client { base: "http://local" }
+    provide { std.sys.MemFs, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
         let one = draft_over_http(api, "", "f", "1")?
         let two = draft_over_http(api, one, "g", "2")?
         let landed = api.land(two)?
@@ -23,28 +23,28 @@ test "a stack committed over HTTP lands in order and landing it again answers th
 }
 
 test "a conflicting land answers 409 with the paths and leaves main alone" {
-    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
-        let api = Api.Http.Client { base: "http://local" }
+    provide { std.sys.MemFs, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
         let mine = draft_over_http(api, "", "f", "mine")?
         let theirs = draft_over_http(api, "", "f", "theirs")?
         let head = api.land(theirs)?.head
         let res = http.call(.Post, "/land/$mine")
         assert res.status == 409
-        assert problem_of(res)? == Problem { error: "conflict", why: "main changed these paths", paths: ["f"] }
+        assert problem_of(res)? == scion.Problem { error: "conflict", why: "main changed these paths", paths: ["f"] }
         assert api.head()? == head
     }
 }
 
 test "bad drafts, unknown revisions and landing a main id are refused with their own status" {
-    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
-        let api = Api.Http.Client { base: "http://local" }
+    provide { std.sys.MemFs, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
         let on_main = api.land(draft_over_http(api, "", "f", "1")?)?.head
         let blob = api.put_blob(std.bytes.of_str("x"))?
         let unknown = std.text.repeat("0", 64)
         for (body, status, error) in [
-            (Changeset { parent: "", author: "t", message: "m", time: 1, changes: [Change { path: "../x", blob: blob.clone() }] }, 400u16, "invalid"),
-            (Changeset { parent: unknown.clone(), author: "t", message: "m", time: 1, changes: [Change { path: "x", blob: blob.clone() }] }, 404, "missing"),
-            (Changeset { parent: "", author: "t", message: "m", time: 1, changes: [Change { path: "x", blob: unknown.clone() }] }, 400, "invalid"),
+            (scion.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [scion.Change { path: "../x", blob: blob.clone() }] }, 400u16, "invalid"),
+            (scion.Changeset { parent: unknown.clone(), author: "t", message: "m", time: 1, changes: [scion.Change { path: "x", blob: blob.clone() }] }, 404, "missing"),
+            (scion.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [scion.Change { path: "x", blob: unknown.clone() }] }, 400, "invalid"),
         ] {
             let res = http.call(.Post, "/changesets", "", std.json.encode(body))
             assert res.status == status
@@ -57,8 +57,8 @@ test "bad drafts, unknown revisions and landing a main id are refused with their
 }
 
 test "files and listings read any revision over HTTP, and unknown ones are 404" {
-    provide { std.sys.MemFs, Api.Live("/r"), Api.Http.App, http.Call.Loopback } {
-        let api = Api.Http.Client { base: "http://local" }
+    provide { std.sys.MemFs, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
         let v1 = api.land(draft_over_http(api, "", "src/a.txt", "one")?)?.head
         let draft = draft_over_http(api, v1, "src/b.txt", "two")?
         let f = api.file("main", "src/a.txt")?

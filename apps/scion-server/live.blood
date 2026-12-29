@@ -1,0 +1,70 @@
+/// Serves a scion repository over HTTP.
+namespace scion_server
+
+pub const LOG_LIMIT: u64 = 100
+
+/// Serves the repository in `dir`, which only this process may open.
+pub layer Live(dir: str): scion.Api needs { std.sys.Fs } fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen } {
+    let repo: scion.Repo = scion.Repo.open(dir)?
+    defer scion.Repo.close(move repo)
+
+    fn head() -> str { repo.head() }
+
+    fn log(path: Option<str>, limit: Option<u64>) -> Vec<scion.LogLine> {
+        repo.log(path ?? "", std.num.min(limit ?? LOG_LIMIT, LOG_LIMIT))
+    }
+
+    // shortcut: each upload is held whole in memory, stream it to disk when concurrent large uploads matter.
+    fn put_blob(data: Vec<u8>) -> str fails { std.sys.IoError, http.Answered } {
+        repo.put_blob(data) catch {
+            scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
+            _ => ?,
+        }
+    }
+
+    fn get_blob(id: str) -> Vec<u8> fails { std.sys.IoError, http.Answered } {
+        repo.get_blob(id) catch {
+            scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
+            std.sys.IoError { kind: .NotFound, .. } => fail answer(404, scion.Missing { kind: .Blob, name: id.clone() }.problem()),
+            _ => ?,
+        }
+    }
+
+    fn commit(c: scion.Changeset) -> str fails { std.sys.IoError, http.Answered } {
+        repo.commit(c.clone()) catch {
+            scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
+            scion.Missing { kind, name } => fail answer(404, scion.Missing { kind, name }.problem()),
+            scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()),
+            _ => ?,
+        }
+    }
+
+    fn land(id: str) -> scion.Landed fails { std.sys.IoError, http.Answered } {
+        repo.land_stack(id) catch {
+            scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
+            scion.Missing { kind, name } => fail answer(404, scion.Missing { kind, name }.problem()),
+            scion.Conflict { paths } => fail answer(409, scion.Conflict { paths }.problem()),
+            scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()),
+            _ => ?,
+        }
+    }
+
+    fn file(rev: str, path: str) -> scion.File fails { http.Answered } {
+        let relative = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+        repo.file_at(rev, relative) catch {
+            scion.Missing { kind, name } => fail answer(404, scion.Missing { kind, name }.problem()),
+        }
+    }
+
+    fn list(rev: str, prefix: Option<str>) -> Vec<scion.File> fails { http.Answered } {
+        repo.list(rev, prefix ?? "") catch {
+            scion.Missing { kind, name } => fail answer(404, scion.Missing { kind, name }.problem()),
+        }
+    }
+
+    fn llms() -> http.Response { http.Response.text(200, llms_txt()) }
+}
+
+priv fn answer(status: u16, move p: scion.Problem) -> http.Answered {
+    http.Answered { answer: http.Response.json(status, p) }
+}

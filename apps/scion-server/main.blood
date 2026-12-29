@@ -1,4 +1,4 @@
-namespace scion
+namespace scion_server
 
 /// `scion <repo dir> [port]`. Listens on every address so a container can expose it.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { http.RouteConflict } {
@@ -9,15 +9,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { http.RouteConfl
         return 2
     }
     try {
-        provide { std.sys.Host, Api.Live(args[0]), Api.Http.App } {
+        provide { std.sys.Host, Live(args[0]), scion.Api.Http.App } {
             std.sys.Stdio.eprintln("scion: serving ${args[0]} on :$port")
-            let options = http.ServeOptions { addr: http.ANY_ADDR, config: http.Config { max_body: MAX_BLOB } }
+            let options = http.ServeOptions { addr: http.ANY_ADDR, config: http.Config { max_body: scion.MAX_BLOB } }
             http.serve_with(port.to_u16(), options, { _ => .Continue })?
         }
         0
     } catch {
-        Broken { kind, at } => { std.sys.Stdio.eprintln("scion: ${Broken { kind, at }.problem().why}"); 1 },
-        AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scion: $dir is already open in another process"); 1 },
+        scion.Broken { kind, at } => { std.sys.Stdio.eprintln("scion: ${scion.Broken { kind, at }.problem().why}"); 1 },
+        scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scion: $dir is already open in another process"); 1 },
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("scion: $path: $kind"); 1 },
         _ => ?,
     }
