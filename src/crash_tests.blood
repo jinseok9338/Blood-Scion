@@ -32,7 +32,7 @@ priv fn whole_after_reboot() -> bool needs { std.sys.Fs } fails { std.sys.IoErro
     defer Repo.close(move r)
     let n = r.log("", 10).len()
     let files = r.list("main", "")?
-    if files.len() != (if n == 3 { 2 } else { n.min(1) }) { return false }
+    if files.len() != (if n == 3 { 2 } else { std.num.min(n, 1) }) { return false }
     for f in files {
         let want = if f.path == "f" && n == 1 { "1" } else { "2" }
         if text_at(r, "main", f.path)? != want { return false }

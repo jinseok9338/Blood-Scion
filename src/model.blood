@@ -4,34 +4,34 @@ namespace scion
 /// One file the changeset touches. An empty `blob` deletes the path.
 @derive(std.Json)
 pub struct Change {
-    path: str
-    blob: str = ""
-    exec: bool = false
+    pub path: str
+    pub blob: str = ""
+    pub exec: bool = false
 }
 
 /// Only the files that differ from `parent`. `parent` is "" for the empty root.
 /// `origin` is the draft a main changeset was rebased from.
 @derive(std.Json)
 pub struct Changeset {
-    parent: str
-    author: str
-    message: str
-    time: u64
-    changes: Vec<Change>
-    origin: str = ""
+    pub parent: str
+    pub author: str
+    pub message: str
+    pub time: u64
+    pub changes: Vec<Change>
+    pub origin: str = ""
 }
 
 /// One log record. `main` also moves main to the last set, so a stack lands in one append.
 @derive(std.Json)
 pub struct Entry {
-    main: bool
-    sets: Vec<Changeset>
+    pub main: bool
+    pub sets: Vec<Changeset>
 }
 
 /// The request is valid to ask but the answer is no. `paths` says which files are why.
 pub struct Refused {
-    why: str
-    paths: Vec<str> = []
+    pub why: str
+    pub paths: Vec<str> = []
 }
 
 pub fn hex_id(bytes: [u8]) -> str {
@@ -75,7 +75,7 @@ pub fn dirs_above(path: str) -> Vec<str> {
     out
 }
 
-pub fn check_changeset(c: Changeset) fails { Refused } {
+pub fn Changeset.check(c: Changeset) fails { Refused } {
     if c.changes.is_empty() { fail Refused { why: "empty changeset" } }
     let seen: Set<str> = Set.new()
     for ch in c.changes {

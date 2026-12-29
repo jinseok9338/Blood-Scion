@@ -92,7 +92,6 @@ test "a stack lands in order and a later child still sees foreign edits as confl
         let _ = r.land(two)?
         assert text_at(r, "main", "f")? == "2"
         assert r.log("f", 10).len() == 3
-        // Someone else adds g after our base. Our stack never saw it.
         let _ = r.land(edit(r, base, "g", "theirs")?)?
         assert refusal(r, three)? == "conflict:g"
     }

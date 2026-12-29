@@ -3,38 +3,38 @@
 namespace scion
 
 /// `path` got these contents at main position `pos`. An empty `blob` is a deletion.
-pub struct Touch {
-    pos: u64
-    blob: str
-    exec: bool
+priv struct Touch {
+    priv pos: u64
+    priv blob: str
+    priv exec: bool
 }
 
 @derive(std.Json)
 pub struct File {
-    path: str
-    blob: str
-    exec: bool = false
+    pub path: str
+    pub blob: str
+    pub exec: bool = false
 }
 
 @derive(std.Json)
 pub struct LogLine {
-    id: str
-    author: str
-    message: str
-    time: u64
-    changes: Vec<Change>
+    pub id: str
+    pub author: str
+    pub message: str
+    pub time: u64
+    pub changes: Vec<Change>
 }
 
 // shortcut: every changeset stays in memory, page `main` from the log when the repo outgrows RAM.
 /// Position `n` on main is `main[n - 1]`. Position 0 is the empty root.
 pub struct Index {
-    main: Vec<Changeset>
-    main_ids: Vec<str>
-    main_pos: Map<str, u64>
-    drafts: Map<str, Changeset>
-    landed: Map<str, u64>
-    history: Map<str, Vec<Touch>>
-    dirs: Map<str, u64>
+    priv main: Vec<Changeset>
+    priv main_ids: Vec<str>
+    priv main_pos: Map<str, u64>
+    priv drafts: Map<str, Changeset>
+    priv landed: Map<str, u64>
+    priv history: Map<str, Vec<Touch>>
+    priv dirs: Map<str, u64>
 }
 
 pub fn Index.new() -> Index {
@@ -68,8 +68,8 @@ priv fn Index.touched(x: Index, path: str) -> u64 {
 
 /// Draft ids from oldest to `rev`, and the main position the oldest one started from.
 pub struct Chain {
-    base: u64
-    drafts: Vec<str>
+    priv base: u64
+    priv drafts: Vec<str>
 }
 
 pub fn Index.chain(x: Index, rev: str) -> Chain fails { Refused } {
@@ -85,7 +85,7 @@ pub fn Index.chain(x: Index, rev: str) -> Chain fails { Refused } {
             return Chain { base: x.main.len(), drafts }
         }
         if x.main_pos.get_view(at) is .Some(pos) {
-            let base = pos.clone()
+            let base = pos
             drafts.reverse()
             return Chain { base, drafts }
         }
@@ -186,7 +186,7 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Refused } {
     if c.drafts.is_empty() { fail Refused { why: "not a draft" } }
     let own: Set<u64> = Set.new()
     for d in c.drafts {
-        if x.landed.get_view(d) is .Some(pos) { let _ = own.insert(pos.clone()) }
+        if x.landed.get_view(d) is .Some(pos) { let _ = own.insert(pos) }
     }
 
     let clash: Vec<str> = []
@@ -201,8 +201,9 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Refused } {
             let last = x.touched(ch.path)
             let live = over.lookup(ch.path) ?? x.at(ch.path, x.main.len()).is_some()
             let keep = !ch.blob.is_empty()
-            // Someone moved this file since our base, or we delete what is not there.
-            if (last > c.base && !own.contains(last)) || (!keep && !live) {
+            let moved_since_base = last > c.base && !own.contains(last)
+            let deletes_missing = !keep && !live
+            if moved_since_base || deletes_missing {
                 clash.push(ch.path.clone())
             }
             if keep != live {
