@@ -72,6 +72,7 @@ pub layer BlobStore.S3(c: S3Config): BlobStore needs { http.Call, std.sys.Clock 
     fn has(id: str) -> bool fails { Broken } { object(c, http.Method.Head, id, [])?.is_some() }
     fn put(id: str, rec: [u8]) fails { Broken } { let _ = object(c, http.Method.Put, id, rec.to_vec())? }
     fn get(id: str) -> Option<Vec<u8>> fails { Broken } { object(c, http.Method.Get, id, [])? }
+    fn enabled() -> bool { true }
 }
 
 /// The object's body, `.None` on 404. Any other answer but 200 is `Broken`.

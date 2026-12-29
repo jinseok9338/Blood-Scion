@@ -4,6 +4,7 @@ priv layer DownBlobs: scion.BlobStore {
     fn has(_id: str) -> bool fails { scion.Broken } { fail scion.Broken { kind: .StoreFailed } }
     fn put(_id: str, _rec: [u8]) fails { scion.Broken } { fail scion.Broken { kind: .StoreFailed } }
     fn get(_id: str) -> Option<Vec<u8>> fails { scion.Broken } { fail scion.Broken { kind: .StoreFailed } }
+    fn enabled() -> bool { true }
 }
 
 test "health answers main while the stores answer, and 503 when one does not" {

@@ -17,7 +17,7 @@ pub service Api {
     @http.put(path: "/blobs", body_plan: .Spool, max_body: 268435456)
     @http.raw_body(data)
     @http.query_params(base: "base")
-    fn put_blob(data: Vec<u8>, base: Option<str>) -> str fails { std.sys.IoError, http.Answered }
+    fn put_blob(data: [u8], base: Option<str>) -> str fails { std.sys.IoError, http.Answered }
 
     /// The file contents stored under `id`, as raw bytes.
     @http.get(path: "/blobs/{id}", max_body: 0)
