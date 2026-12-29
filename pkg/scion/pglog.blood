@@ -40,7 +40,7 @@ priv fn pg_first(url: str) -> Mutex<Vec<pg.Conn>>
     fails { Broken }
 {
     let c = pg_connect(url)?
-    let _ = pg_exec(mut c, "CREATE TABLE IF NOT EXISTS scion_log (repo text NOT NULL, pos bigint NOT NULL, body text NOT NULL, PRIMARY KEY (repo, pos))", []) catch {
+    let _ = pg_create_table(mut c) catch {
         e => {
             pg.Conn.close(move c)
             fail e
@@ -49,6 +49,15 @@ priv fn pg_first(url: str) -> Mutex<Vec<pg.Conn>>
     let v: Vec<pg.Conn> = []
     v.push(move c)
     Mutex.new(move v)
+}
+
+/// Two servers starting on an empty database would both create the table, and PostgreSQL fails
+/// one of two concurrent `CREATE TABLE IF NOT EXISTS`; a transaction-scoped advisory lock orders them.
+priv fn pg_create_table(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } fails { Broken } {
+    c.tx({ mut t =>
+        let _ = pg_query(mut t, "SELECT pg_advisory_xact_lock(7239164183104655619)", [])?
+        let _ = pg_exec(mut t, "CREATE TABLE IF NOT EXISTS scion_log (repo text NOT NULL, pos bigint NOT NULL, body text NOT NULL, PRIMARY KEY (repo, pos))", [])?
+    }) catch { Broken { kind, at } => fail Broken { kind, at }, _ => fail Broken { kind: .StoreFailed } }
 }
 
 priv fn pg_connect(url: str) -> pg.Conn
