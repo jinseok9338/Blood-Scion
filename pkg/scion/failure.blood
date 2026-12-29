@@ -8,7 +8,7 @@ pub struct Invalid {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft }
+pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage }
 
 /// The revision or file named does not exist. Answers 404.
 pub struct Missing {
@@ -56,6 +56,8 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
         .TooLarge => "file is over 256 MiB",
         .BlobNotUploaded => "blob was never uploaded",
         .NotADraft => "not a draft",
+        .BadAuthor => "author must be 1 to $MAX_AUTHOR bytes without control characters",
+        .LongMessage => "message is over $MAX_MESSAGE bytes",
     }
     Problem { error: "invalid", why, paths: e.paths.clone() }
 }

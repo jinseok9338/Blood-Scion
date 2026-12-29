@@ -76,7 +76,7 @@ pub fn run(cmd: Command)
         .Serve { dir, port } => {
             std.sys.Fs.make_dir_all(dir)?
             std.sys.Stdio.eprintln("scn ${scion.server.VERSION}: serving $dir on http://localhost:$port (clone it with scn clone http://localhost:$port <dir>)")
-            scion.server.serve(dir, port, scion.server.s3_from_env(std.sys.Env.vars())?, scion.server.pg_from_env(std.sys.Env.vars()), scion.server.tokens_from_env(std.sys.Env.vars())?)?
+            scion.server.serve(dir, port, scion.server.s3_from_env(std.sys.Env.vars())?, scion.server.pg_from_env(std.sys.Env.vars()), scion.server.access_from_env(std.sys.Env.vars())?)?
         },
         .Token { name, read_only, days } => {
             if name.is_empty() || name.contains(" ") || days == 0 { fail Refused { kind: .BadTokenName, name: name.clone() } }
@@ -95,7 +95,7 @@ pub fn run(cmd: Command)
             }
         },
         .Commit { message, dir } => {
-            let author = std.sys.Env.var("USER") ?? "unknown"
+            let author = std.sys.Env.var_non_empty("USER") ?? "unknown"
             let time = std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
             let id = commit(find_root(dir)?, message, author, time)?
             std.sys.Stdio.write_out(std.bytes.of_str("draft $id\n"))?
