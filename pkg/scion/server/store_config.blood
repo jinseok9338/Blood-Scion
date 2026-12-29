@@ -13,7 +13,7 @@ pub fn s3_from_env(vars: Vec<(str, str)>) -> Option<scion.S3Config> fails { BadC
     for (k, v) in vars { if k.starts_with("SCION_S3_") && !v.is_empty() { get.insert(k.clone(), v.clone()) } }
     if get.len() == 0 { return .None }
     let need = ["SCION_S3_ENDPOINT", "SCION_S3_BUCKET", "SCION_S3_ACCESS_KEY", "SCION_S3_SECRET_KEY"]
-    let missing: Vec<str> = [n.clone() for n in need if !get.contains(n)]
+    let missing: Vec<str> = ["$n (blobs in S3 need it)" for n in need if !get.contains(n)]
     if !missing.is_empty() { fail BadConfig { missing } }
     let endpoint = get.get_cloned("SCION_S3_ENDPOINT") ?? ""
     let plain = endpoint.strip_prefix("http://") ?? ""
@@ -69,4 +69,25 @@ priv fn host_of(rest: str) -> str {
     }
     for i in 0..rest.len() { if rest.byte(i) == ':' || rest.byte(i) == '/' { end = std.num.min(end, i) } }
     rest[0..end].clone()
+}
+
+/// The environment with every `SCION_<NAME>_FILE=<path>` replaced by `SCION_<NAME>=<contents of
+/// path>`, trailing newlines cut: how container platforms hand over secrets without putting them
+/// in the environment. Setting both forms of one name is refused.
+pub fn with_secret_files(vars: Vec<(str, str)>) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, BadConfig } {
+    let out: Vec<(str, str)> = []
+    let names: Vec<str> = [k.clone() for (k, _) in vars]
+    for (k, v) in vars {
+        if !(k.starts_with("SCION_") && k.ends_with("_FILE")) || k == "SCION_TOKENS_FILE" {
+            out.push((k.clone(), v.clone()))
+            continue
+        }
+        let name = k[0..k.len() - 5].clone()
+        if names.contains(name) { fail BadConfig { missing: ["only one of $name and $k"] } }
+        let text = std.bytes.to_str(std.sys.Fs.read(v)?) ?? fail BadConfig { missing: ["UTF-8 text in $k"] }
+        let end = text.len()
+        while end > 0 && (text.byte(end - 1) == '\n' || text.byte(end - 1) == '\r') { end -= 1 }
+        out.push((name, text[0..end].clone()))
+    }
+    out
 }

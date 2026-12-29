@@ -77,7 +77,7 @@ pub fn Broken.problem(e: Broken) -> Problem {
         .CorruptLog => "log is corrupt at byte ${e.at}",
         .WrongParent => "log moves main from the wrong parent at byte ${e.at}",
         .WriteFailed => "a log write failed, restart the server",
-        .StoreFailed => "the blob store did not answer, try again",
+        .StoreFailed => "a store did not answer, try again",
     }
     Problem { error: "broken", why }
 }

@@ -76,7 +76,8 @@ pub fn run(cmd: Command)
         .Serve { dir, port } => {
             std.sys.Fs.make_dir_all(dir)?
             std.sys.Stdio.eprintln("scn ${scion.server.VERSION}: serving $dir on http://localhost:$port (clone it with scn clone http://localhost:$port <dir>)")
-            scion.server.serve(dir, port, scion.server.s3_from_env(std.sys.Env.vars())?, scion.server.pg_from_env(std.sys.Env.vars())?, scion.server.access_from_env(std.sys.Env.vars())?)?
+            let vars = scion.server.with_secret_files(std.sys.Env.vars())?
+            scion.server.serve(dir, port, scion.server.s3_from_env(vars)?, scion.server.pg_from_env(vars)?, scion.server.access_from_env(vars)?)?
         },
         .Token { name, read_only, days } => {
             if name.is_empty() || name.contains(" ") || days == 0 { fail Refused { kind: .BadTokenName, name: name.clone() } }
@@ -145,11 +146,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             std.sys.Stdio.eprintln("scn: cannot reach $url: is the server running? Start one with scn serve <repo dir>")
             1
         },
-        scion.Broken { kind, at } => { std.sys.Stdio.eprintln("scn: ${scion.Broken { kind, at }.problem().why}"); 1 },
+        scion.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("scn: ${scion.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"); 1 },
         scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scn: $dir is already served by another process"); 1 },
         scion.server.BadTokens { line } => { std.sys.Stdio.eprintln("scn: SCION_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name>`"); 1 },
         scion.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("scn: $setting $why"); 1 },
-        scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("scn: blobs in S3 also need ${std.text.join(missing, ", ")}"); 1 },
+        scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("scn: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
             | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. }
             | http.RouteConflict.BacktrackLimitExceeded { .. } => {
