@@ -1,0 +1,72 @@
+namespace scion
+
+priv fn pattern(len: u64) -> Vec<u8> { [(i % 251).to_u8() for i in 0..len] }
+
+test "parts sent in order make the same blob one PUT would, and the upload is gone after" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let bytes = pattern(2 * UPLOAD_PART + 5)
+        let id = r.start_upload()?
+        let at: u64 = 0
+        while at < bytes.len() {
+            let end = std.num.min(at + UPLOAD_PART, bytes.len())
+            assert r.upload_part(id, at, bytes[at..end])? == end
+            at = end
+        }
+        assert r.upload_size(id)? == bytes.len()
+        let blob = r.finish_upload(id, "")?
+        assert blob == hex_id(bytes)
+        assert r.get_blob(blob)? == bytes
+        assert try { let _ = r.upload_size(id)?; false } catch { Missing { kind: .Upload, .. } => true, _ => ? }
+    }
+}
+
+test "an empty upload stores the empty blob" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let id = r.start_upload()?
+        assert r.finish_upload(id, "")? == hex_id([])
+    }
+}
+
+test "a part that does not start where the upload ends is refused and leaves the upload as it was" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let id = r.start_upload()?
+        let _ = r.upload_part(id, 0, std.bytes.of_str("abc"))?
+        for offset in [0u64, 2, 4] {
+            assert try { let _ = r.upload_part(id, offset, std.bytes.of_str("d"))?; false } catch { Invalid { kind: .WrongOffset, .. } => true, _ => ? }
+        }
+        assert r.upload_size(id)? == 3
+    }
+}
+
+test "unknown and malformed upload ids are missing" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        for id in [std.text.repeat("a", 32), "../log", "", std.text.repeat("A", 32)] {
+            assert try { let _ = r.upload_part(id, 0, [])?; false } catch { Missing { kind: .Upload, .. } => true, _ => ? }
+            assert try { let _ = r.finish_upload(id, "")?; false } catch { Missing { kind: .Upload, .. } => true, _ => ? }
+        }
+    }
+}
+
+test "no more than MAX_UPLOADS uploads are open at once, and a restart drops them" {
+    provide { std.sys.MemFs, std.sys.Random.Live, BlobStore.None, LogStore.None } {
+        let first = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let ids: Vec<str> = [r.start_upload()? for _ in 0..MAX_UPLOADS]
+            assert try { let _ = r.start_upload()?; false } catch { Invalid { kind: .TooManyUploads, .. } => true, _ => ? }
+            ids[0].clone()
+        }
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert try { let _ = r.upload_size(first)?; false } catch { Missing { kind: .Upload, .. } => true, _ => ? }
+        let _ = r.start_upload()?
+    }
+}

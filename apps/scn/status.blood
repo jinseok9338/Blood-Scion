@@ -84,7 +84,7 @@ pub fn commit(dir: str, message: str, author: str, time: u64) -> str
             let full = std.path.join(dir, d.path)
             let seen = Stamp.of(std.sys.Fs.stat(full)?)
             let base: Option<str> = if tree.get_view(d.path) is .Some(old) { .Some(old.blob.clone()) } else { .None }
-            let blob = api.put_blob(std.sys.Fs.read(full)?, base)?
+            let blob = scion.send_blob(api, std.sys.Fs.read(full)?, base)?
             let exec = seen.exec
             s.stamps.insert(d.path.clone(), seen)
             changes.push(scion.Change { path: d.path.clone(), blob: blob.clone(), exec })

@@ -102,11 +102,12 @@ pub fn Repo.put_blob(r: Repo, bytes: [u8], base: str) -> str needs { std.sys.Fs,
         let n = r.state.with { mut s => { s.spooled += 1; s.spooled } }
         let path = std.path.join(r.dir, "spool/$n")
         let rec = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
-        defer { let _: Option<()> = try std.sys.Fs.remove(path) }
+        errdefer { let _: Option<()> = try std.sys.Fs.remove(path) }
         defer std.sys.Fs.close_quiet(move rec)
         let len = PACK_HEADER + write_record(rec, 0, id, used, bytes, chosen)?
         BlobStore.put(id, rec, len)?
         r.state.with { mut s => if !s.packed.contains(id) { copy_to_pack(r.pack, mut s, id, used, depth, rec, len)? } }
+        std.sys.Fs.remove(path)?
     } else {
         r.state.with { mut s => if !s.packed.contains(id) { stream_pack(r.pack, mut s, id, used, depth, bytes, chosen)? } }
     }

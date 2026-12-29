@@ -112,3 +112,22 @@ test "the start-up notice names torn log tails and says nothing when there are n
         assert torn_notice("/r")?.contains("kept 1 log tail(s)") && torn_notice("/r")?.contains("/r/log.torn.42")
     }
 }
+
+test "a blob over one part goes up in parts over HTTP and is stored under the hash of all its bytes" {
+    provide { std.sys.MemFs, std.sys.Random.Live, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        let bytes: Vec<u8> = [(i % 253).to_u8() for i in 0..scion.UPLOAD_PART + 1]
+        let blob = scion.send_blob(api, bytes, .None)?
+        assert blob == scion.hex_id(bytes)
+    }
+}
+
+test "an upload part over 8 MiB is refused before the server reads it" {
+    provide { std.sys.MemFs, std.sys.Random.Live, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        let id = api.start_upload()?
+        let big: Vec<u8> = [0u8 for _ in 0..scion.UPLOAD_PART + 1]
+        assert try { let _ = api.upload_part(id, big, 0)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? } == 413
+        assert api.upload_size(id)? == 0
+    }
+}
