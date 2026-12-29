@@ -95,7 +95,10 @@ test "a blob corrupted on disk is a server error, not the caller's" {
     provide { std.sys.MemFs, std.sys.Random.Fixed, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let id = api.put_blob([104, 101, 108, 108, 111])?
-        std.sys.Fs.write("/r/blobs/${id[0..2]}/${id[2..64]}", std.bytes.of_str("jello"))?
+        let pack = std.sys.Fs.read("/r/blobs.pack")?
+        let fd = std.sys.Fs.open("/r/blobs.pack", .ReadWrite)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, pack.len() - 1, [pack[pack.len() - 1] ^ 255])?
         assert http.call(.Get, "/blobs/$id").status == 500
     }
 }
