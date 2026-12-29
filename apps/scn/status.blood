@@ -26,15 +26,24 @@ pub fn walk(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError }
     out
 }
 
-pub fn diff(dir: str, s: State) -> Vec<Diff> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// What changed since the last sync. A file read again and found unchanged gets a fresh stamp in
+/// `s`, so a caller that saves `s` will not read it next time.
+pub fn diff(dir: str, mut s: State) -> Vec<Diff> needs { std.sys.Fs } fails { std.sys.IoError } {
     let known: Map<str, scion.File> = Map.new()
     for f in s.files { known.insert(f.path.clone(), f.clone()) }
     let out: Vec<Diff> = []
+    let since = saved_at(dir)?
     for path in walk(dir)? {
         let full = std.path.join(dir, path)
-        let id = scion.hex_id(std.sys.Fs.read(full)?)
         if known.get_view(path) is .Some(was) {
-            if was.blob != id || was.exec != is_exec(full)? { out.push(Diff { kind: .Modified, path: path.clone() }) }
+            let now = Stamp.of(std.sys.Fs.stat(full)?)
+            if !unchanged(s.stamps.get_cloned(path), now, since) {
+                if was.blob != scion.hex_id(std.sys.Fs.read(full)?) || was.exec != now.exec {
+                    out.push(Diff { kind: .Modified, path: path.clone() })
+                } else {
+                    s.stamps.insert(path.clone(), now)
+                }
+            }
             known.remove(path)
         } else {
             out.push(Diff { kind: .Added, path: path.clone() })
@@ -45,13 +54,22 @@ pub fn diff(dir: str, s: State) -> Vec<Diff> needs { std.sys.Fs } fails { std.sy
     out
 }
 
+/// `scn status`: the changes, saving any stamps refreshed along the way, as git status refreshes its index.
+pub fn status(dir: str) -> Vec<Diff> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Refused } {
+    let s = load_state(dir)?
+    let before = s.stamps.clone()
+    let out = diff(dir, mut s)?
+    if s.stamps != before { s.save(dir)? }
+    out
+}
+
 /// Uploads what changed and records it as a draft on top of the last draft, or of `base`.
 pub fn commit(dir: str, message: str, author: str, time: u64) -> str
     needs { http.Call, std.sys.Fs }
     fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
 {
     let s = load_state(dir)?
-    let diffs = diff(dir, s)?
+    let diffs = diff(dir, mut s)?
     if diffs.is_empty() { fail Refused { kind: .NothingToCommit, name: dir.clone() } }
     let api = scion.Api.Http.Client { base: s.server.clone() }
     let tree: Map<str, scion.File> = Map.new()
@@ -61,10 +79,13 @@ pub fn commit(dir: str, message: str, author: str, time: u64) -> str
         if d.kind == .Deleted {
             changes.push(scion.Change { path: d.path.clone() })
             tree.remove(d.path)
+            s.stamps.remove(d.path)
         } else {
             let full = std.path.join(dir, d.path)
+            let seen = Stamp.of(std.sys.Fs.stat(full)?)
             let blob = api.put_blob(std.sys.Fs.read(full)?)?
-            let exec = is_exec(full)?
+            let exec = seen.exec
+            s.stamps.insert(d.path.clone(), seen)
             changes.push(scion.Change { path: d.path.clone(), blob: blob.clone(), exec })
             tree.insert(d.path.clone(), scion.File { path: d.path.clone(), blob, exec })
         }

@@ -16,7 +16,7 @@ test "status shows added, modified and deleted files and ignores .scn and .git" 
         write("/w/dir/new.txt", "hi")?
         write("/w/.git/config", "x")?
         std.sys.Fs.remove("/w/gone.txt")?
-        let got = [Diff { kind: d.kind, path: d.path.clone() } for d in diff("/w", load_state("/w")?)?]
+        let got = [Diff { kind: d.kind, path: d.path.clone() } for d in status("/w")?]
         assert got == [
             Diff { kind: .Added, path: "dir/new.txt" },
             Diff { kind: .Modified, path: "edit.txt" },
@@ -36,7 +36,7 @@ test "commit records a draft on the server, stacks the next one on it, and leave
         write("/w/b.txt", "3")?
         let second = commit("/w", "add b", "ada", 8)?
         assert load_state("/w")?.drafts == [first.clone(), second.clone()]
-        assert diff("/w", load_state("/w")?)?.is_empty()
+        assert status("/w")?.is_empty()
         assert api.get_blob(api.file(second, "a.txt")?.blob)? == std.bytes.of_str("2")
         assert api.file(second, "b.txt")?.path == "b.txt"
         assert api.head()? == head
@@ -54,5 +54,52 @@ test "a deletion is committed as a change with no blob" {
         std.sys.Fs.remove("/w/a.txt")?
         let draft = commit("/w", "drop a", "ada", 1)?
         assert [f.path.clone() for f in api.list(draft, .None)?] == ["b.txt"]
+    }
+}
+
+test "a file is skipped only when it looks exactly as recorded and predates the saved state" {
+    let s = Stamp { size: 5, mtime: 100, inode: 7, exec: false }
+    for (recorded, now, saved_at, want) in [
+        (Option.Some(s), s, 200i64, true),
+        (.Some(s), s, 100, false),
+        (.Some(s), Stamp { mtime: 150, ..s }, 200, false),
+        (.Some(s), Stamp { size: 6, ..s }, 200, false),
+        (.Some(s), Stamp { inode: 8, ..s }, 200, false),
+        (.Some(s), Stamp { exec: true, ..s }, 200, false),
+        (.None, s, 200, false),
+    ] {
+        assert unchanged(recorded, now, saved_at) == want
+    }
+}
+
+test "on a real disk a clean clone needs no hashing and a same-size edit is still seen" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("scn-stamp")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let repo = tmp.join("r")?
+        let work = tmp.join("w")?
+        provide { scion.server.Live(repo), scion.Api.Http.App, http.Call.Loopback } {
+            let api = scion.Api.Http.Client { base: "http://local" }
+            seed(api, "a.txt", "aaaa")?
+            seed(api, "b.txt", "bbbb")?
+            clone(api, work)?
+            assert load_state(work)?.stamps.len() == 2
+            for name in ["a.txt", "b.txt"] {
+                let path = std.path.join(work, name)
+                let hour_ago = std.time.Timestamp { ns: std.sys.Fs.stat(path)?.modified.ns - 3_600_000_000_000 }
+                std.sys.Fs.set_times(path, .Omit, .At { value: hour_ago })?
+            }
+            assert status(work)?.is_empty()
+            let s = load_state(work)?
+            let since = saved_at(work)?
+            for f in s.files {
+                assert unchanged(s.stamps.get_cloned(f.path), Stamp.of(std.sys.Fs.stat(std.path.join(work, f.path))?), since)
+            }
+            std.sys.Fs.write(std.path.join(work, "a.txt"), std.bytes.of_str("AAAA"))?
+            let got = [d.path.clone() for d in status(work)?]
+            assert got == ["a.txt"]
+            let _ = commit(work, "edit", "t", 1)?
+            assert status(work)?.is_empty()
+        }
     }
 }

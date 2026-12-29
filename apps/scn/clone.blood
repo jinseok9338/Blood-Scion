@@ -6,7 +6,9 @@ pub fn clone(api: scion.Api.Http.Client, dir: str) needs { http.Call, std.sys.Fs
     let base = api.head()?
     let files = api.list(if base.is_empty() { "main" } else { base }, .None)?
     write_files(api.base, dir, files)?
-    State { server: api.base.clone(), base, files }.save(dir)?
+    let s = State { server: api.base.clone(), base, files }
+    for f in s.files { s.stamp(dir, f.path)? }
+    s.save(dir)?
 }
 
 /// Fetches `f`'s blob, checks it against its id, and writes it under `dir`.
@@ -59,4 +61,3 @@ priv fn write_bytes(dir: str, f: scion.File, bytes: [u8]) needs { std.sys.Fs } f
 /// changes is removed and created again.
 pub fn file_mode(exec: bool) -> u32 ensures { r => r == 0o755 || r == 0o644 } { if exec { 0o755 } else { 0o644 } }
 
-pub fn is_exec(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { (std.sys.Fs.stat(path)?.mode & 0o111) != 0 }

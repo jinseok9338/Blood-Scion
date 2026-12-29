@@ -45,7 +45,7 @@ test "rebase takes main's other changes and keeps your unrelated work uncommitte
         let r = rebase("/b")?
         assert r.updated == ["f"] && r.deleted == ["old"] && r.conflicts.is_empty()
         assert std.sys.Fs.read_text("/b/f")? == "1" && std.sys.Fs.read_text("/b/g")? == "new"
-        let got = [Diff { kind: d.kind, path: d.path.clone() } for d in diff("/b", load_state("/b")?)?]
+        let got = [Diff { kind: d.kind, path: d.path.clone() } for d in status("/b")?]
         assert got == [Diff { kind: .Added, path: "g" }]
     }
 }
