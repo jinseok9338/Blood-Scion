@@ -18,6 +18,7 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random } fails {
     fn put_blob(data: Vec<u8>) -> str fails { std.sys.IoError, http.Answered } {
         repo.put_blob(data) catch {
             scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
+            scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()),
             _ => ?,
         }
     }

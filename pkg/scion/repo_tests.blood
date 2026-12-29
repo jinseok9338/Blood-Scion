@@ -1,6 +1,6 @@
 namespace scion
 
-priv fn put_text(r: Repo, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Invalid } {
+priv fn put_text(r: Repo, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Invalid, Broken } {
     r.put_blob(std.bytes.of_str(text))?
 }
 

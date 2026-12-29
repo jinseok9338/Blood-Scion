@@ -1,0 +1,54 @@
+namespace scion
+
+test "a pack record header reads back, and anything else is not a header" {
+    let id = hex_id(std.bytes.of_str("x"))
+    let base = hex_id(std.bytes.of_str("y"))
+    for (b, want) in [("", ""), (base.clone(), base.clone())] {
+        let rec = pack_record(id, b, [1, 2, 3])
+        assert rec.len() == PACK_HEADER + 3
+        assert read_pack_header(rec.view_of()) == .Some((id.clone(), want.clone(), 3))
+    }
+    let bad = pack_record(id, "", [])
+    let bytes = bad.view_of().to_vec()
+    bytes[0] = 'X'
+    assert read_pack_header(bytes) == .None
+    assert read_pack_header(std.bytes.of_str("SPK1")) == .None
+}
+
+test "reopening finds packed blobs, and a torn pack tail is set aside" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let a = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            r.put_blob(std.bytes.of_str("first"))?
+        }
+        let size = {
+            let fd = std.sys.Fs.open("/r/blobs.pack", .ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let size = std.sys.Fs.size(fd)?
+            let _ = std.sys.Fs.write_at(fd, size, std.bytes.of_str("SPK1 half a header"))?
+            size
+        }
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.get_blob(a)? == std.bytes.of_str("first")
+        assert torn_tails("/r")? == ["/r/blobs.pack.torn.$size"]
+        let b = r.put_blob(std.bytes.of_str("second"))?
+        assert r.get_blob(b)? == std.bytes.of_str("second")
+        assert std.sys.Fs.read("/r/blobs.pack")?.len() > size
+    }
+}
+
+test "blobs stored one file each by older versions are still read" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let bytes = std.bytes.of_str("from before packs")
+        let id = hex_id(bytes)
+        std.sys.Fs.make_dir_all("/r/blobs/${id[0..2]}")?
+        std.sys.Fs.write("/r/blobs/${id[0..2]}/${id[2..64]}", bytes)?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.has_blob(id)?
+        assert r.get_blob(id)? == bytes
+        assert r.put_blob(bytes)? == id
+    }
+}
