@@ -23,6 +23,16 @@ pub enum Command {
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
     },
+    /// Puts your drafts on main, then updates the working copy to main.
+    Land {
+        @cli.Command(positional: true, help: "Working copy", default: ".")
+        dir: str,
+    },
+    /// Updates the working copy to main.
+    Pull {
+        @cli.Command(positional: true, help: "Working copy", default: ".")
+        dir: str,
+    },
 }
 
 pub fn run(cmd: Command)
@@ -43,6 +53,12 @@ pub fn run(cmd: Command)
             let id = commit(dir, message, author, time)?
             std.sys.Stdio.write_out(std.bytes.of_str("draft $id\n"))?
         },
+        .Land { dir } => {
+            let (landed, pulled) = land(dir)?
+            for l in landed.landed { std.sys.Stdio.write_out(std.bytes.of_str("landed ${l.draft[0..12]} as ${l.id[0..12]}\n"))? }
+            show_pulled(pulled)?
+        },
+        .Pull { dir } => show_pulled(pull(dir)?)?,
     }
 }
 
@@ -66,4 +82,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
 pub fn server_said(status: u16, body: [u8]) -> str {
     let p = std.json.decode_bytes<scion.Problem>(body) ?? scion.Problem { error: "", why: "the server answered $status" }
     if p.paths.is_empty() { p.why } else { "${p.why}: ${std.text.join(p.paths, ", ")}" }
+}
+
+priv fn show_pulled(p: Pulled) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for path in p.updated { std.sys.Stdio.write_out(std.bytes.of_str("U $path\n"))? }
+    for path in p.deleted { std.sys.Stdio.write_out(std.bytes.of_str("D $path\n"))? }
 }
