@@ -1,0 +1,84 @@
+/// The pack record header, in the format written now and the ones packs written before hold.
+namespace scion
+
+priv const PACK_MAGIC: str = "SPK3"
+/// Bytes before the stored bytes of a record written now.
+pub const PACK_HEADER: u64 = 85
+priv const PACK_MAGIC_V2: str = "SPK2"
+priv const PACK_HEADER_V2: u64 = 77
+priv const PACK_MAGIC_V1: str = "SPK1"
+/// Bytes before the stored bytes of a record written before ids were stored as bytes: the most
+/// any header takes.
+pub const PACK_HEADER_V1: u64 = 141
+
+/// What one record header says. `size` is the header's own length; `seq` is 0 in formats that
+/// did not record it.
+@derive(Eq, Show)
+pub struct RecordHead {
+    pub id: str
+    pub base: str
+    pub seq: u64
+    pub len: u64
+    pub size: u64
+}
+
+/// One pack record: `SPK3`, the id's 32 bytes, 0 for a whole blob or 1 for a delta, the base id's
+/// 32 bytes (zeros for a whole blob), the version `seq` and the stored length as 8 bytes
+/// little-endian each, then the stored bytes.
+pub fn pack_record(id: str, base: str, seq: u64, stored: [u8]) -> std.bytes.Bytes requires is_id(id) && (base.is_empty() || is_id(base)) {
+    let out = std.bytes.Bytes.with_capacity(PACK_HEADER + stored.len())
+    out.push_str(PACK_MAGIC)
+    push_raw_id(mut out, id)
+    out.push_byte(if base.is_empty() { 0 } else { 1 })
+    if base.is_empty() { for _ in 0..32 { out.push_byte(0) } } else { push_raw_id(mut out, base) }
+    out.push_u64_le(seq)
+    out.push_u64_le(stored.len())
+    out.push_bytes(stored)
+    out
+}
+
+/// Appends the 32 bytes the 64 hex digits of `id` spell.
+priv fn push_raw_id(mut out: std.bytes.Bytes, id: str) requires is_id(id) {
+    for i in 0..32 {
+        out.push_byte(std.enc.HEX_VALUES[id.byte(2 * i).to_u64()] * 16 + std.enc.HEX_VALUES[id.byte(2 * i + 1).to_u64()])
+    }
+}
+
+/// The header `head` starts with, in any format a pack may hold, or `.None` when it is not one.
+pub fn read_pack_header(head: [u8]) -> Option<RecordHead> {
+    let magic = if head.len() >= 4 { head[0..4] } else { head }
+    let binary = magic == std.bytes.of_str(PACK_MAGIC) || magic == std.bytes.of_str(PACK_MAGIC_V2)
+    if binary {
+        let v3 = magic == std.bytes.of_str(PACK_MAGIC)
+        let size = if v3 { PACK_HEADER } else { PACK_HEADER_V2 }
+        if head.len() < size || head[36] > 1 { return .None }
+        let base = if head[36] == 0 { "" } else { std.enc.hex_str(head[37..69]) }
+        let seq = if v3 { std.bytes.load_u64_le(head, 69) } else { 0 }
+        return .Some(RecordHead { id: std.enc.hex_str(head[4..36]), base, seq, len: std.bytes.load_u64_le(head, size - 8), size })
+    }
+    if head.len() < PACK_HEADER_V1 || magic != std.bytes.of_str(PACK_MAGIC_V1) { return .None }
+    let id = std.bytes.to_str(head[4..68]) ?? ""
+    let kind = head[68]
+    let base = std.bytes.to_str(head[69..133]) ?? ""
+    if !is_id(id) || kind > 1 || !is_id(base) { return .None }
+    .Some(RecordHead { id, base: if kind == 0 { "" } else { base }, seq: 0, len: std.bytes.load_u64_le(head, 133), size: PACK_HEADER_V1 })
+}
+
+/// Skip-delta: version `n` of a path is stored as a delta from version `n` with its lowest set
+/// bit cleared, which lies on the delta chain of version `n - 1`, so a read undoes at most
+/// log2(n) deltas. `hint` is version `n - 1`. Answers `n` and the blob to delta from, read only
+/// from what the pack records: the same pack and hint give the same answer after any restart.
+priv fn skip_base(s: State, hint: str) -> (u64, str) {
+    let .Some(h) = s.packed.get_cloned(hint) else { return (0, "") }
+    let seq = h.seq + 1
+    let want = seq & (seq - 1)
+    let cur = hint.clone()
+    let at = h
+    for _ in 0..64 {
+        if at.seq <= want || at.base.is_empty() { break }
+        let .Some(up) = s.packed.get_cloned(at.base) else { break }
+        cur = at.base.clone()
+        at = up
+    }
+    (seq, cur)
+}

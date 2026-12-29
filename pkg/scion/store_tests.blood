@@ -8,7 +8,8 @@ test "blobs and their delta bases read back from the store after the local pack 
             defer Repo.close(move r)
             ids.push(r.put_blob(version(0), "")?)
             for n in 1..5 { ids.push(r.put_blob(version(n), ids[ids.len() - 1])?) }
-            assert (r.state.with { mut s => s.packed.get_cloned(ids[4]) } ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }).depth == 4
+            let fourth = r.state.with { mut s => s.packed.get_cloned(ids[4]) } ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }
+            assert fourth.seq == 4 && fourth.depth == 1 && fourth.base == ids[0]
         }
         std.sys.Fs.remove("/r/blobs.pack")?
         let r = Repo.open("/r")?
@@ -28,7 +29,7 @@ test "a blob neither on disk nor in the store is not found, and a bad store reco
         let id = hex_id(std.bytes.of_str("never stored"))
         assert !r.has_blob(id)?
         assert try { r.get_blob(id)?; false } catch { Missing { kind: .Blob, .. } => true, _ => ? }
-        let bad = pack_record(id, "", pack_blob(std.bytes.of_str("something else"))).view_of().to_vec()
+        let bad = pack_record(id, "", 0, pack_blob(std.bytes.of_str("something else"))).view_of().to_vec()
         let len = bad.len()
         std.sys.Fs.write("/bad", bad)?
         let rec = std.sys.Fs.open("/bad", std.sys.OpenHow.ReadWriteCreate)?
@@ -67,7 +68,7 @@ test "records a crash left in spool are removed when the repository opens" {
 }
 
 priv fn keep_record(id: str, base: str, stored: [u8]) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Broken } {
-    let rec = pack_record(id, base, stored).view_of().to_vec()
+    let rec = pack_record(id, base, 0, stored).view_of().to_vec()
     let len = rec.len()
     std.sys.Fs.write("/rec", rec)?
     let f = std.sys.Fs.open("/rec", std.sys.OpenHow.Read)?
