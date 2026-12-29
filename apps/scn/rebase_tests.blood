@@ -1,7 +1,7 @@
 namespace scn
 
 test "after a refused land, rebase keeps your edit as a conflict and the next land succeeds" {
-    provide { std.sys.MemFs, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         seed(api, "f", "0")?
         clone(api, "/a")?
@@ -27,7 +27,7 @@ test "after a refused land, rebase keeps your edit as a conflict and the next la
 }
 
 test "rebase takes main's other changes and keeps your unrelated work uncommitted" {
-    provide { std.sys.MemFs, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         seed(api, "f", "0")?
         seed(api, "old", "0")?

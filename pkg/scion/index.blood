@@ -26,23 +26,26 @@ pub struct LogLine {
 }
 
 // shortcut: every changeset stays in memory, page `main` from the log when the repo outgrows RAM.
-/// Position `n` on main is `main[n - 1]`. Position 0 is the empty root.
+/// Position `n` on main is `main[n - 1]`. Position 0 is the empty root. Maps keyed by client
+/// paths and ids hash with `key`, a per-process secret, so crafted keys cannot flood a bucket.
 pub struct Index {
+    priv key: std.crypto.SipKey
     priv main: Vec<Changeset>
     priv main_ids: Vec<str>
-    priv main_pos: Map<str, u64>
-    priv drafts: Map<str, Changeset>
-    priv landed: Map<str, u64>
-    priv history: Map<str, Vec<Touch>>
-    priv dirs: Map<str, u64>
+    priv main_pos: std.SecureMap<str, u64>
+    priv drafts: std.SecureMap<str, Changeset>
+    priv landed: std.SecureMap<str, u64>
+    priv history: std.SecureMap<str, Vec<Touch>>
+    priv dirs: std.SecureMap<str, u64>
     /// Lowercased file or directory name to the spelling main last gave it.
-    priv folded: Map<str, str>
+    priv folded: std.SecureMap<str, str>
 }
 
-pub fn Index.new() -> Index {
+pub fn Index.new(key: std.crypto.SipKey) -> Index {
     Index {
-        main: [], main_ids: [], main_pos: Map.new(), drafts: Map.new(),
-        landed: Map.new(), history: Map.new(), dirs: Map.new(), folded: Map.new(),
+        key, main: [], main_ids: [], main_pos: std.SecureMap.with_key(key), drafts: std.SecureMap.with_key(key),
+        landed: std.SecureMap.with_key(key), history: std.SecureMap.with_key(key), dirs: std.SecureMap.with_key(key),
+        folded: std.SecureMap.with_key(key),
     }
 }
 
@@ -97,8 +100,8 @@ pub fn Index.chain(x: Index, rev: str) -> Chain fails { Missing } {
 }
 
 /// Later drafts in a chain win over earlier ones, and both win over main.
-priv fn Index.overlay(x: Index, c: Chain) -> Map<str, Change> {
-    let over: Map<str, Change> = Map.new()
+priv fn Index.overlay(x: Index, c: Chain) -> std.SecureMap<str, Change> {
+    let over: std.SecureMap<str, Change> = std.SecureMap.with_key(x.key)
     for id in c.drafts {
         if x.drafts.get_view(id) is .Some(d) {
             for ch in d.changes { over.insert(ch.path.clone(), ch.clone()) }
@@ -191,7 +194,7 @@ pub fn Index.apply(mut x: Index, move e: Entry) fails { Broken } {
             let keep = !ch.blob.is_empty()
             if keep != live {
                 for dir in dirs_above(ch.path) {
-                    let n = x.dirs.lookup(dir) ?? 0
+                    let n = x.dirs.get_cloned(dir) ?? 0
                     x.dirs.insert(dir.clone(), if keep { n + 1 } else { n - 1 })
                 }
             }
@@ -200,7 +203,8 @@ pub fn Index.apply(mut x: Index, move e: Entry) fails { Broken } {
                 x.folded.insert(ch.path.lower(), ch.path.clone())
             }
             let t = Touch { pos, blob: ch.blob.clone(), exec: ch.exec }
-            x.history.push_entry(ch.path.clone(), move t)
+            let at = x.history.ensure_str(ch.path, [])
+            x.history.push_at(at, move t)
         }
         let id = c.id()
         x.main_pos.insert(id.clone(), pos)

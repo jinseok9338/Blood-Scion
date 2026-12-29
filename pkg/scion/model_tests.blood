@@ -45,3 +45,13 @@ test "blob ids match the official BLAKE3 test vectors" {
         assert hex_id(input) == want
     }
 }
+
+test "a path listed twice is refused wherever the copies sit in the list" {
+    let blob = std.text.repeat("a", 64)
+    let c = Changeset {
+        parent: "", author: "t", message: "m", time: 1,
+        changes: [Change { path: "b", blob: blob.clone() }, Change { path: "a", blob: blob.clone() }, Change { path: "b" }],
+    }
+    let refused = try { c.check()?; false } catch { Invalid { kind, paths } => kind == .DuplicatePath && paths == ["b"] }
+    assert refused
+}
