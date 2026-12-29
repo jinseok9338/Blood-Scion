@@ -41,17 +41,20 @@ If a land is refused because main changed the same files: `scn rebase`, fix the 
 
 A running server describes itself and its whole API at `GET /llms.txt`.
 
+To keep blobs in an S3-compatible bucket as well (S3, R2), so that a lost disk does not lose them, set all of `SCION_S3_ENDPOINT` (e.g. `https://<account>.r2.cloudflarestorage.com`), `SCION_S3_BUCKET`, `SCION_S3_ACCESS_KEY` and `SCION_S3_SECRET_KEY`, and optionally `SCION_S3_REGION` (default `us-east-1`). The log is still only on the local disk ([#74](../../issues/74)).
+
 ## How it works
 
 - **Changesets** list only the files that changed, like Mononoke's Bonsai changesets. A changeset's id is the BLAKE3 hash of a fixed encoding; a blob's id is the hash of its bytes.
 - **The log** (`log`) is append-only. Every landing appends one record and is synced before the server answers. Restarting replays it into an in-memory index.
-- **Blobs** live in one append-only pack (`blobs.pack`), zstd-compressed, as a delta from the previous version of the same path when that is smaller.
+- **Blobs** live in one append-only pack (`blobs.pack`), zstd-compressed, as a delta from the previous version of the same path when that is smaller. With a bucket configured, each record is also put there before the upload is answered, and a blob missing from the pack is read back from the bucket.
 - **Durability** is tested by cutting power at every disk operation of a landing and checking what a restart serves (912 cuts over HTTP), plus randomized commit, land and restart sequences.
 - **Specification:** what is reproduced from Mononoke and what is not is in [issue #11](../../issues/11).
 
 ## Development
 
 ```sh
+./scripts/s3-test-server.sh           # SeaweedFS in Docker for the S3 tests
 blood check && blood test && blood lint
 ./scripts/check-comments.sh && ./scripts/check-size.sh
 ```

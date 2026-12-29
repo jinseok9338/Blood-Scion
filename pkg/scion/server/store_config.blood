@@ -1,0 +1,25 @@
+namespace scion.server
+
+/// Some `SCION_S3_*` variables are set but not all a bucket needs.
+pub struct BadConfig {
+    pub missing: Vec<str>
+}
+
+/// The S3 bucket blobs are kept in, from `SCION_S3_ENDPOINT`, `SCION_S3_BUCKET`,
+/// `SCION_S3_ACCESS_KEY`, `SCION_S3_SECRET_KEY` and `SCION_S3_REGION` (default `us-east-1`, which
+/// R2 takes as `auto`). `.None` when no `SCION_S3_*` variable is set: blobs stay on the local disk.
+pub fn s3_from_env(vars: Vec<(str, str)>) -> Option<scion.S3Config> fails { BadConfig } {
+    let get = Map.new()
+    for (k, v) in vars { if k.starts_with("SCION_S3_") && !v.is_empty() { get.insert(k.clone(), v.clone()) } }
+    if get.len() == 0 { return .None }
+    let need = ["SCION_S3_ENDPOINT", "SCION_S3_BUCKET", "SCION_S3_ACCESS_KEY", "SCION_S3_SECRET_KEY"]
+    let missing: Vec<str> = [n.clone() for n in need if !get.contains(n)]
+    if !missing.is_empty() { fail BadConfig { missing } }
+    .Some(scion.S3Config {
+        endpoint: get.get_cloned("SCION_S3_ENDPOINT") ?? "",
+        bucket: get.get_cloned("SCION_S3_BUCKET") ?? "",
+        zone: get.get_cloned("SCION_S3_REGION") ?? "us-east-1",
+        access: get.get_cloned("SCION_S3_ACCESS_KEY") ?? "",
+        secret: get.get_cloned("SCION_S3_SECRET_KEY") ?? "",
+    })
+}

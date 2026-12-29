@@ -1,0 +1,28 @@
+namespace scion.server
+
+test "S3 settings come from SCION_S3_* variables, all or none" {
+    let all: Vec<(str, str)> = [("SCION_S3_ENDPOINT", "https://a.example"), ("SCION_S3_BUCKET", "b"), ("SCION_S3_ACCESS_KEY", "k"), ("SCION_S3_SECRET_KEY", "s")]
+    assert s3_from_env([("HOME", "/h"), ("SCION_S3_REGION", "")])? is .None
+    let c = s3_from_env(all)? ?? fail std.NotFound {}
+    assert c.endpoint == "https://a.example" && c.bucket == "b" && c.access == "k" && c.secret == "s" && c.zone == "us-east-1"
+    let with_region = all.clone()
+    with_region.push(("SCION_S3_REGION", "auto"))
+    assert (s3_from_env(with_region)? ?? fail std.NotFound {}).zone == "auto"
+    let missing = try { let _ = s3_from_env([("SCION_S3_ENDPOINT", "https://a.example"), ("SCION_S3_BUCKET", "")])?; [] } catch { BadConfig { missing } => missing }
+    assert missing == ["SCION_S3_BUCKET", "SCION_S3_ACCESS_KEY", "SCION_S3_SECRET_KEY"]
+}
+
+test "a server keeping blobs in S3 still answers an upload and gives the bytes back after its pack is lost" {
+    let bucket = scion.S3Config { endpoint: "http://127.0.0.1:19000", bucket: "scion-test", zone: "us-east-1", access: "scion", secret: "scion-secret" }
+    let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.S3(bucket) } {
+        let (made, _) = scion.s3_call(bucket, http.Method.Put, "/scion-test", [])?
+        assert made == 200 || made == 409
+        let bytes = std.bytes.of_str("kept in the bucket")
+        let id = provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } { scion.Api.Http.Client { base: "http://local" }.put_blob(bytes, .None)? }
+        std.sys.Fs.remove("/r/blobs.pack")?
+        provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } { assert scion.Api.Http.Client { base: "http://local" }.get_blob(id)? == bytes }
+    }
+    }
+}
