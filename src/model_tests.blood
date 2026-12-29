@@ -1,0 +1,29 @@
+namespace scion
+
+priv fn sample() -> Changeset {
+    Changeset {
+        parent: "", author: "ada", message: "two files", time: 1700000000,
+        changes: [
+            Change { path: "b.txt", blob: std.text.repeat("b", 64), exec: true },
+            Change { path: "a.txt", blob: "" },
+        ],
+    }
+}
+
+test "the canonical encoding is fixed byte for byte" {
+    let want = "scion.changeset.v1\n0:\n3:ada\n9:two files\n10:1700000000\n0:\n1:2\n5:a.txt\n0:\n1:0\n5:b.txt\n64:${std.text.repeat("b", 64)}\n1:1\n"
+    assert sample().canonical() == want
+    assert sample().id() == hex_id(std.bytes.of_str(want))
+}
+
+test "the order of changes does not change the id" {
+    let c = sample()
+    c.changes.reverse()
+    assert c.id() == sample().id()
+}
+
+test "fields cannot run into each other" {
+    let a = Changeset { parent: "", author: "a", message: "1:b", time: 0, changes: [] }
+    let b = Changeset { parent: "", author: "a\n1:b", message: "", time: 0, changes: [] }
+    assert a.id() != b.id()
+}
