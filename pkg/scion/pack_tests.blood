@@ -4,11 +4,11 @@ test "a pack record header reads back, and anything else is not a header" {
     let id = hex_id(std.bytes.of_str("x"))
     let base = hex_id(std.bytes.of_str("y"))
     for (b, want) in [("", ""), (base.clone(), base.clone())] {
-        let rec = pack_record(id, b, [1, 2, 3])
+        let rec = pack_record(id, b, 7, [1, 2, 3])
         assert rec.len() == PACK_HEADER + 3
-        assert read_pack_header(rec.view_of()) == .Some((id.clone(), want.clone(), 3u64, PACK_HEADER))
+        assert read_pack_header(rec.view_of()) == .Some(RecordHead { id: id.clone(), base: want.clone(), seq: 7, len: 3, size: PACK_HEADER })
     }
-    let bad = pack_record(id, "", [])
+    let bad = pack_record(id, "", 0, [])
     let bytes = bad.view_of().to_vec()
     bytes[0] = 'X'
     assert read_pack_header(bytes) == .None
@@ -106,7 +106,7 @@ test "a blob stored as a delta reads back whole, before and after a restart, and
         defer Repo.close(move r)
         for n in 0..30 { assert r.get_blob(ids[n])? == version(n) }
         let depths = r.state.with { mut s => [(s.packed.get_cloned(id) ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }).depth for id in ids] }
-        assert depths[1] == 1 && depths[20] == 20 && depths[21] == 0 && depths[22] == 1
+        for n in 0..30 { assert depths[n] == ones(n) }
         let grown = std.sys.Fs.read("/r/blobs.pack")?.len() - before
         assert grown < 29 * before / 4
     }

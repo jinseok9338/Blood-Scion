@@ -136,7 +136,7 @@ test "a missing blob answers 404 and a damaged one 500, each naming the blob" {
     provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let missing = scion.hex_id(std.bytes.of_str("never sent"))
         let damaged = scion.hex_id(std.bytes.of_str("damaged"))
-        let rec = scion.pack_record(damaged, "", scion.pack_blob(std.bytes.of_str("something else"))).view_of().to_vec()
+        let rec = scion.pack_record(damaged, "", 0, scion.pack_blob(std.bytes.of_str("something else"))).view_of().to_vec()
         let len = rec.len()
         std.sys.Fs.write("/rec", rec)?
         let f = std.sys.Fs.open("/rec", std.sys.OpenHow.Read)?
