@@ -4,14 +4,14 @@ namespace scion.server
 pub const LOG_LIMIT: u64 = 100
 
 /// Serves the repository in `dir`, which only this process may open.
-pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore, Identity } fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen } {
+pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore, Identity, Audit } fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen } {
     let repo: scion.Repo = scion.Repo.open(dir)?
     defer scion.Repo.close(move repo)
 
     fn head() -> str { repo.head() }
 
     fn health() -> str fails { std.sys.IoError, http.Answered } {
-        repo.health() catch { scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()), _ => ? }
+        repo.health() catch { scion.Broken { kind, at, detail } => fail answer_broken("health", kind, at, detail), std.sys.IoError { kind, path } => fail internal("health", "${std.text.show(kind)} $path") }
     }
 
     fn log(path: Option<str>, limit: Option<u64>) -> Vec<scion.LogLine> {
@@ -21,31 +21,31 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
     // shortcut: each upload is held whole in memory, stream it to disk when concurrent large uploads matter.
     fn put_blob(data: Vec<u8>, base: Option<str>) -> str fails { std.sys.IoError, http.Answered } {
         repo.put_blob(data, base ?? "") catch {
-            scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
-            scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()),
-            _ => ?,
+            scion.Invalid { kind, paths } => fail answer("put_blob", 400, scion.Invalid { kind, paths }.problem()),
+            scion.Broken { kind, at, detail } => fail answer_broken("put_blob", kind, at, detail),
+            std.sys.IoError { kind, path } => fail internal("put_blob", "${std.text.show(kind)} $path"),
         }
     }
 
     fn get_blob(id: str) -> Vec<u8> fails { std.sys.IoError, http.Answered } {
         repo.get_blob(id) catch {
-            scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
-            std.sys.IoError { kind: .NotFound, .. } => fail answer(404, scion.Missing { kind: .Blob, name: id.clone() }.problem()),
-            scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()),
-            _ => ?,
+            scion.Invalid { kind, paths } => fail answer("get_blob", 400, scion.Invalid { kind, paths }.problem()),
+            std.sys.IoError { kind: .NotFound, .. } => fail answer("get_blob", 404, scion.Missing { kind: .Blob, name: id.clone() }.problem()),
+            scion.Broken { kind, at, detail } => fail answer_broken("get_blob", kind, at, detail),
+            std.sys.IoError { kind, path } => fail internal("get_blob", "${std.text.show(kind)} $path"),
         }
     }
 
     fn get_blobs(ids: Vec<str>) -> http.Response fails { std.sys.IoError, http.Answered } {
-        if ids.len() > scion.BATCH_IDS { fail answer(400, scion.Invalid { kind: .TooLarge, paths: [] }.problem()) }
+        if ids.len() > scion.BATCH_IDS { fail answer("get_blobs", 400, scion.Invalid { kind: .TooLarge, paths: [] }.problem()) }
         let out = std.bytes.Bytes.new()
         for id in ids {
             if out.len() >= scion.BATCH_BYTES { break }
             let bytes = repo.get_blob(id) catch {
-                scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
-                std.sys.IoError { kind: .NotFound, .. } => fail answer(404, scion.Missing { kind: .Blob, name: id.clone() }.problem()),
-            scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()),
-                _ => ?,
+                scion.Invalid { kind, paths } => fail answer("get_blobs", 400, scion.Invalid { kind, paths }.problem()),
+                std.sys.IoError { kind: .NotFound, .. } => fail answer("get_blobs", 404, scion.Missing { kind: .Blob, name: id.clone() }.problem()),
+            scion.Broken { kind, at, detail } => fail answer_broken("get_blobs", kind, at, detail),
+                std.sys.IoError { kind, path } => fail internal("get_blobs", "${std.text.show(kind)} $path"),
             }
             scion.push_frame(mut out, id, bytes)
         }
@@ -56,39 +56,54 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
         let sent = c.clone()
         if Identity.of(authorization) is .Some(name) { sent.author = name.clone() }
         repo.commit(move sent) catch {
-            scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
-            scion.Missing { kind, name } => fail answer(404, scion.Missing { kind, name }.problem()),
-            scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()),
-            _ => ?,
+            scion.Invalid { kind, paths } => fail answer("commit", 400, scion.Invalid { kind, paths }.problem()),
+            scion.Missing { kind, name } => fail answer("commit", 404, scion.Missing { kind, name }.problem()),
+            scion.Broken { kind, at, detail } => fail answer_broken("commit", kind, at, detail),
+            std.sys.IoError { kind, path } => fail internal("commit", "${std.text.show(kind)} $path"),
         }
     }
 
     fn land(id: str) -> scion.Landed fails { std.sys.IoError, http.Answered } {
         repo.land_stack(id) catch {
-            scion.Invalid { kind, paths } => fail answer(400, scion.Invalid { kind, paths }.problem()),
-            scion.Missing { kind, name } => fail answer(404, scion.Missing { kind, name }.problem()),
-            scion.Conflict { paths } => fail answer(409, scion.Conflict { paths }.problem()),
-            scion.Broken { kind, at } => fail answer(503, scion.Broken { kind, at }.problem()),
-            _ => ?,
+            scion.Invalid { kind, paths } => fail answer("land", 400, scion.Invalid { kind, paths }.problem()),
+            scion.Missing { kind, name } => fail answer("land", 404, scion.Missing { kind, name }.problem()),
+            scion.Conflict { paths } => fail answer("land", 409, scion.Conflict { paths }.problem()),
+            scion.Broken { kind, at, detail } => fail answer_broken("land", kind, at, detail),
+            std.sys.IoError { kind, path } => fail internal("land", "${std.text.show(kind)} $path"),
         }
     }
 
     fn file(rev: str, path: str) -> scion.File fails { http.Answered } {
         let relative = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
         repo.file_at(rev, relative) catch {
-            scion.Missing { kind, name } => fail answer(404, scion.Missing { kind, name }.problem()),
+            scion.Missing { kind, name } => fail answer("file", 404, scion.Missing { kind, name }.problem()),
         }
     }
 
     fn list(rev: str, prefix: Option<str>) -> Vec<scion.File> fails { http.Answered } {
         repo.list(rev, prefix ?? "") catch {
-            scion.Missing { kind, name } => fail answer(404, scion.Missing { kind, name }.problem()),
+            scion.Missing { kind, name } => fail answer("list", 404, scion.Missing { kind, name }.problem()),
         }
     }
 
     fn llms() -> http.Response { http.Response.text(200, llms_txt()) }
 }
 
-priv fn answer(status: u16, move p: scion.Problem) -> http.Answered {
+/// A refusal (4xx) or failure (5xx) answered to the client, also recorded in the [[Audit]] log.
+priv fn answer(op: str, status: u16, move p: scion.Problem) -> http.Answered needs { Audit } {
+    Audit.record(Event { event: if status >= 500 { "failed" } else { "refused" }, route: op.clone(), status, detail: p.why.clone() })
     http.Answered { answer: http.Response.json(status, p) }
+}
+
+/// A store or log failure: the client gets the generic reason, the audit log the cause.
+priv fn answer_broken(op: str, kind: scion.Broken.Kind, at: u64, detail: str) -> http.Answered needs { Audit } {
+    let p = scion.Broken { kind, at }.problem()
+    Audit.record(Event { event: "failed", route: op.clone(), status: 503, detail: if detail.is_empty() { p.why.clone() } else { detail.clone() } })
+    http.Answered { answer: http.Response.json(503, p) }
+}
+
+/// A disk error: the client learns nothing about the server's files, the audit log does.
+priv fn internal(op: str, detail: str) -> http.Answered needs { Audit } {
+    Audit.record(Event { event: "failed", route: op.clone(), status: 500, detail: detail.clone() })
+    http.Answered { answer: http.Response.json(500, scion.Problem { error: "internal", why: "the server could not read or write its storage" }) }
 }

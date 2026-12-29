@@ -45,6 +45,13 @@ priv fn listen(dir: str, port: u16, access: Option<AccessConfig>)
 {
     let notice = torn_notice(dir)?
     if !notice.is_empty() { std.sys.Stdio.eprintln(notice) }
+    provide { Audit.Stderr } { gated(dir, port, access)? }
+}
+
+priv fn gated(dir: str, port: u16, access: Option<AccessConfig>)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, scion.BlobStore, scion.LogStore, Audit }
+    fails { std.sys.IoError, scion.Broken, scion.AlreadyOpen, http.RouteConflict }
+{
     if access is .Some(a) {
         std.sys.Stdio.eprintln("auth: ${a.tokens.len()} token(s) accepted, ${a.rate} requests a second each; listening on every address")
         provide { Identity.FromTokens(a.tokens), Live(dir), scion.Api.Http.App, Gate(a.tokens, a.rate) } { run(http.ANY_ADDR, port)? }

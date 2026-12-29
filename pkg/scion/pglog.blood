@@ -57,14 +57,14 @@ priv fn pg_create_table(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } fail
     c.tx({ mut t =>
         let _ = pg_query(mut t, "SELECT pg_advisory_xact_lock(7239164183104655619)", [])?
         let _ = pg_exec(mut t, "CREATE TABLE IF NOT EXISTS scion_log (repo text NOT NULL, pos bigint NOT NULL, body text NOT NULL, PRIMARY KEY (repo, pos))", [])?
-    }) catch { Broken { kind, at } => fail Broken { kind, at }, _ => fail Broken { kind: .StoreFailed } }
+    }) catch { Broken { kind, at, detail } => fail Broken { kind, at, detail }, e => fail Broken { kind: .StoreFailed, detail: "postgres create table: ${std.text.show(e)}" } }
 }
 
 priv fn pg_connect(url: str) -> pg.Conn
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { Broken }
 {
-    try { pg.connect(pg.Config.from_url(url)?)? } catch { _ => fail Broken { kind: .StoreFailed } }
+    try { pg.connect(pg.Config.from_url(url)?)? } catch { e => fail Broken { kind: .StoreFailed, detail: "postgres connect: ${pg_why(e)}" } }
 }
 
 /// An idle connection, or a new one when none is left.
@@ -93,10 +93,13 @@ priv fn pg_close_all(move idle: Mutex<Vec<pg.Conn>>) needs { std.sys.Net, std.sy
 }
 
 priv fn pg_exec(mut c: pg.Conn, sql: str, params: [pg.Param]) -> i64 needs { std.sys.Net, std.sys.Poll } fails { Broken } {
-    c.exec(sql, params, 0, pg.PrepareMode.Auto) catch { _ => fail Broken { kind: .StoreFailed } }
+    c.exec(sql, params, 0, pg.PrepareMode.Auto) catch { e => fail Broken { kind: .StoreFailed, detail: "postgres: ${pg_why(e)}" } }
 }
 
 priv fn pg_query(mut c: pg.Conn, sql: str, params: [pg.Param]) -> Vec<Vec<Option<Vec<u8>>>> needs { std.sys.Net, std.sys.Poll } fails { Broken } {
-    let r = c.query(sql, params, 0, pg.PrepareMode.Auto) catch { _ => fail Broken { kind: .StoreFailed } }
+    let r = c.query(sql, params, 0, pg.PrepareMode.Auto) catch { e => fail Broken { kind: .StoreFailed, detail: "postgres: ${pg_why(e)}" } }
     r.rows
 }
+
+/// What went wrong talking to PostgreSQL, without the connection URL or its password.
+priv fn pg_why(e: pg.Error) -> str { std.text.show(e) }

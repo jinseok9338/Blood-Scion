@@ -42,7 +42,7 @@ test "new tokens are long, url-safe and different every time" {
     }
 }
 
-priv fn author_of_commit(claimed: str, authorization: Option<str>) -> str needs { std.sys.Fs, scion.BlobStore, scion.LogStore, Identity, std.sys.Random } fails { std.sys.IoError, http.ClientError, scion.Broken, scion.AlreadyOpen } {
+priv fn author_of_commit(claimed: str, authorization: Option<str>) -> str needs { std.sys.Fs, scion.BlobStore, scion.LogStore, Identity, Audit, std.sys.Random } fails { std.sys.IoError, http.ClientError, scion.Broken, scion.AlreadyOpen } {
     provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str(claimed), .None)?
@@ -56,8 +56,8 @@ priv fn author_of_commit(claimed: str, authorization: Option<str>) -> str needs 
 test "with tokens a commit is recorded under the token's name, whatever author it claims" {
     let t = Tokens.parse(token_line("scn_alice", Role.Write, "alice", 9_999_999_999))?
     provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem } {
-        provide { Identity.FromTokens(t) } { assert author_of_commit("mallory", .Some("Bearer scn_alice"))? == "alice" }
-        provide { Identity.Anyone } { assert author_of_commit("bob", .None)? == "bob" }
+        provide { Identity.FromTokens(t), Audit.Mem } { assert author_of_commit("mallory", .Some("Bearer scn_alice"))? == "alice" }
+        provide { Identity.Anyone, Audit.Mem } { assert author_of_commit("bob", .None)? == "bob" }
     }
 }
 

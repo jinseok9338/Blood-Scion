@@ -1,0 +1,47 @@
+namespace scion.server
+
+test "the gate records who was let in, who was refused and why, and never the token" {
+    let token = "scn_audit-reader"
+    let t = Tokens.parse(token_line(token, Role.Read, "ci", 9_999_999_999))?
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Audit.Mem, std.sys.Clock.Fixed } {
+        provide { Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50) } {
+            let cfg = http.Config {}
+            assert http.call_gated(http.TestReq.get("/head").header("authorization", "Bearer $token"), cfg).status == 200
+            assert http.call_gated(http.TestReq.get("/head"), cfg).status == 401
+            assert http.call_gated(http.TestReq.get("/head").header("authorization", "Bearer scn_nope"), cfg).status == 401
+            assert http.call_gated(http.TestReq.post("/land/x").header("authorization", "Bearer $token"), cfg).status == 403
+        }
+        let got = Audit.recorded()
+        let seen: Vec<str> = ["${e.event} ${e.who} ${e.route} ${e.status} ${e.detail}" for e in got]
+        assert seen == [
+            "allowed ci /head 0 ",
+            "refused  /head 401 no token",
+            "refused  /head 401 unknown or expired token",
+            "refused ci /land/{id} 403 read token writing",
+        ]
+        for e in got { assert !std.json.encode(e).contains(token) && !std.json.encode(e).contains("scn_nope") }
+    }
+}
+
+priv layer DownLog: scion.LogStore {
+    fn read_from(_from: u64) -> Vec<scion.Entry> fails { scion.Broken } { [] }
+    fn append(_at: u64, _e: scion.Entry) -> bool fails { scion.Broken } { fail scion.Broken { kind: .StoreFailed, detail: "postgres: connection refused" } }
+}
+
+test "a refused request and a store failure are recorded, the cause only in the log" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, DownLog, Audit.Mem } {
+        let body = provide { Identity.Anyone, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+            let api = scion.Api.Http.Client { base: "http://local" }
+            let blob = api.put_blob(std.bytes.of_str("x"), .None)?
+            let missing = try { let _ = api.land("nope")?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
+            assert missing == 404
+            try { let _ = api.commit(scion.Changeset { parent: "", author: "a", message: "m", time: 1, changes: [scion.Change { path: "x", blob }] }, .None)?; "" } catch {
+                http.ClientError.Response { status, body, .. } => { assert status == 503; std.bytes.to_str(body) ?? "" },
+                _ => ?,
+            }
+        }
+        assert !body.contains("postgres")
+        let got = [(e.event.clone(), e.route.clone(), e.status, e.detail.clone()) for e in Audit.recorded()]
+        assert got == [("refused", "land", 404u16, "no such revision"), ("failed", "commit", 503u16, "postgres: connection refused")]
+    }
+}

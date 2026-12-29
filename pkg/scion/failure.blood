@@ -24,11 +24,12 @@ pub struct Conflict {
     pub paths: Vec<str>
 }
 
-/// The log on disk cannot be trusted until a restart replays it. Answers 503.
-@derive(Copy)
+/// The log on disk cannot be trusted until a restart replays it, or a store did not answer. Answers 503.
 pub struct Broken {
     pub kind: Broken.Kind
     pub at: u64 = 0
+    /// Why, for operators only: never sent to clients.
+    pub detail: str = ""
 }
 
 @derive(Copy, Eq, Show)

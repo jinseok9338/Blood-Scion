@@ -6,7 +6,7 @@ priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 test "status shows added, modified and deleted files and ignores .scn and .git" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         seed(api, "keep.txt", "same")?
         seed(api, "edit.txt", "old")?
@@ -26,7 +26,7 @@ test "status shows added, modified and deleted files and ignores .scn and .git" 
 }
 
 test "commit records a draft on the server, stacks the next one on it, and leaves main alone" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         seed(api, "a.txt", "1")?
         clone(api, "/w")?
@@ -46,7 +46,7 @@ test "commit records a draft on the server, stacks the next one on it, and leave
 }
 
 test "a deletion is committed as a change with no blob" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         seed(api, "a.txt", "1")?
         seed(api, "b.txt", "2")?
@@ -78,7 +78,7 @@ test "on a real disk a clean clone needs no hashing and a same-size edit is stil
         defer std.r#test.TempDir.close(move tmp)?
         let repo = tmp.join("r")?
         let work = tmp.join("w")?
-        provide { scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Live(repo), scion.Api.Http.App, http.Call.Loopback } {
+        provide { scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live(repo), scion.Api.Http.App, http.Call.Loopback } {
             let api = scion.Api.Http.Client { base: "http://local" }
             seed(api, "a.txt", "aaaa")?
             seed(api, "b.txt", "bbbb")?

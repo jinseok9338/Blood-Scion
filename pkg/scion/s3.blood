@@ -61,9 +61,9 @@ pub fn s3_call(c: S3Config, method: http.Method, path: str, move body: Vec<u8>) 
         let res = http.Call.execute(req)?
         (res.status, res.bytes().to_vec())
     } catch {
-        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail Broken { kind: .StoreFailed },
-        http.ClientError.Request { .. } => fail Broken { kind: .StoreFailed },
-        http.ClientError.Response { .. } => fail Broken { kind: .StoreFailed },
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail Broken { kind: .StoreFailed, detail: "s3: bad request header" },
+        http.ClientError.Request { kind, .. } => fail Broken { kind: .StoreFailed, detail: "s3 ${http.method_name(method)}: ${std.text.show(kind)}" },
+        http.ClientError.Response { status, .. } => fail Broken { kind: .StoreFailed, detail: "s3 ${http.method_name(method)}: status $status" },
     }
 }
 
@@ -78,6 +78,6 @@ pub layer BlobStore.S3(c: S3Config): BlobStore needs { http.Call, std.sys.Clock 
 priv fn object(c: S3Config, method: http.Method, id: str, move body: Vec<u8>) -> Option<Vec<u8>> needs { http.Call, std.sys.Clock } fails { Broken } {
     let (status, got) = s3_call(c, method, "/${c.bucket}/$id", move body)?
     if status == 404 { return .None }
-    if status != 200 { fail Broken { kind: .StoreFailed } }
+    if status != 200 { fail Broken { kind: .StoreFailed, detail: "s3 ${http.method_name(method)} $id: status $status" } }
     .Some(got)
 }
