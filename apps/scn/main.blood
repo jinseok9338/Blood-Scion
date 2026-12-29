@@ -72,7 +72,7 @@ pub fn run(cmd: Command)
         .Clone { server, dir } => clone(scion.Api.Http.Client { base: server.clone() }, dir)?,
         .Status { dir } => {
             let root = find_root(dir)?
-            for d in diff(root, load_state(root)?)? {
+            for d in status(root)? {
                 let mark = match d.kind { .Added => "A", .Modified => "M", .Deleted => "D" }
                 std.sys.Stdio.write_out(std.bytes.of_str("$mark ${d.path}\n"))?
             }
