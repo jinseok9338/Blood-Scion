@@ -11,11 +11,38 @@ pub enum Command {
         @cli.Command(positional: true, help: "Folder to create the working copy in")
         dir: str,
     },
+    /// Shows files added (A), modified (M) and deleted (D) since the last sync.
+    Status {
+        @cli.Command(positional: true, help: "Working copy", default: ".")
+        dir: str,
+    },
+    /// Records what changed as a draft on the server. Main does not move until `scn land`.
+    Commit {
+        @cli.Command(short: "m", help: "What the change does")
+        message: str,
+        @cli.Command(positional: true, help: "Working copy", default: ".")
+        dir: str,
+    },
 }
 
-pub fn run(cmd: Command) needs { http.Call, std.sys.Fs } fails { http.ClientError, std.sys.IoError, Refused } {
+pub fn run(cmd: Command)
+    needs { http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
+{
     match cmd {
         .Clone { server, dir } => clone(scion.Api.Http.Client { base: server.clone() }, dir)?,
+        .Status { dir } => {
+            for d in diff(dir, load_state(dir)?)? {
+                let mark = match d.kind { .Added => "A", .Modified => "M", .Deleted => "D" }
+                std.sys.Stdio.write_out(std.bytes.of_str("$mark ${d.path}\n"))?
+            }
+        },
+        .Commit { message, dir } => {
+            let author = std.sys.Env.var("USER") ?? "unknown"
+            let time = std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
+            let id = commit(dir, message, author, time)?
+            std.sys.Stdio.write_out(std.bytes.of_str("draft $id\n"))?
+        },
     }
 }
 
@@ -28,6 +55,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     } catch {
         Refused { kind, name } => { std.sys.Stdio.eprintln("scn: ${Refused { kind, name }.why()}"); 1 },
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("scn: $path: $kind"); 1 },
+        std.Malformed { .. } | std.json.Bad { .. } => { std.sys.Stdio.eprintln("scn: .scn/state.json is damaged"); 1 },
         http.ClientError.Response { status, body, .. } => { std.sys.Stdio.eprintln("scn: ${server_said(status, body)}"); 1 },
         http.ClientError.Request { url, .. } => { std.sys.Stdio.eprintln("scn: cannot reach $url"); 1 },
         u => cli.report(u),
