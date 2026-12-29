@@ -1,0 +1,67 @@
+namespace scn
+
+test "two working copies edit different files and both land without a rebase" {
+    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        seed(api, "a.txt", "a0")?
+        seed(api, "b.txt", "b0")?
+        clone(api, "/a")?
+        clone(api, "/b")?
+        write("/a/a.txt", "a1")?
+        write("/b/b.txt", "b1")?
+        let _ = commit("/a", "edit a", "ada", 1)?
+        let _ = commit("/b", "edit b", "bo", 2)?
+        let _ = land("/a")?
+        let (landed, pulled) = land("/b")?
+        assert landed.landed.len() == 1
+        assert pulled == Pulled { updated: ["a.txt"], deleted: [] }
+        assert std.sys.Fs.read_text("/b/a.txt")? == "a1"
+        assert pull("/a")? == Pulled { updated: ["b.txt"], deleted: [] }
+        assert std.sys.Fs.read_text("/a/b.txt")? == "b1"
+        assert load_state("/a")?.base == api.head()? && load_state("/b")?.base == api.head()?
+    }
+}
+
+test "the second land of the same file is a 409 and changes nothing" {
+    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        seed(api, "f", "0")?
+        clone(api, "/a")?
+        clone(api, "/b")?
+        write("/a/f", "mine")?
+        write("/b/f", "theirs")?
+        let _ = commit("/a", "a", "ada", 1)?
+        let _ = commit("/b", "b", "bo", 2)?
+        let _ = land("/a")?
+        let head = api.head()?
+        let status = try { let _ = land("/b")?; 0 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
+        assert status == 409
+        assert api.head()? == head
+        assert load_state("/b")?.drafts.len() == 1
+    }
+}
+
+test "pull refuses unlanded drafts and local edits main also changed, and applies deletions" {
+    provide { std.sys.MemFs, scion_server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        seed(api, "f", "0")?
+        seed(api, "g", "0")?
+        clone(api, "/a")?
+        clone(api, "/b")?
+        write("/a/f", "1")?
+        std.sys.Fs.remove("/a/g")?
+        let _ = commit("/a", "edit f, drop g", "ada", 1)?
+        let pending = try { let _ = pull("/a")?; false } catch { Refused { kind, .. } => kind == .DraftsPending, _ => ? }
+        assert pending
+        let _ = land("/a")?
+        write("/b/f", "local")?
+        let clash = try { let _ = pull("/b")?; false } catch { Refused { kind, name } => kind == .LocalChanges && name == "f", _ => ? }
+        assert clash
+        assert std.sys.Fs.read_text("/b/f")? == "local"
+        write("/b/f", "0")?
+        assert pull("/b")? == Pulled { updated: ["f"], deleted: ["g"] }
+        assert !std.sys.Fs.exists("/b/g")?
+        let nothing = try { let _ = land("/b")?; false } catch { Refused { kind, .. } => kind == .NothingToLand, _ => ? }
+        assert nothing
+    }
+}

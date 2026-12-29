@@ -1,0 +1,59 @@
+/// `scn land` and `scn pull`: put drafts on main, and bring the working copy up to main.
+namespace scn
+
+@derive(Eq, Show)
+pub struct Pulled {
+    pub updated: Vec<str>
+    pub deleted: Vec<str>
+}
+
+/// Lands the top draft with its stack, forgets the drafts, then pulls main.
+pub fn land(dir: str) -> (scion.Landed, Pulled)
+    needs { http.Call, std.sys.Fs }
+    fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
+{
+    let s = load_state(dir)?
+    if s.drafts.is_empty() { fail Refused { kind: .NothingToLand, name: dir.clone() } }
+    let landed = scion.Api.Http.Client { base: s.server.clone() }.land(s.drafts[s.drafts.len() - 1])?
+    s.drafts = []
+    s.save(dir)?
+    (landed, pull(dir)?)
+}
+
+/// Makes the working copy match main's head. Refuses while drafts are unlanded, and leaves
+/// alone any file the user changed that main changed too.
+pub fn pull(dir: str) -> Pulled
+    needs { http.Call, std.sys.Fs }
+    fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
+{
+    let s = load_state(dir)?
+    if !s.drafts.is_empty() { fail Refused { kind: .DraftsPending, name: dir.clone() } }
+    let api = scion.Api.Http.Client { base: s.server.clone() }
+    let head = api.head()?
+    let theirs = if head.is_empty() { [] } else { api.list(head, .None)? }
+    let mine: Map<str, str> = Map.new()
+    for f in s.files { mine.insert(f.path.clone(), f.blob.clone()) }
+    let touched: Set<str> = Set.new()
+    for d in diff(dir, s)? { let _ = touched.insert(d.path.clone()) }
+
+    let out = Pulled { updated: [], deleted: [] }
+    for f in theirs {
+        if mine.get_view(f.path) is .Some(was) && was == f.blob {
+            mine.remove(f.path)
+            continue
+        }
+        out.updated.push(f.path.clone())
+        mine.remove(f.path)
+    }
+    out.deleted = [p.clone() for p in mine.keys_view()]
+    let clashes = [p.clone() for p in out.updated if touched.contains(p)]
+    for p in out.deleted { if touched.contains(p) { clashes.push(p.clone()) } }
+    if !clashes.is_empty() { fail Refused { kind: .LocalChanges, name: std.text.join(clashes, ", ") } }
+
+    for f in theirs { if out.updated.contains(f.path) { write_file(api, dir, f)? } }
+    for p in out.deleted { std.sys.Fs.remove(std.path.join(dir, p))? }
+    s.base = head
+    s.files = theirs
+    s.save(dir)?
+    out
+}
