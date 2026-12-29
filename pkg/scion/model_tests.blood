@@ -11,7 +11,7 @@ priv fn sample() -> Changeset {
 }
 
 test "the canonical encoding is fixed byte for byte" {
-    let want = "scion.changeset.v1\n0:\n3:ada\n9:two files\n10:1700000000\n0:\n1:2\n5:a.txt\n0:\n1:0\n5:b.txt\n64:${std.text.repeat("b", 64)}\n1:1\n"
+    let want = "scion.changeset.v2\n0:\n3:ada\n9:two files\n10:1700000000\n0:\n1:2\n5:a.txt\n0:\n1:0\n5:b.txt\n64:${std.text.repeat("b", 64)}\n1:1\n"
     assert sample().canonical() == want
     assert sample().id() == hex_id(std.bytes.of_str(want))
 }
@@ -28,21 +28,14 @@ test "fields cannot run into each other" {
     assert a.id() != b.id()
 }
 
-test "blob ids match the official BLAKE3 test vectors" {
-    for (len, want) in [
-        (0u64, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
-        (1, "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213"),
-        (1023, "10108970eeda3eb932baac1428c7a2163b0e924c9a9e25b35bba72b28f70bd11"),
-        (1024, "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7"),
-        (1025, "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444"),
-        (2048, "e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a"),
-        (2049, "5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030"),
-        (8193, "bab6c09cb8ce8cf459261398d2e7aef35700bf488116ceb94a36d0f5f1b7bc3b"),
-        (31744, "62b6960e1a44bcc1eb1a611a8d6235b6b4b78f32e7abc4fb4c6cdcce94895c47"),
-        (102400, "bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085"),
+test "blob ids match the FIPS 180-2 SHA-256 test vectors" {
+    for (input, want) in [
+        ("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        ("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+        ("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"),
+        (std.text.repeat("a", 1_000_000), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"),
     ] {
-        let input: Vec<u8> = [(i % 251).to_u8() for i in 0..len]
-        assert hex_id(input) == want
+        assert hex_id(std.bytes.of_str(input)) == want
     }
 }
 

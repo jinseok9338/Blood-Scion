@@ -16,5 +16,5 @@ Each release carries `provenance.sigstore.json` (SLSA build provenance for the b
 
 ## Known limits
 
-- Blood's TLS and cryptography, including the BLAKE3 used for ids and the HMAC-SHA256 used to sign S3 requests, are unaudited (Blood's own warning). Terminate TLS in front of the server with an audited implementation.
+- Blood's TLS and cryptography, including the SHA-256 used for ids and the HMAC-SHA256 used to sign S3 requests, are unaudited (Blood's own warning). Terminate TLS in front of the server with an audited implementation.
 - Progress against OWASP ASVS 5.0 level 2 is tracked in GitHub issues.

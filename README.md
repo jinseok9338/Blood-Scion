@@ -4,7 +4,7 @@ A small version control server in the spirit of Meta's [Mononoke](https://github
 
 Clients send changes; the **server** puts them on a single `main`, rebasing on the server (pushrebase). People and agents who edit different files never fetch, rebase and retry: their land succeeds the first time.
 
-> **Status: early.** Blood itself is pre-1.0 (this repository pins 0.0.26), and Blood's TLS and cryptography, including the BLAKE3 used for ids, are unaudited. Put the server behind a TLS reverse proxy and treat it as a tool for teams that can tolerate an early project.
+> **Status: early.** Blood itself is pre-1.0 (this repository pins 0.0.26), and Blood's TLS and cryptography, including the SHA-256 used for ids, are unaudited. Put the server behind a TLS reverse proxy and treat it as a tool for teams that can tolerate an early project.
 
 ## Why
 
@@ -60,7 +60,7 @@ To keep the log in PostgreSQL as well, set `SCION_PG_URL` (e.g. `postgres://user
 
 ## How it works
 
-- **Changesets** list only the files that changed, like Mononoke's Bonsai changesets. A changeset's id is the BLAKE3 hash of a fixed encoding; a blob's id is the hash of its bytes.
+- **Changesets** list only the files that changed, like Mononoke's Bonsai changesets. A changeset's id is the SHA-256 hash of a fixed encoding; a blob's id is the hash of its bytes.
 - **The log** (`log`) is append-only. Every landing appends one record and is synced before the server answers. Restarting replays it into an in-memory index. With a database configured, each record is first written there at the next position; a server that finds the position taken reads what it missed and plans again.
 - **Blobs** live in one append-only pack (`blobs.pack`), zstd-compressed, as a delta from the previous version of the same path when that is smaller. With a bucket configured, each record is also put there before the upload is answered, and a blob missing from the pack is read back from the bucket.
 - **Durability** is tested by cutting power at every disk operation of a landing and checking what a restart serves (912 cuts over HTTP), plus randomized commit, land and restart sequences.
