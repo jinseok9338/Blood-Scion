@@ -106,14 +106,9 @@ priv fn place(r: Repo, out: std.os.Fd, mut w: Rewrite, id: str, seq: u64, prev: 
     bytes
 }
 
-/// `bytes` compressed against `dict` as [[Repo.put_blob]] stores them, with no content size in the frame.
-/// The window is the smallest that covers `dict` and `bytes` together, at most the
-/// 8 MiB of [[zstd_options]]: the same reach in a fraction of the memory.
+/// `bytes` compressed against `dict` as [[Repo.put_blob]] stores them, held in memory.
 priv fn squeeze(bytes: [u8], dict: [u8]) -> Vec<u8> {
-    let span = bytes.len() + dict.len()
-    let wl: u64 = 10
-    while wl < zstd_options().window_log && (1u64 << wl) < span { wl += 1 }
-    let e = std.compress.zstd.Encoder.with_dict(std.compress.zstd.EncodeOptions { window_log: wl, checksum: false }, std.compress.zstd.Dict.raw_content(dict))
+    let e = encoder(dict, bytes.len())
     let out: Vec<u8> = []
     e.push(bytes, mut out)
     let _ = finish(move e, mut out)
