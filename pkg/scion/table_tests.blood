@@ -97,3 +97,92 @@ test "a lookup in an id table of 2,000 keys stays within its allocations" {
         assert lookup_in_budget(ids, 5000)? == .None
     }
 }
+
+/// Whether opening the id table `ids` in `dir` at `width` is refused as corrupt.
+priv fn refused_at(dir: str, width: u64) -> str needs { std.sys.Fs, std.sys.Random } requires width >= 1 && width <= 64 {
+    try { let t = scion.table.IdTable.open(writable(dir)?, "ids", width)?; scion.table.IdTable.close(move t); "opened" } catch {
+        scion.table.Corrupt { .. } => "refused",
+        std.sys.IoError { .. } => "disk error",
+        std.os.Errno { .. } => "errno",
+    }
+}
+
+/// Writes `n` little-endian at `at` of the file `path`, and cuts or grows the file to `len`.
+priv fn patch(path: str, at: u64, n: u64, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.sys.Fs.read(path)?
+    for i in 0..8 { b[at + i] = ((n >> (8 * i)) & 255).to_u8() }
+    while b.len() < len { b.push(0) }
+    std.sys.Fs.write(path, b[0..len].to_vec())?
+}
+
+test "an id table whose head does not fit its file is refused, whichever part is off" {
+    let slot = 1 + 32 + 8
+    let whole = 64 + 16 * slot
+    let cases: Vec<(u64, u64, u64)> = [(16, 16, whole + 1), (16, 24, 64 + 24 * slot), (24, 9, whole), (8, 9, whole), (16, 16, 10)]
+    for (at, n, len) in cases {
+        provide { std.sys.MemFs, std.sys.Random.Fixed } {
+            {
+                let ids = open_ids("/t")?
+                defer scion.table.IdTable.close(move ids)
+                put_kv(mut ids, 1, 2)?
+            }
+            assert refused_at("/t", 8) == "opened"
+            patch("/t/ids", at, n, len)?
+            assert refused_at("/t", 8) == "refused"
+        }
+    }
+}
+
+test "an id table doubles only once more than half its slots are used, and keeps a key of zeros" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let ids = open_ids("/t")?
+        defer scion.table.IdTable.close(move ids)
+        let zeros: Vec<u8> = [0u8 for _ in 0..32]
+        try { ids.put(zeros, tval(7))? } catch { scion.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        for k in 1u64..8 { put_kv(mut ids, k, k)? }
+        assert std.sys.Fs.read("/t/ids")?.len() == 64 + 16 * 41
+        assert refused_at("/t", 8) == "opened"
+        put_kv(mut ids, 8, 8)?
+        assert std.sys.Fs.read("/t/ids")?.len() == 64 + 32 * 41
+        for k in 9u64..40 { put_kv(mut ids, k, k)? }
+        let kept = try { ids.get(zeros)? } catch { scion.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        assert kept == .Some(tval(7)) && ids.len() == 40
+    }
+}
+
+test "a new id table keeps its random hash key in its head, and holds values of one byte" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let t = try { scion.table.IdTable.open(writable("/t")?, "ids", 1)? } catch { scion.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        defer scion.table.IdTable.close(move t)
+        let head = std.sys.Fs.read("/t/ids")?
+        assert head[32..48].any({ b => b != 0 })
+        try { t.put(tkey(3), [5u8])? } catch { scion.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        let got = try { t.get(tkey(3))? } catch { scion.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        assert got == .Some([5u8])
+        let wide = try { scion.table.IdTable.open(writable("/t")?, "wide", 64)? } catch { scion.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        defer scion.table.IdTable.close(move wide)
+        assert wide.width() == 64
+    }
+}
+
+test "an id table that open made, or that grew, is whole after a power cut right after" {
+    for seed in 0u64..8 {
+        provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
+            let ids = open_ids("/t")?
+            scion.table.IdTable.close(move ids)
+            std.sim.Disk.crash(seed)
+            assert std.sys.Fs.exists("/t/ids")?
+            assert refused_at("/t", 8) == "opened"
+            {
+                let ids = open_ids("/t")?
+                defer scion.table.IdTable.close(move ids)
+                for k in 0u64..9 { put_kv(mut ids, k, k)? }
+            }
+            std.sim.Disk.crash(seed)
+            assert refused_at("/t", 8) == "opened"
+            let ids = open_ids("/t")?
+            defer scion.table.IdTable.close(move ids)
+            for k in 0u64..8 { assert get_or_none(ids, k)? == .Some(tval(k)) }
+        }
+    }
+}
