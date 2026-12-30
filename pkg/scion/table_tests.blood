@@ -88,6 +88,7 @@ test "rows read back, keep a prefix, and a row cut short is not counted and is w
             defer scion.table.Rows.close(move r)
             for i in 0u64..10 { r.push(tval(i))? }
             r.keep(7)?
+            let _ = scion.table.spent(r.order()?)
             assert r.len() == 7 && r.get(6)? == tval(6)
         }
         let fd = std.sys.Fs.open("/t/rows", std.sys.OpenHow.ReadWrite)?
@@ -262,6 +263,7 @@ test "a rows file with no rows opens again, keeping them all is allowed, and one
             let r = scion.table.Rows.open(writable("/t")?, "rows", 8)?
             defer scion.table.Rows.close(move r)
             for i in 0u64..3 { r.push(tval(i))? }
+            let _ = scion.table.spent(r.order()?)
             r.keep(r.len())?
         }
         assert rows_open("/t")? == "3"
@@ -280,6 +282,7 @@ test "a rows file whose head a cut left short or unwritten starts over, and one 
                     let r = scion.table.Rows.open(writable("/t")?, "rows", 8)?
                     defer scion.table.Rows.close(move r)
                     r.push(tval(5))?
+                    let _ = scion.table.spent(r.order()?)
                 }
                 let r = scion.table.Rows.open(writable("/t")?, "rows", 8)?
                 defer scion.table.Rows.close(move r)

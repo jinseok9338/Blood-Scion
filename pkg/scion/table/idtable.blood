@@ -6,7 +6,7 @@ priv const ID_KEY: u64 = 32
 /// Slots of a new table. It doubles once more than half its slots are used.
 priv const ID_MIN_SLOTS: u64 = 16
 /// Slots read at once while a table is copied into one twice its size.
-priv const ID_GROW_BATCH: u64 = 256
+priv const ID_GROW_BATCH: u64 = 1024
 
 /// A hash table on disk from 32-byte keys to values of `width` bytes, probed linearly. A slot is
 /// a used flag, the key and the value. The head holds the width, the slot count, the number of
@@ -131,6 +131,7 @@ pub fn IdTable.put(mut t: IdTable, key: [u8], value: [u8]) needs { std.sys.Fs } 
 
 /// Copies every key into a table twice the size beside this one, then renames it over this one.
 /// A cut before the rename leaves this table whole and the copy is dropped at the next open.
+/// The copy is written in runs: see [[spread]].
 priv fn IdTable.grow(mut t: IdTable) needs { std.sys.Fs } fails { std.sys.IoError, Corrupt } {
     let path = std.path.join(t.held.dir(), t.name)
     let next = t.slots * 2
@@ -139,17 +140,20 @@ priv fn IdTable.grow(mut t: IdTable) needs { std.sys.Fs } fails { std.sys.IoErro
     {
         let out = fresh(t.held, "$path.grow", t.width, next, t.count, h[32..48])?
         defer std.sys.Fs.close_quiet(move out)
+        let late: Vec<Vec<u8>> = []
+        let low: Vec<u8> = [0u8 for _ in 0..std.num.min(ID_GROW_BATCH, t.slots) * size]
+        let high: Vec<u8> = [0u8 for _ in 0..std.num.min(ID_GROW_BATCH, t.slots) * size]
         let from: u64 = 0
         while from < t.slots {
             let n = std.num.min(ID_GROW_BATCH, t.slots - from)
             let batch = std.sys.Fs.read_exact_at(t.fd, ID_HEAD + from * size, n * size)?
-            for j in 0..n {
-                let s = batch[j * size..(j + 1) * size]
-                if s[0] == 0 { continue }
-                let (i, _) = probe(out, t.name, next, t.width, t.key.hash13(s[1..1 + ID_KEY]), s[1..1 + ID_KEY])?
-                put_at(out, ID_HEAD + i * size, s)?
-            }
-            from += n
+            let end = if from + n == t.slots { n } else { run_end(batch, size, n) }
+            spread(t, out, from, batch[0..end * size], mut low, mut high, mut late)?
+            from += end
+        }
+        for s in late {
+            let (i, _) = probe(out, t.name, next, t.width, t.key.hash13(s[1..1 + ID_KEY]), s[1..1 + ID_KEY])?
+            put_at(out, ID_HEAD + i * size, s)?
         }
         std.sys.Fs.sync(out, std.os.SyncMode.Stable)?
     }
@@ -157,6 +161,51 @@ priv fn IdTable.grow(mut t: IdTable) needs { std.sys.Fs } fails { std.sys.IoErro
     let old = std.mem.replace(mut t.fd, std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?)
     std.sys.Fs.close_quiet(move old)
     t.slots = next
+}
+
+/// How many of the `n` slots in `batch` to copy at once: through the last empty one, so no run
+/// of used slots is split; all `n` when none is empty.
+priv fn run_end(batch: [u8], size: u64, n: u64) -> u64 {
+    let j = n
+    while j > 1 {
+        if batch[(j - 1) * size] == 0 { return j }
+        j -= 1
+    }
+    n
+}
+
+/// Places the used slots of `batch`, the old table's slots from `from`, in a table twice the size
+/// at `out`, building them in `low` and `high`. Doubling sends a key from home `h` to `h` or `h + slots`, so the keys of a run of
+/// used slots that starts after an empty one land in the same run of slots, or the run `slots`
+/// later: both are built in memory and written in one write each. A key placed there sits at the
+/// first free slot from its home, as a probe would put it. A key whose home is outside the batch
+/// (it wrapped around the old table's end, or the batch began inside a run) or that does not fit
+/// before the batch's end goes to `late`, and is put one by one after the runs are written.
+priv fn spread(t: IdTable, out: std.os.Fd, from: u64, batch: [u8], mut low: Vec<u8>, mut high: Vec<u8>, mut late: Vec<Vec<u8>>) needs { std.sys.Fs } fails { std.sys.IoError } requires batch.len() <= low.len() && batch.len() <= high.len() {
+    let size = slot_size(t.width)
+    let n = batch.len() / size
+    for k in 0..n * size {
+        low[k] = 0
+        high[k] = 0
+    }
+    for j in 0..n {
+        let s = batch[j * size..(j + 1) * size]
+        if s[0] == 0 { continue }
+        let hash = t.key.hash13(s[1..1 + ID_KEY])
+        let home = hash & (t.slots - 1)
+        let up = (hash & t.slots) != 0
+        let i = if home < from { n } else { home - from }
+        while i < n && (if up { high[i * size] } else { low[i * size] }) != 0 { i += 1 }
+        if i >= n {
+            late.push(s.to_vec())
+            continue
+        }
+        for k in 0..size {
+            if up { high[i * size + k] = s[k] } else { low[i * size + k] = s[k] }
+        }
+    }
+    put_at(out, ID_HEAD + from * size, low[0..n * size])?
+    put_at(out, ID_HEAD + (from + t.slots) * size, high[0..n * size])?
 }
 
 /// Orders the table's writes so far before any later write.
