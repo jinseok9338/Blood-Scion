@@ -9,12 +9,13 @@ priv struct BState {
 @derive(Copy, Eq, Show)
 priv enum BAct {
     Put { k: u8 },
+    Mark,
     Reopen,
     Repack,
 }
 
-/// Puts of three blobs, each hinted at the one before; reopening and repacking, neither of which
-/// changes which blobs are held.
+/// Puts of three blobs, each hinted at the one before; marking the blob table, reopening and
+/// repacking, none of which changes which blobs are held.
 @derive(Copy)
 priv struct BlobModel {}
 
@@ -22,6 +23,7 @@ impl verify.Model<BState, BAct> for BlobModel {
     fn init(_m: Self, mut out: Vec<BState>) { out.push(BState { held: [false, false, false] }) }
     fn actions(_m: Self, _s: BState, mut out: Vec<BAct>) {
         for k in 0u8..3 { out.push(BAct.Put { k }) }
+        out.push(BAct.Mark)
         out.push(BAct.Reopen)
         out.push(BAct.Repack)
     }
@@ -74,8 +76,12 @@ priv fn blob_sessions(acts: [BAct]) -> BState
         {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
-            while at < acts.len() && acts[at] is BAct.Put { k } {
-                let _ = r.put_blob(version(k.to_u64()), if k == 0 { "" } else { hex_id(version(k.to_u64() - 1)) })?
+            while at < acts.len() && (acts[at] is BAct.Put { .. } || acts[at] == BAct.Mark) {
+                if acts[at] is BAct.Put { k } {
+                    let _ = r.put_blob(version(k.to_u64()), if k == 0 { "" } else { hex_id(version(k.to_u64() - 1)) })?
+                } else {
+                    mark_now(r)?
+                }
                 at += 1
             }
             if at >= acts.len() {
@@ -105,10 +111,24 @@ impl verify.Sut<BState, BAct> for BlobSut {
     fn observe(sut: Self) -> BState { sut.seen.clone() }
 }
 
-test "blobs put, reopened and repacked in any order read back as the model says, every reachable step" {
+test "blobs put, marked, reopened and repacked in any order read back as the model says, every reachable step" {
     let sp = verify.spec<BlobModel, BState, BAct>(BlobModel {})
     let space = sp.explore(.{ name: "blobs" })
     let sut = BlobSut { acts: [], seen: blobs_after([]) }
     sp.conform(space, mut sut, .{ name: "blobs" })
     assert space.states_len() == 8
+}
+
+test "random runs of puts, marks, reopens and repacks read back as the model says" (seed: u64, mut t: std.Tape) {
+    let m = BlobModel {}
+    let s = BState { held: [false, false, false] }
+    let acts: Vec<BAct> = []
+    for _ in 0..16 {
+        let options: Vec<BAct> = []
+        verify.Model.actions(m, s, mut options)
+        let a = options[t.pick(options.len())]
+        acts.push(a)
+        s = verify.Model.step(m, s, a) ?? s
+    }
+    assert blobs_after(acts) == s
 }

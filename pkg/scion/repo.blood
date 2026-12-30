@@ -13,6 +13,12 @@ priv linear struct State {
     /// How many records the index holds: the position the next record is written at.
     priv count: u64
     priv blobs: scion.table.IdTable
+    /// Where the pack's records the blob table names end: [[Repo.pack_end]] once each write is named.
+    priv named: u64
+    /// Where the last whole record of the pack starts.
+    priv last: u64
+    /// The pack's end as the blob table's mark last named it.
+    priv marked: u64
     /// How many records were built in `spool/` for a [[BlobStore]]: the name of the next one.
     priv spooled: u64
     /// A failed write or sync leaves the disk unknown. Refuse writes until a restart replays it.
@@ -74,7 +80,7 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
         },
     }
     let (index, end, count) = replay(log, size, Index.new(key, move main_ids, move landed), REPLAY_CHUNK)?
-    let (blobs, pack_end) = try {
+    let (blobs, pack_end, last, marked) = try {
         held.cut_tail(log, "log", end)?
         open_blobs(held, pack)?
     } catch {
@@ -90,7 +96,7 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
             fail e
         },
     }
-    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, spooled: 0, shown: durable.Synced.nothing(), shown_head: "" }
+    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, last, marked, spooled: 0, shown: durable.Synced.nothing(), shown_head: "" }
     errdefer close_state(move state)
     open_tree(log, mut state)?
     catch_up(log, mut state)?
@@ -183,8 +189,8 @@ priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys
             r.state.with { mut s => {
                 s.shown = proof
                 s.shown_head = head
-                if s.tree.unsaved() == 0 { return scion.saved.unused(scion.saved.tables_ordered(move on_disk, [])) }
-                let on_disk = s.index.ordered(move on_disk) catch { e => { s.broken = true; fail e } }
+                let on_disk = order_tables(mut s, move on_disk)?
+                if s.tree.unsaved() == 0 { return scion.saved.unused(move on_disk) }
                 s.tree.save(std.num.min(s.tree.len(), upto.main / s.tree.every()), move on_disk) catch { e => { s.broken = true; fail e } }
             } }
             done = upto.end
