@@ -64,13 +64,24 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
     held.clear_scratch()?
     let size = std.sys.Fs.size(log)?
     let key = std.crypto.SipKey.random()?
-    let state = {
-        let (index, end, count) = replay(log, size, Index.new(key, MainIds.open(held)?), REPLAY_CHUNK)?
-        errdefer Index.close(move index)
-        held.cut_tail(log, "log", end)?
-        let tree = Derived.open(held, every)?
-        State { index: move index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, packed: std.SecureMap.with_key(key), spooled: 0, shown: durable.Synced.nothing(), shown_head: "" }
+    let main_ids = MainIds.open(held)?
+    let landed = try { fresh_landed(held)? } catch {
+        e => {
+            MainIds.close(move main_ids)
+            fail e
+        },
     }
+    let (index, end, count) = replay(log, size, Index.new(key, move main_ids, move landed), REPLAY_CHUNK)?
+    let tree = try {
+        held.cut_tail(log, "log", end)?
+        Derived.open(held, every)?
+    } catch {
+        e => {
+            Index.close(move index)
+            fail e
+        },
+    }
+    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, packed: std.SecureMap.with_key(key), spooled: 0, shown: durable.Synced.nothing(), shown_head: "" }
     errdefer close_state(move state)
     open_tree(log, mut state)?
     catch_up(log, mut state)?
@@ -168,14 +179,8 @@ priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys
                 s.shown = proof
                 s.shown_head = head
                 if s.tree.unsaved() == 0 { return scion.saved.unused(scion.saved.tables_ordered(move on_disk, [])) }
-                let tables = s.index.main_ids.order() catch {
-                    e => {
-                        scion.saved.unused(scion.saved.tables_ordered(move on_disk, []))
-                        s.broken = true
-                        fail e
-                    },
-                }
-                s.tree.save(std.num.min(s.tree.len(), upto.main / s.tree.every()), scion.saved.tables_ordered(move on_disk, move tables)) catch { e => { s.broken = true; fail e } }
+                let on_disk = s.index.ordered(move on_disk) catch { e => { s.broken = true; fail e } }
+                s.tree.save(std.num.min(s.tree.len(), upto.main / s.tree.every()), move on_disk) catch { e => { s.broken = true; fail e } }
             } }
             done = upto.end
         }
@@ -199,7 +204,7 @@ pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobSt
             _ => ?,
         }
         if !known { catch_up(r.log, mut s)? }
-        while !s.index.drafts.contains(id) {
+        while !s.index.knows(id)? {
             let _ = s.index.chain(c.parent)?
             if record(r.log, mut s, Entry { main: false, sets: [c.clone()] })? { break }
             catch_up(r.log, mut s)?
@@ -214,10 +219,10 @@ pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobSt
 pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
     errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
     let (landed, end) = r.state.with { mut s =>
-        if !s.index.drafts.contains(id) { catch_up(r.log, mut s)? }
+        if !s.index.knows(id)? { catch_up(r.log, mut s)? }
         let landed = ""
         while landed.is_empty() {
-            if s.index.landed_at(id) is .Some(pos) {
+            if s.index.landed_at(id)? is .Some(pos) {
                 landed = s.index.main_ids.id(pos)?
             } else {
                 let plan = plan_landing(mut s, id)?

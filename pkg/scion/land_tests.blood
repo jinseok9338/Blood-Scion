@@ -1,0 +1,28 @@
+namespace scion
+
+/// What planning the landing of `id` against main as it is now answers: "planned", or the kind of `Invalid`.
+priv fn plan_answer(r: Repo, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing, Conflict } {
+    r.state.with { mut s =>
+        try {
+            scion.order.drop(plan_landing(mut s, id)?)
+            "planned"
+        } catch {
+            Invalid { kind, .. } => if kind == .NotADraft { "not a draft" } else { "invalid" },
+            _ => ?,
+        }
+    }
+}
+
+test "landing a draft already landed, or a revision of main that is no draft, is refused as not a draft" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let d = edit(r, "", "f", "1")?
+        assert plan_answer(r, d)? == "planned"
+        let v = r.land(d)?
+        assert plan_answer(r, d)? == "not a draft"
+        assert plan_answer(r, v)? == "not a draft"
+        let next = edit(r, v, "f", "2")?
+        assert plan_answer(r, next)? == "planned"
+    }
+}

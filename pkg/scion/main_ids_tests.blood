@@ -1,8 +1,17 @@
 namespace scion
 
 /// An index of no drafts whose main is kept in `dir`.
+/// An empty index whose main ids and landed table are in `dir`.
 priv fn index_in(dir: str) -> Index needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } {
-    Index.new(std.crypto.SipKey.random()?, MainIds.open(writable(dir)?)?)
+    let key = std.crypto.SipKey.random()?
+    let ids = MainIds.open(writable(dir)?)?
+    let landed = try { fresh_landed(writable(dir)?)? } catch {
+        e => {
+            MainIds.close(move ids)
+            fail e
+        },
+    }
+    Index.new(key, move ids, move landed)
 }
 
 priv fn on_id(i: u64) -> str { hex_id(std.bytes.of_str("on $i")) }

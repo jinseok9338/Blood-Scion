@@ -126,8 +126,11 @@ priv fn observe_repo(r: Repo, made: [MDraft], ids: [str]) -> MState needs { std.
     for k in 0..made.len() {
         let d = made[k]
         let (base, landed) = r.state.with { mut st =>
-            let base = if d.on == 0 { try { st.index.chain(ids[k])?.base } catch { Missing { .. } => 999, _ => ? } } else { 0 }
-            (base, st.index.landed_at(ids[k]) ?? 0)
+            let base = if d.on == 0 { try { st.index.chain(ids[k])?.base } catch {
+                Missing { .. } => 999,
+                _ => ?,
+            } } else { 0 }
+            (base, st.index.landed_at(ids[k])? ?? 0)
         }
         s.drafts.push(MDraft { base, landed, ..d })
     }

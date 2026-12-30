@@ -137,7 +137,10 @@ test "a log entry that would be refused on the way in stops the replay as a corr
         let x = index_in("/x")?
         defer Index.close(move x)
         let bad = Changeset { parent: "", author: "t", message: "", time: 0, changes: [Change { path: "../x" }] }
-        assert try { x.apply(Entry { main: true, sets: [bad] }, 0)?; false } catch { Broken { kind, .. } => kind == .CorruptLog, _ => ? }
+        assert try { x.apply(Entry { main: true, sets: [bad] }, 0)?; false } catch {
+            Broken { kind, .. } => kind == .CorruptLog,
+            _ => ?,
+        }
     }
 }
 
