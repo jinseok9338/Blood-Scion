@@ -8,9 +8,9 @@ priv const HEAP_PER_LANDING: u64 = 60_000
 priv const PACK_PER_LANDING: u64 = 450
 /// The most bytes reopening a repository may allocate per main position, its derived trees saved,
 /// in a repository of [[OPEN_POSITIONS]] landings of three changes. The count is exact on MemFs:
-/// measured 11,576; with the index's per-path history it was 13,531, and holding only each
-/// path's positions makes it 12,037.
-priv const OPEN_PER_POSITION: u64 = 11_800
+/// measured 12,312, of which 736 read back main's ids, places and slots from their tables on
+/// disk; with them in memory it was 11,576, and with the index's per-path history 13,531.
+priv const OPEN_PER_POSITION: u64 = 12_600
 /// How many landings the reopen cost test makes.
 priv const OPEN_POSITIONS: u64 = 2048
 /// How many paths the cost test spreads its landings over.

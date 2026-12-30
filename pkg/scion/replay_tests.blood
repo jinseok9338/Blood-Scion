@@ -28,15 +28,35 @@ test "replay finds the same main, end and count for every piece size, records la
         defer std.sys.Fs.close_quiet(move log)
         let size = std.sys.Fs.size(log)?
         let key = std.crypto.SipKey.random()?
-        let (whole, end, count) = replay(log, size, key, size)?
+        let (whole, end, count) = replay(log, size, index_in("/i")?, size)?
+        defer Index.close(move whole)
         assert whole.head() == head
         assert count == 24
         assert end + 2 == size
         for chunk in 1u64..600 {
-            let (index, e, c) = replay(log, size, key, chunk)?
+            let (index, e, c) = replay(log, size, Index.new(key, MainIds.open(writable(if chunk % 2 == 0 { "/i" } else { "/j" })?)?), chunk)?
+            defer Index.close(move index)
             assert index.head() == head && e == end && c == count
         }
-        let (index, e, c) = replay(log, size, key, REPLAY_CHUNK)?
+        let (index, e, c) = replay(log, size, index_in("/i")?, REPLAY_CHUNK)?
+        defer Index.close(move index)
         assert index.head() == head && e == end && c == count
+    }
+}
+
+test "a log whose last record is a whole header naming an empty body is refused as corrupt, not cut as torn" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let rec = std.bytes.Bytes.with_capacity(HEADER)
+        rec.push_u32_le(0)
+        rec.push_bytes(std.hash.blake3(std.bytes.of_str("")))
+        std.sys.Fs.make_dir_all("/r")?
+        std.sys.Fs.write("/r/log", rec.view_of().to_vec())?
+        let log = std.sys.Fs.open("/r/log", std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move log)
+        let got = try { let (index, _, _) = replay(log, HEADER, index_in("/i")?, REPLAY_CHUNK)?; Index.close(move index); "replayed" } catch {
+            Broken { kind, .. } => if kind == .CorruptLog { "corrupt" } else { "broken" },
+            _ => ?,
+        }
+        assert got == "corrupt"
     }
 }

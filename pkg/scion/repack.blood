@@ -65,7 +65,7 @@ pub fn repack(dir: str) -> Repacked
 
 /// The blobs each path held on main, newest first, with paths in byte order; deletions are left
 /// out. Read from the path tree's version links, with the head's changes on top.
-priv fn main_versions(mut s: State) -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires s.tree.len() * s.tree.every() + s.head.sets.len() == s.index.main.len() {
+priv fn main_versions(mut s: State) -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires s.tree.len() * s.tree.every() + s.head.sets.len() == s.index.main_ids.len() {
     let newer: std.SecureMap<str, Vec<str>> = std.SecureMap.with_key(s.index.key)
     let i = s.head.sets.len()
     while i > 0 {

@@ -10,9 +10,4 @@ pub struct Shown {
 }
 
 /// Everything folded in, for a writer, who answers only once it is on disk.
-pub fn Index.whole(x: Index) -> Shown { Shown { main: x.main.len(), end: std.u64.MAX } }
-
-/// The top of main as `v` sees it, or "" while main is empty there.
-pub fn Index.head_in(x: Index, v: Shown) -> str requires v.main <= x.main.len() {
-    if v.main == 0 { "" } else { x.main_ids.id(v.main) }
-}
+pub fn Index.whole(x: Index) -> Shown { Shown { main: x.main_ids.len(), end: std.u64.MAX } }

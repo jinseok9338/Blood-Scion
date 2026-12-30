@@ -1,16 +1,26 @@
 namespace scion
 
-test "every id pushed is found at its position through each growth of the table, and no other id is" {
-    provide { std.sys.Random.Fixed } {
-        let m = MainIds.new(std.crypto.SipKey.random()?)
-        assert m.last() == "" && m.find(hex_id([])) is .None
-        for i in 0u64..5000 {
-            m.push(hex_id(std.bytes.of_str("on $i")))
-            if i % 997 == 0 || i == 4999 {
-                for j in 0u64..i + 1 { assert m.find(hex_id(std.bytes.of_str("on $j"))) == .Some(j + 1) }
+/// An index of no drafts whose main is kept in `dir`.
+priv fn index_in(dir: str) -> Index needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } {
+    Index.new(std.crypto.SipKey.random()?, MainIds.open(writable(dir)?)?)
+}
+
+priv fn on_id(i: u64) -> str { hex_id(std.bytes.of_str("on $i")) }
+
+test "every id pushed is found at its position and place through each growth of the table, and no other id is" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let m = MainIds.open(writable("/m")?)?
+        defer MainIds.close(move m)
+        assert m.last() == "" && m.is_last("") && m.find(hex_id([]))? is .None
+        for i in 0u64..600 {
+            m.push(on_id(i), Place { at: 7 * i, slot: i % 3 })?
+            if i % 97 == 0 || i == 599 {
+                for j in 0u64..i + 1 { assert m.find(on_id(j))? == .Some(j + 1) }
             }
         }
-        assert m.len() == 5000 && m.last() == hex_id(std.bytes.of_str("on 4999")) && m.id(1) == hex_id(std.bytes.of_str("on 0"))
-        for j in 0u64..2000 { assert m.find(hex_id(std.bytes.of_str("off $j"))) is .None }
+        assert m.len() == 600 && m.last() == on_id(599) && m.is_last(on_id(599)) && !m.is_last(on_id(598)) && m.id(1)? == on_id(0)
+        assert m.place(600)? == Place { at: 7 * 599, slot: 599 % 3 } && m.place(1)? == Place { at: 0, slot: 0 }
+        for j in 0u64..300 { assert m.find(hex_id(std.bytes.of_str("off $j")))? is .None }
+        assert m.find("main")? is .None
     }
 }

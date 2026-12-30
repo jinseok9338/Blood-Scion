@@ -282,7 +282,7 @@ test "a draft whose record starts at the end of the log a read sees is not seen 
         let d = edit(r, "", "f", "1")?
         assert r.state.with { mut s => {
             let at = if s.index.drafts.get_view(d) is .Some(.Open { place, .. }) { place.at } else { 0 }
-            let main = s.index.main.len()
+            let main = s.index.main_ids.len()
             let before: Option<Chain> = try s.index.chain_in(d, Shown { main, end: at })
             let after: Option<Chain> = try s.index.chain_in(d, Shown { main, end: at + 1 })
             before.is_none() && after.is_some()

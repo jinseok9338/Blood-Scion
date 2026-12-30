@@ -133,10 +133,11 @@ test "two servers on one store, under random commits, landings and lost disks, a
 }
 
 test "a log entry that would be refused on the way in stops the replay as a corrupt log" {
-    provide { std.sys.Random.Fixed } {
-        let x = Index.new(std.crypto.SipKey.random()?)
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let x = index_in("/x")?
+        defer Index.close(move x)
         let bad = Changeset { parent: "", author: "t", message: "", time: 0, changes: [Change { path: "../x" }] }
-        assert try { x.apply(Entry { main: true, sets: [bad] }, 0)?; false } catch { Broken { kind, .. } => kind == .CorruptLog }
+        assert try { x.apply(Entry { main: true, sets: [bad] }, 0)?; false } catch { Broken { kind, .. } => kind == .CorruptLog, _ => ? }
     }
 }
 
@@ -160,5 +161,28 @@ test "a log in PostgreSQL keeps working beside its format mark, and is refused o
             _ => ?,
         }
         assert why == "scion repository format 2:1"
+    }
+}
+
+/// A [[LogStore]] that keeps nothing and notes in `asked` that it was read.
+priv layer AskedLog(asked: std.sync.Shared<std.sync.Atomic<bool>>): LogStore {
+    fn read_from(_from: u64) -> Vec<Entry> fails { Broken } {
+        asked.with { a => a.store(true, .SeqCst) }
+        []
+    }
+    fn append(_at: u64, _e: Entry) -> bool fails { Broken } { true }
+}
+
+test "a commit on a parent this server knows does not ask the log store for what others wrote" {
+    let asked = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move asked)
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, AskedLog(asked) } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let v1 = r.land(edit(r, "", "f", "1")?)?
+        let blob = put_text(r, "2")?
+        asked.with { a => a.store(false, .SeqCst) }
+        let _ = r.commit(Changeset { parent: v1.clone(), author: "t", message: "", time: 2, changes: [Change { path: "f", blob }] })?
+        assert !asked.with { a => a.load(.SeqCst) }
     }
 }

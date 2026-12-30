@@ -114,19 +114,19 @@ impl verify.Named<MAct> for CoreModel {
 
 /// What a client that made `made` reads from `r`, in the model's terms. `ids[k]` is draft `k`.
 priv fn observe_repo(r: Repo, made: [MDraft], ids: [str]) -> MState needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let s = r.state.with { mut st => MState { len: st.index.main.len(), files: [0, 0], touched: [0, 0], drafts: [] } }
+    let s = r.state.with { mut st => MState { len: st.index.main_ids.len(), files: [0, 0], touched: [0, 0], drafts: [] } }
     for p in 0..2u64 {
         let f: Option<File> = try r.file_at("main", model_path(p.to_u8()))
         if f is .Some(f) {
             s.files[p] = if f.blob == model_blob(1) { 1 } else if f.blob == model_blob(2) { 2 } else { 9 }
         }
         let last = r.log(model_path(p.to_u8()), 1)?
-        if !last.is_empty() { s.touched[p] = r.state.with { mut st => st.index.main_ids.find(last[0].id) ?? 999 } }
+        if !last.is_empty() { s.touched[p] = r.state.with { mut st => st.index.main_ids.find(last[0].id)? ?? 999 } }
     }
     for k in 0..made.len() {
         let d = made[k]
         let (base, landed) = r.state.with { mut st =>
-            let base = if d.on == 0 { try { st.index.chain(ids[k])?.base } catch { Missing { .. } => 999 } } else { 0 }
+            let base = if d.on == 0 { try { st.index.chain(ids[k])?.base } catch { Missing { .. } => 999, _ => ? } } else { 0 }
             (base, st.index.landed_at(ids[k]) ?? 0)
         }
         s.drafts.push(MDraft { base, landed, ..d })

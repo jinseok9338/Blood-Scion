@@ -30,13 +30,13 @@ priv fn chain_changes(log: std.os.Fd, s: State, c: Chain) -> Vec<Vec<Change>> ne
 /// The derived tree a read at main position `base` starts from, and the changes of the main
 /// positions after that tree's root up to `base`, oldest first: from the head past the last
 /// root, from the log before it.
-priv fn base_layers(log: std.os.Fd, mut s: State, base: u64) -> (u64, Vec<Vec<Change>>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires base <= s.index.main.len() {
+priv fn base_layers(log: std.os.Fd, mut s: State, base: u64) -> (u64, Vec<Vec<Change>>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires base <= s.index.main_ids.len() {
     let every = s.tree.every()
     let last = s.tree.len() * every
     let j = std.num.min(base / every, s.tree.len())
     let out: Vec<Vec<Change>> = []
     for pos in j * every + 1..base + 1 {
-        if pos > last { out.push(s.head.sets[pos - last - 1].clone()) } else { out.push(read_set(log, s.index.main[pos - 1])?.changes.clone()) }
+        if pos > last { out.push(s.head.sets[pos - last - 1].clone()) } else { out.push(read_set(log, s.index.main_ids.place(pos)?)?.changes.clone()) }
     }
     (s.tree.root(j)?.top, out)
 }
@@ -53,7 +53,7 @@ priv fn rev_layers(log: std.os.Fd, mut s: State, rev: str) -> (u64, Vec<Vec<Chan
 /// `path` on main at position `base`. Up to the last root it is read from the root at or after
 /// `base`, stepping back over newer versions, so no changeset is read from the log; after it,
 /// from the head over the last root.
-priv fn main_file(mut s: State, base: u64, path: str) -> Option<File> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires base <= s.index.main.len() {
+priv fn main_file(mut s: State, base: u64, path: str) -> Option<File> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires base <= s.index.main_ids.len() {
     let every = s.tree.every()
     let last = s.tree.len() * every
     if base <= last {
@@ -144,8 +144,8 @@ pub fn Repo.log(r: Repo, path: str, limit: u64) -> Vec<LogLine> needs { std.sys.
     r.state.with { mut s =>
         let out: Vec<LogLine> = []
         for pos in main_log(mut s, path, limit, s.shown.upto().main)? {
-            let c = read_set(r.log, s.index.main[pos - 1])?
-            out.push(LogLine { id: s.index.main_ids.id(pos), author: c.author.clone(), message: c.message.clone(), time: c.time, changes: c.changes.clone() })
+            let c = read_set(r.log, s.index.main_ids.place(pos)?)?
+            out.push(LogLine { id: s.index.main_ids.id(pos)?, author: c.author.clone(), message: c.message.clone(), time: c.time, changes: c.changes.clone() })
         }
         out
     }
@@ -165,7 +165,7 @@ priv fn newest_first(pos: [u64]) -> bool {
 priv fn main_log(mut s: State, path: str, limit: u64, upto: u64) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => r.len() <= limit && newest_first(r) && (r.is_empty() || r[0] <= upto) } {
     let out: Vec<u64> = []
     if path.is_empty() {
-        let p = std.num.min(s.index.main.len(), upto)
+        let p = std.num.min(s.index.main_ids.len(), upto)
         while p > 0 && out.len() < limit {
             out.push(p)
             p -= 1

@@ -19,6 +19,8 @@ priv linear struct State {
     priv broken: bool
     /// What reads see: only what is on disk, so nothing a read saw can vanish in a power cut.
     priv shown: durable.Synced
+    /// The top of main as reads see it ([[shown]]): main.s top when the sync that moved it began.
+    priv shown_head: str
 }
 
 /// Shared by the thread that serves reads and the worker threads that serve writes. `state` covers
@@ -46,44 +48,6 @@ priv fn encode_record(e: Entry) -> std.bytes.Bytes {
     out
 }
 
-/// How much of the log replay reads at a time, so opening holds one piece of the log and not all of it.
-priv const REPLAY_CHUNK: u64 = 4_194_304
-
-/// Replays the first `size` bytes of the log up to the first bad record. A power cut can lose any
-/// unsynced write, and nothing is acknowledged before a sync, so everything after it was never
-/// acknowledged. Reads the log in pieces of `chunk` bytes, or one record when it is larger.
-priv fn replay(log: std.os.Fd, size: u64, key: std.crypto.SipKey, chunk: u64) -> (Index, u64, u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let index = Index.new(key)
-    let at: u64 = 0
-    let count: u64 = 0
-    let buf: Vec<u8> = []
-    let from: u64 = 0
-    while at < size {
-        let left = size - at
-        if left < HEADER { break }
-        if at + HEADER > from + buf.len() {
-            buf = std.sys.Fs.read_exact_at(log, at, std.num.min(std.num.max(chunk, HEADER), left))?
-            from = at
-        }
-        let len = std.bytes.load_u32_le(buf, at - from).to_u64()
-        if left - HEADER < len { break }
-        let next = at + HEADER + len
-        if next > from + buf.len() {
-            buf = std.sys.Fs.read_exact_at(log, at, std.num.min(std.num.max(chunk, HEADER + len), left))?
-            from = at
-        }
-        let body = buf[at - from + HEADER..next - from]
-        if !std.hash.blake3(body).eq(buf[at - from + 4..at - from + HEADER]) { break }
-        let e = std.json.decode_bytes<Entry>(body) catch {
-            std.json.Bad { .. } => fail Broken { kind: .CorruptLog, at },
-        }
-        index.apply(move e, at) catch { Broken { kind, .. } => fail Broken { kind, at } }
-        at = next
-        count += 1
-    }
-    (index, at, count)
-}
-
 /// Copies a dropped log tail to `log.torn.<offset>` before cutting it, in case the disk went bad after a sync.
 /// Refuses a repository in a newer format ([[scion.held.Locked.check_format]]) before changing anything in it.
 pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
@@ -100,16 +64,20 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
     held.clear_scratch()?
     let size = std.sys.Fs.size(log)?
     let key = std.crypto.SipKey.random()?
-    let (index, end, count) = replay(log, size, key, REPLAY_CHUNK)?
-    held.cut_tail(log, "log", end)?
-    let tree = Derived.open(held, every)?
-    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, packed: std.SecureMap.with_key(key), spooled: 0, shown: durable.Synced.nothing() }
+    let state = {
+        let (index, end, count) = replay(log, size, Index.new(key, MainIds.open(held)?), REPLAY_CHUNK)?
+        errdefer Index.close(move index)
+        held.cut_tail(log, "log", end)?
+        let tree = Derived.open(held, every)?
+        State { index: move index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, packed: std.SecureMap.with_key(key), spooled: 0, shown: durable.Synced.nothing(), shown_head: "" }
+    }
     errdefer close_state(move state)
     open_tree(log, mut state)?
     catch_up(log, mut state)?
-    let (shown, on_disk) = durable.sync(log, Shown { main: state.index.main.len(), end: state.end })?
+    let (shown, on_disk) = durable.sync(log, Shown { main: state.index.main_ids.len(), end: state.end })?
     scion.saved.unused(scion.saved.tables_ordered(move on_disk, []))
     state.shown = shown
+    state.shown_head = state.index.main_ids.last()
     let pack = std.sys.Fs.open(std.path.join(dir, "blobs.pack"), std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move pack)
     let (packed, pack_end) = scan_pack(pack, key)?
@@ -130,8 +98,9 @@ pub fn torn_tails(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoE
 }
 
 priv fn close_state(move s: State) needs { std.sys.Fs } {
-    let State { tree, .. } = move s
+    let State { tree, index, .. } = move s
     Derived.close(move tree)
+    Index.close(move index)
 }
 
 pub fn Repo.close(move r: Repo) needs { std.sys.Fs } {
@@ -190,14 +159,23 @@ priv fn catch_up(log: std.os.Fd, mut s: State) needs { std.sys.Fs, LogStore } fa
 priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     r.synced.with { mut done =>
         if done < end {
-            let upto = r.state.with { mut s => {
+            let (upto, head) = r.state.with { mut s => {
                 if s.broken { fail Broken { kind: .WriteFailed } }
-                Shown { main: s.index.main.len(), end: s.end }
+                (Shown { main: s.index.main_ids.len(), end: s.end }, s.index.main_ids.last())
             } }
             let (proof, on_disk) = durable.sync(r.log, upto) catch { e => { r.state.with { mut s => s.broken = true }; fail e } }
             r.state.with { mut s => {
                 s.shown = proof
-                s.tree.save(std.num.min(s.tree.len(), upto.main / s.tree.every()), scion.saved.tables_ordered(move on_disk, [])) catch { e => { s.broken = true; fail e } }
+                s.shown_head = head
+                if s.tree.unsaved() == 0 { return scion.saved.unused(scion.saved.tables_ordered(move on_disk, [])) }
+                let tables = s.index.main_ids.order() catch {
+                    e => {
+                        scion.saved.unused(scion.saved.tables_ordered(move on_disk, []))
+                        s.broken = true
+                        fail e
+                    },
+                }
+                s.tree.save(std.num.min(s.tree.len(), upto.main / s.tree.every()), scion.saved.tables_ordered(move on_disk, move tables)) catch { e => { s.broken = true; fail e } }
             } }
             done = upto.end
         }
@@ -216,7 +194,10 @@ pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobSt
     let id = c.id()
     errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
     let end = r.state.with { mut s =>
-        let known = try { let _ = s.index.chain(c.parent)?; true } catch { Missing { .. } => false }
+        let known = try { let _ = s.index.chain(c.parent)?; true } catch {
+            Missing { .. } => false,
+            _ => ?,
+        }
         if !known { catch_up(r.log, mut s)? }
         while !s.index.drafts.contains(id) {
             let _ = s.index.chain(c.parent)?
@@ -237,10 +218,10 @@ pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails {
         let landed = ""
         while landed.is_empty() {
             if s.index.landed_at(id) is .Some(pos) {
-                landed = s.index.main_ids.id(pos)
+                landed = s.index.main_ids.id(pos)?
             } else {
                 let plan = plan_landing(mut s, id)?
-                let sets = scion.order.landing(move plan, s.index.main.len())
+                let sets = scion.order.landing(move plan, s.index.main_ids.len())
                 let tip = sets[sets.len() - 1].id()
                 if record(r.log, mut s, landing_entry(sets))? { landed = tip } else { catch_up(r.log, mut s)? }
             }
@@ -254,10 +235,10 @@ pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails {
 /// Lands draft `id` like [[Repo.land]], answering with every draft of its stack now on main.
 pub fn Repo.land_stack(r: Repo, id: str) -> Landed needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } {
     let _ = r.land(id)?
-    r.state.with { mut s => Landed { head: s.index.head_in(s.shown.upto()), landed: s.index.landings(id, s.shown.upto())? } }
+    r.state.with { mut s => Landed { head: s.shown_head.clone(), landed: s.index.landings(id, s.shown.upto())? } }
 }
 
-pub fn Repo.head(r: Repo) -> str { r.state.with { mut s => s.index.head_in(s.shown.upto()) } }
+pub fn Repo.head(r: Repo) -> str { r.state.with { mut s => s.shown_head.clone() } }
 
 /// Folds in what other servers sharing the [[LogStore]] wrote since this one last looked, so a
 /// read that follows a landing on any of them sees it, once it is on this disk too. The store is
@@ -287,7 +268,7 @@ pub fn Repo.health(r: Repo) -> str needs { std.sys.Fs, BlobStore, LogStore } fai
     r.wait_synced(end)?
     r.state.with { mut s =>
         if s.broken { fail Broken { kind: .WriteFailed } }
-        s.index.head_in(s.shown.upto())
+        s.shown_head.clone()
     }
 }
 

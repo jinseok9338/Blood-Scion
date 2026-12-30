@@ -44,15 +44,18 @@ test "an id spells only its own 64 digits" {
 }
 
 test "stacked holds only for a non-empty stack of rebased drafts on main's top" {
-    let main = MainIds.new(std.crypto.SipKey.from_bytes([3u8; 16]))
-    let top = hex_id(std.bytes.of_str("top"))
-    main.push(top)
-    let on = Changeset { parent: top.clone(), author: "a", message: "", time: 1, changes: [], origin: hex_id([]) }
-    assert stacked([on.clone(), Changeset { parent: on.id(), ..on.clone() }], main)
-    assert !stacked([], main)
-    assert !stacked([Changeset { parent: "", ..on.clone() }], main)
-    assert !stacked([on.clone(), Changeset { origin: "", ..on.clone() }], main)
-    assert !stacked([on.clone()], MainIds.new(std.crypto.SipKey.from_bytes([3u8; 16])))
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let main = MainIds.open(writable("/m")?)?
+        defer MainIds.close(move main)
+        let top = hex_id(std.bytes.of_str("top"))
+        let on = Changeset { parent: top.clone(), author: "a", message: "", time: 1, changes: [], origin: hex_id([]) }
+        assert !stacked([on.clone()], main)
+        main.push(top, Place { at: 0, slot: 0 })?
+        assert stacked([on.clone(), Changeset { parent: on.id(), ..on.clone() }], main)
+        assert !stacked([], main)
+        assert !stacked([Changeset { parent: "", ..on.clone() }], main)
+        assert !stacked([on.clone(), Changeset { origin: "", ..on.clone() }], main)
+    }
 }
 
 test "cuts holds only for consecutive spans of 1 to NODE_FANOUT entries covering all of them" {
