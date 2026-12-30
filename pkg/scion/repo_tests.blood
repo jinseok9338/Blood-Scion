@@ -238,7 +238,7 @@ test "a case-only rename lands, and a name freed by deletion can be reused in an
 }
 
 test "a directory becomes a file of the same name in one changeset" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let base = r.land(edits(r, "", [("d/x", "1")])?)?
