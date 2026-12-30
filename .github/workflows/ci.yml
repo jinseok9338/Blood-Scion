@@ -21,6 +21,7 @@ jobs:
       - run: ./scripts/check-comments.sh
       - run: ./scripts/check-size.sh
       - run: ./scripts/check-resources.sh
+      - run: ./scripts/check-restore.sh
 
   pr-title:
     if: github.event_name == 'pull_request'
