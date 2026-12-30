@@ -22,7 +22,7 @@ priv struct Rewrite {
 
 /// Rewrites the pack of the repository in `dir`: the newest version of each path on main is kept
 /// whole and each older version as a delta from the next newer one, up to [[MAX_READ_DEPTH]] deep.
-/// Every blob the old pack held is in the new one; blobs no path on main holds keep their delta
+/// Every blob the old pack held is in the new one, a redacted one as its tombstone alone; blobs no path on main holds keep their delta
 /// when their base is close enough to a whole blob. The new pack is synced beside the old one and
 /// then renamed over it, so a cut anywhere leaves one whole pack. Takes the repository's lock, so
 /// it is refused with `AlreadyOpen` while a server has the repository open. A [[BlobStore]] keeps
@@ -43,7 +43,13 @@ pub fn repack(dir: str) -> Repacked
     let w = Rewrite { at: 0, depth: std.SecureMap.with_key(key) }
     for chain in chains { place_chain(r, out, mut w, chain)? }
     for h in held {
-        if !w.depth.contains(h.id) {
+        let now = r.state.with { mut s => packed_entry(s, h.id)? }
+        if now is .Some(e) && e.redacted {
+            if !w.depth.contains(h.id) {
+                w.at += write_all_at(out, w.at, tombstone_record(h.id, e.seq).view_of())?
+                w.depth.insert(h.id.clone(), MAX_READ_DEPTH)
+            }
+        } else if !w.depth.contains(h.id) {
             let below = w.depth.get_cloned(h.entry.base) ?? MAX_READ_DEPTH
             if h.entry.base.is_empty() || below < MAX_READ_DEPTH {
                 let stored = std.sys.Fs.read_exact_at(r.pack, h.entry.offset, h.entry.len)?
@@ -122,12 +128,12 @@ priv fn place_chain(r: Repo, out: std.os.Fd, mut w: Rewrite, chain: [str]) needs
     let from: Vec<u8> = []
     for id in chain {
         let entry = r.state.with { mut s => packed_entry(s, id)? }
-        if entry is .Some(e) && !w.depth.contains(id) {
+        if entry is .Some(e) && !e.redacted && !w.depth.contains(id) {
             from = place(r, out, mut w, id, e.seq, prev, from)?
             prev = id.clone()
         } else {
             from = []
-            prev = if entry is .Some(_) { id.clone() } else { "" }
+            prev = if entry is .Some(e) && !e.redacted { id.clone() } else { "" }
         }
     }
 }

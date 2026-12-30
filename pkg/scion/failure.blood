@@ -8,7 +8,7 @@ pub struct Invalid {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles }
+pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted }
 
 /// The revision or file named does not exist. Answers 404.
 pub struct Missing {
@@ -17,7 +17,7 @@ pub struct Missing {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Missing.Kind { Revision, File, Blob, Upload }
+pub enum Missing.Kind { Revision, File, Blob, Upload, Redacted }
 
 /// Main moved these paths since the stack's base, or they clash as file and directory or by case. Answers 409.
 pub struct Conflict {
@@ -70,12 +70,13 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
         .TooManyIds => "more than $BATCH_IDS ids in one request",
         .TooManyFiles => "more than $LIST_PAGE files, ask for them in pages with limit and after",
         .WrongOffset => "the part does not start where the upload ends; GET /uploads/{id} gives its size",
+        .Redacted => "this blob was redacted and cannot be stored again",
     }
     Problem { error: "invalid", why, paths: e.paths.clone() }
 }
 
 pub fn Missing.problem(e: Missing) -> Problem {
-    let why = match e.kind { .Revision => "no such revision", .File => "no such file", .Blob => "no such blob", .Upload => "no such upload, start it again" }
+    let why = match e.kind { .Revision => "no such revision", .File => "no such file", .Blob => "no such blob", .Upload => "no such upload, start it again", .Redacted => "this blob was redacted" }
     Problem { error: "missing", why, paths: [e.name.clone()] }
 }
 

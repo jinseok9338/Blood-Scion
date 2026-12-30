@@ -33,7 +33,7 @@ pub fn Locked.check_format(move l: Locked) -> Writable needs { std.sys.Fs } fail
     if std.sys.Fs.exists(path)? {
         let text = std.bytes.to_str(std.sys.Fs.read(path)?) ?? ""
         let found = scion.parse_format(text)
-        if found == 0 || found > scion.FORMAT { fail scion.Unsupported { found: text.trim(), supported: scion.FORMAT } }
+        if found == 0 || found > scion.NEWEST_FORMAT { fail scion.Unsupported { found: text.trim(), supported: scion.NEWEST_FORMAT } }
         return Writable { dir }
     }
     let fresh = "$path.new"

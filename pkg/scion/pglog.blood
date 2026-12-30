@@ -79,7 +79,7 @@ priv fn pg_check_format(mut c: pg.Conn, repo: str) needs { std.sys.Net, std.sys.
     let cell: Option<Vec<u8>> = if rows.len() == 1 { rows[0][0].clone() } else { .None }
     let text = std.bytes.to_str(cell ?? []) ?? ""
     let found = parse_format(text)
-    if found == 0 || found > FORMAT { fail Unsupported { found: text.trim(), supported: FORMAT } }
+    if found == 0 || found > NEWEST_FORMAT { fail Unsupported { found: text.trim(), supported: NEWEST_FORMAT } }
 }
 
 /// How long one statement may run before PostgreSQL cancels it, so a lock held elsewhere cannot
