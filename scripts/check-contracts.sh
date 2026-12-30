@@ -27,6 +27,8 @@ report "a catch-all arm that turns any failure into a value: name the types, and
     "$(grep -nE 'catch \{ *_ *=> *[^?f ]' $src)"
 report "a sentence in IoError.path: the path holds a path. Give the case its own failure type." \
     "$(grep -nE 'IoError \{[^}]*path: "[^"$]* [^"]*"' $src)"
+report "a repository file removed or renamed outside scion.held: take a scion.held.Writable, which only holding the lock builds, and do it there." \
+    "$(grep -nE 'Fs\.(remove_tree|rename)\(' $(find pkg/scion -name '*.blood' -not -name '*_tests.blood' -not -name held.blood))"
 report "access decided by a token name: add an Access variant instead." \
     "$(grep -nE 'name *(==|!=) *"' pkg/scion/server/auth.blood)"
 

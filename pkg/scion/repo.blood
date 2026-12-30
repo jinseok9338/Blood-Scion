@@ -29,6 +29,7 @@ pub linear struct Repo {
     priv log: std.os.Fd
     priv pack: std.os.Fd
     priv state: Mutex<State>
+    priv held: scion.held.Writable
 }
 
 priv fn encode_record(e: Entry) -> std.bytes.Bytes {
@@ -79,7 +80,7 @@ priv fn replay(log: std.os.Fd, size: u64, key: std.crypto.SipKey, chunk: u64) ->
 }
 
 /// Copies a dropped log tail to `log.torn.<offset>` before cutting it, in case the disk went bad after a sync.
-/// Refuses a repository in a newer format ([[check_format]]) before changing anything in it.
+/// Refuses a repository in a newer format ([[scion.held.Locked.check_format]]) before changing anything in it.
 pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
     Repo.open_with(dir, ROOT_EVERY)?
 }
@@ -90,26 +91,12 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
     let path = std.path.join(dir, "log")
     let log = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move log)
-    std.sys.Fs.lock(log, std.os.FlockMode.ExclusiveNonBlocking) catch {
-        std.sys.IoError { kind: .WouldBlock, .. } => fail AlreadyOpen { dir: dir.clone() },
-        _ => ?,
-    }
-    check_format(dir)?
-    for kept in ["spool", "uploads"] {
-        let scratch = std.path.join(dir, kept)
-        if std.sys.Fs.exists(scratch)? { std.sys.Fs.remove_tree(scratch)? }
-        std.sys.Fs.make_dir_all(scratch)?
-    }
-    let stale = std.path.join(dir, REPACK_FILE)
-    if std.sys.Fs.exists(stale)? { std.sys.Fs.remove(stale)? }
+    let held = scion.held.Locked.take(log, dir)?.check_format()?
+    held.clear_scratch()?
     let size = std.sys.Fs.size(log)?
     let key = std.crypto.SipKey.random()?
     let (index, end, count) = replay(log, size, key, REPLAY_CHUNK)?
-    if end < size {
-        let torn = std.path.join(dir, "log.torn.$end")
-        std.sys.Fs.write_durable(torn, std.sys.Fs.read_exact_at(log, end, size - end)?, std.os.SyncMode.Stable)?
-        std.sys.Fs.truncate(log, end)?
-    }
+    held.cut_tail(log, "log", end)?
     let tree = Derived.open(dir, every)?
     let state = State { index, tree: move tree, pending: [], end, count, synced: end, broken: false, packed: std.SecureMap.with_key(key), pack_end: 0, spooled: 0 }
     errdefer close_state(move state)
@@ -120,17 +107,12 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
     let pack = std.sys.Fs.open(std.path.join(dir, "blobs.pack"), std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move pack)
     let (packed, pack_end) = scan_pack(pack, key)?
-    let pack_size = std.sys.Fs.size(pack)?
-    if pack_end < pack_size {
-        let torn = std.path.join(dir, "blobs.pack.torn.$pack_end")
-        std.sys.Fs.write_durable(torn, std.sys.Fs.read_exact_at(pack, pack_end, pack_size - pack_end)?, std.os.SyncMode.Stable)?
-        std.sys.Fs.truncate(pack, pack_end)?
-    }
+    held.cut_tail(pack, "blobs.pack", pack_end)?
     std.sys.Fs.sync(pack, std.os.SyncMode.Stable)?
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
     state.packed = packed
     state.pack_end = pack_end
-    Repo { dir: dir.clone(), log: move log, pack: move pack, state: Mutex.new(state) }
+    Repo { dir: dir.clone(), log: move log, pack: move pack, state: Mutex.new(state), held }
 }
 
 /// Log tails cut off after power cuts, kept beside the log for anyone checking the disk. Never deleted here.
@@ -147,7 +129,7 @@ priv fn close_state(move s: State) needs { std.sys.Fs } {
 }
 
 pub fn Repo.close(move r: Repo) needs { std.sys.Fs } {
-    let Repo { dir: _, log, pack, state } = move r
+    let Repo { dir: _, log, pack, state, held: _ } = move r
     close_state(Mutex.into_inner(move state))
     std.sys.Fs.close_quiet(move log)
     std.sys.Fs.close_quiet(move pack)
