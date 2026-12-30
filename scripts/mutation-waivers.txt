@@ -1,0 +1,7 @@
+# Mutants of changed lines that no check is expected to catch, one per line:
+# <path> <kind> <changed line, trimmed> -- <reason>
+# scripts/check-mutants.py prints the line to copy for each survivor. Review every new line here.
+pkg/scion/held.blood drop std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? -- durability only: no test cuts power between the format file's rename and the directory sync
+pkg/scion/held.blood drop std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(w.dir))? -- durability only: no test cuts power between the repacked pack's rename and the directory sync
+pkg/scion/paged.blood cmp let n = if a.len() < b.len() { a.len() } else { b.len() } -- equivalent: for equal lengths both branches give the same n
+pkg/scion/paged.blood cmp if a.byte(i) != b.byte(i) { return a.byte(i) < b.byte(i) } -- equivalent: the bytes differ here, so < and <= agree
