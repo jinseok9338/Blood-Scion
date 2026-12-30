@@ -95,9 +95,10 @@ priv fn open_drafts(held: scion.held.Writable, gen: u64) -> scion.table.Rows nee
 /// Saves the derived roots up to main as the log sync `on_disk` shows it (`upto`), after the
 /// derived tables are ordered. When nothing was written after that sync, so the index is exactly
 /// what the synced log folds into, a [[Checkpoint]] of it goes with the save: a restart point
-/// never names log a power cut can lose. Any failure breaks the repository.
-priv fn save_derived(mut s: State, move on_disk: scion.saved.LogSynced, upto: Shown) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires upto.main == on_disk.main() && upto.main <= s.index.main_ids.len() {
-    let saving = s.tree.unsaved() > 0
+/// never names log a power cut can lose. With `fresh`, the checkpoint is written even when no root
+/// is left to save. Any failure breaks the repository.
+priv fn save_derived(mut s: State, move on_disk: scion.saved.LogSynced, upto: Shown, fresh: bool = false) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires upto.main == on_disk.main() && upto.main <= s.index.main_ids.len() {
+    let saving = s.tree.unsaved() > 0 || fresh
     let whole = s.end == upto.end
     let gen = s.gen + 1
     let wrote: Option<(scion.table.Ordered, u64)> = if saving && whole {
