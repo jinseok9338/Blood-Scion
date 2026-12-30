@@ -3,7 +3,8 @@
 
 For each changed line it makes small mutants (drop a call statement such as a sync or a lock,
 make an if condition false, flip a comparison, swap && and ||, move a bound by one, flip a
-boolean). Each runs in its own copy of the tree, several at once, through blood check,
+boolean). On a fn line only its requires/ensures clauses are mutated, and only to be stricter.
+Each runs in its own copy of the tree, several at once, through blood check,
 scripts/check-contracts.sh, then the file's own tests (`blood test <file>`: its *_tests.blood and
 its direct callers' tests), then every test that reaches the function the line is in (every test
 that reaches the file when the line is outside a function). A mutant any of them refuses is killed.
@@ -68,26 +69,71 @@ def outside_strings(line, start):
     return line[:start].count('"') % 2 == 0
 
 
+CLAUSE = re.compile(r" (requires|ensures) ")
+
+
+def contract_span(s):
+    """Where the requires/ensures clauses of the fn line `s` start and where its body's `{` is, or None."""
+    hits = [m.start() for m in CLAUSE.finditer(s) if outside_strings(s, m.start())]
+    if not hits:
+        return None
+    depth = 0
+    for i in range(hits[0], len(s)):
+        if s[i] == "{":
+            if depth == 0 and not s[:i].rstrip().endswith("ensures"):
+                return hits[0], i
+            depth += 1
+        elif s[i] == "}":
+            depth -= 1
+    return None
+
+
+# A contract can only be seen to fail: no test can expect one to trap. So a contract is mutated only
+# in ways that make it stricter, which a test kills by calling it at its edge; a weaker or dropped
+# contract would survive every run whatever the tests do.
+WEAKER = {(" < ", " <= "), (" > ", " >= "), (r" && ", " || ")}
+
+
 def mutants_of(text):
+    """Mutants of one line, each kind numbered in order (`cmp`, `cmp#2`, ...) so a waiver names one
+    mutant. A fn line is mutated only in its requires/ensures clauses."""
     s = text.rstrip("\n")
     body = s.strip()
-    if not body or body.startswith("//") or re.search(r"\bfn ", body):
+    if not body or body.startswith("//"):
         return []
-    out = []
-    if CALL.match(s) and not body.startswith(("let ", "return", "fail ", "}", "pub ", "priv ")):
-        out.append(("drop", ""))
-    m = IF.match(s)
-    if m and " is ." not in m.group(2):
-        out.append(("if", m.group(1) + "false" + m.group(3)))
+    lo, hi, contract = 0, len(s), body.startswith(("requires ", "ensures "))
+    raw = []
+    if re.search(r"\bfn ", body):
+        span = contract_span(s)
+        if not span:
+            return []
+        lo, hi = span
+        contract = True
+    elif not contract:
+        if CALL.match(s) and not body.startswith(("let ", "return", "fail ", "}", "pub ", "priv ")):
+            raw.append(("drop", ""))
+        m = IF.match(s)
+        if m and " is ." not in m.group(2):
+            raw.append(("if", m.group(1) + "false" + m.group(3)))
     for kind, pat, rep in OPS:
-        for i, hit in enumerate(x for x in re.finditer(pat, s) if outside_strings(s, x.start())):
-            out.append((f"{kind}#{i + 1}" if i else kind, s[:hit.start()] + rep + s[hit.end():]))
+        if contract and (pat, rep) in WEAKER:
+            continue
+        for hit in re.finditer(pat, s):
+            if lo <= hit.start() < hi and outside_strings(s, hit.start()):
+                raw.append((kind, s[:hit.start()] + rep + s[hit.end():]))
+    out, seen = [], {}
+    for kind, new in raw:
+        seen[kind] = seen.get(kind, 0) + 1
+        out.append((f"{kind}#{seen[kind]}" if seen[kind] > 1 else kind, new))
     return out
 
 
 def function_at(src, n):
     """The full name of the top-level function line `n` is in, or None."""
     space = next((l.split()[1] for l in src if l.startswith("namespace ")), None)
+    m = FN.match(src[n - 1])
+    if m:
+        return f"{space}.{m.group(1)}" if space else None
     for i in range(n - 2, -1, -1):
         if src[i].startswith("}"):
             return None
@@ -139,11 +185,12 @@ def judge(m, tree, took, each):
 
     def step(name, cmd):
         t = time.time()
-        code = run(cmd, tree, end - t)[0]
+        code, out = run(cmd, tree, end - t)
         took.append(f"{name} {time.time() - t:.0f}s" + (" (stopped: out of time)" if code is None else ""))
         if code is None:
             raise TimeoutError
-        return code != 0
+        # blood test exits 2 when no test matches: nothing ran, so nothing refused the mutant.
+        return code != 0 and not (code == 2 and "no matching tests" in out)
     full = os.path.join(tree, m["path"])
     orig = open(full).read()
     lines = orig.split("\n")

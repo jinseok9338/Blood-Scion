@@ -246,3 +246,26 @@ test "a directory becomes a file of the same name in one changeset" {
         assert text_at(r, "main", "d")? == "2"
     }
 }
+
+test "after a failed blob write health answers Broken, though nothing is left to sync" {
+    let hit: u64 = 0
+    for k in 1..40 {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            std.sys.Fs.make_dir_all("/r")?
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 1 << 40 })
+            let stored: Option<str> = try r.put_blob(std.bytes.of_str("x"), "")
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
+            let refused = try { let _ = r.put_blob(std.bytes.of_str("y"), "")?; false } catch {
+                Broken { .. } => true,
+                std.sys.IoError { .. } | Invalid { .. } | Damaged { .. } => false,
+            }
+            if stored.is_none() && refused {
+                hit += 1
+                assert try { let _ = r.health()?; false } catch { Broken { .. } => true, std.sys.IoError { .. } => false }
+            }
+        }
+    }
+    assert hit > 0
+}
