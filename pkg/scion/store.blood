@@ -4,7 +4,7 @@ namespace scion
 
 /// Keeps pack records by blob id. A record, once put, never changes, so a put of an id already
 /// kept may be skipped.
-pub service BlobStore default BlobStore.None {
+pub shareable service BlobStore default BlobStore.None {
     fn has(id: str) -> bool fails { Broken }
     /// Keeps the first `len` bytes of `rec`, a whole pack record, as the record of `id`.
     fn put(id: str, rec: std.os.Fd, len: u64) fails { Broken, std.sys.IoError }

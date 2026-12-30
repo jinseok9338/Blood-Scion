@@ -62,6 +62,11 @@ test "batch frames read back what was written, and a cut body is refused" {
     assert cut
 }
 
+/// A blob compressed whole, as the pack keeps it, built here rather than on a lane.
+pub fn pack_blob(bytes: [u8]) -> Vec<u8> {
+    std.compress.zstd.compress_with_dict_options(bytes, std.compress.zstd.Dict.raw_content([]), zstd_options(bytes.len()))
+}
+
 test "stored blobs come back as their original bytes, compressed or written before compression" {
     for text in ["", "a", std.text.repeat("same line\n", 1000)] {
         let bytes = std.bytes.of_str(text)

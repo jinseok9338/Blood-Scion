@@ -171,7 +171,7 @@ pub fn access_from_env(vars: Vec<(str, str)>) -> Option<AccessConfig> needs { st
 }
 
 /// Who a request came from, for the `author` a commit records.
-pub service Identity {
+pub shareable service Identity {
     /// The name of the token in `authorization`, or `.None` when the server takes no tokens and
     /// a commit keeps the author it was sent with.
     fn of(authorization: Option<str>) -> Option<str>

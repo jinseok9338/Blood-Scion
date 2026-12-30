@@ -20,7 +20,9 @@ pub shareable service Squeeze {
     fn write(fd: std.os.Fd, at: u64, base: [Stored], bytes: [u8]) -> u64 fails { std.sys.IoError, Damaged, Broken }
 }
 
-/// One lane for the life of the program, whose thread is the only one that builds encoders.
+/// One lane for the life of the program, whose thread is the only one that builds encoders. The
+/// server's worker threads share it: a small write waits behind a large upload's compression, which
+/// holds the pack while it is written in any case ([[Repo.put_blob]]).
 pub layer Squeeze.Lane: Squeeze needs { std.sys.Fs, std.sys.Threads } fails { std.sys.IoError } {
     let lane: zip.Lane = zip.Lane.start()?
     defer zip.Lane.stop(move lane)

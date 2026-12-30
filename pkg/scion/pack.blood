@@ -204,16 +204,27 @@ priv fn fetch_record(id: str) -> Option<(Vec<u8>, str, str)> needs { BlobStore }
     .Some((rec[h.size..rec.len()].to_vec(), h.base.clone(), at))
 }
 
-/// The bytes a delta against `base` decodes to, checked against `id`.
+/// The bytes a delta against `base` decodes to, checked against `id`. Deltas are made against
+/// [[dict_of]] the base; ones written before that cap used the whole base, which is tried next.
 priv fn undelta(stored: [u8], base: [u8], id: str) -> Option<Vec<u8>> {
-    let bytes: Option<Vec<u8>> = try std.compress.zstd.decompress_with_dict(stored, std.compress.zstd.Dict.raw_content(base), MAX_BLOB)
-    if bytes is .Some(b) && hex_id(b) == id { return .Some(b.clone()) }
+    let capped: Option<Vec<u8>> = try std.compress.zstd.decompress_with_dict(stored, std.compress.zstd.Dict.raw_content(dict_of(base)), MAX_BLOB)
+    if capped is .Some(b) && hex_id(b) == id { return .Some(b.clone()) }
+    if base.len() <= DICT_MAX { return .None }
+    let whole: Option<Vec<u8>> = try std.compress.zstd.decompress_with_dict(stored, std.compress.zstd.Dict.raw_content(base), MAX_BLOB)
+    if whole is .Some(b) && hex_id(b) == id { return .Some(b.clone()) }
     .None
 }
 
-/// How a blob is kept on disk: zstd-compressed. Its id stays the hash of the original bytes.
-pub fn pack_blob(bytes: [u8]) -> Vec<u8> {
-    std.compress.zstd.compress_with_dict_options(bytes, std.compress.zstd.Dict.raw_content([]), zstd_options(bytes.len()))
+/// The most of a base a delta is made against: its first 8 MiB, the largest window
+/// [[zstd_options]] picks. Only a blob's first window can reach its dictionary, and that part
+/// matches the start of its base: for 10 MiB versions of a text the first 8 MiB gave 5.22 % of the
+/// input against 5.29 % with the whole base, while the encoder's memory grows about 6 bytes per
+/// dictionary byte (a 100 MB base took 835 MB).
+pub const DICT_MAX: u64 = 8_388_608
+
+/// The part of `base` a delta is made against: at most [[DICT_MAX]] bytes from its start.
+pub fn dict_of(base: [u8]) -> [u8] ensures { d => d.len() <= DICT_MAX } {
+    base[0..std.num.min(base.len(), DICT_MAX)]
 }
 
 /// The smallest window that covers `span` bytes, a base and the blob together, up to 8 MiB, so a

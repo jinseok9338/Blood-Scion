@@ -22,9 +22,10 @@ priv linear struct State {
     priv broken: bool
 }
 
-/// The server answers one request at a time (measured in #46), so one lock covers the index,
-/// the writes and the sync.
-pub linear struct Repo {
+/// Shared by the thread that serves reads and the worker threads that serve writes. One lock
+/// covers the index, the writes and the sync. Not `linear` itself, so a worker may borrow it, but
+/// its descriptors are, so it must still be closed with [[Repo.close]].
+pub struct Repo {
     priv dir: str
     priv log: std.os.Fd
     priv pack: std.os.Fd

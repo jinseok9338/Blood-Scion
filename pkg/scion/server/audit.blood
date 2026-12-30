@@ -21,7 +21,7 @@ pub struct Event {
 }
 
 /// Where audit events go.
-pub service Audit {
+pub shareable service Audit {
     fn record(e: Event)
     /// What this layer kept, for tests; a layer that writes events out keeps none.
     fn recorded() -> Vec<Event>

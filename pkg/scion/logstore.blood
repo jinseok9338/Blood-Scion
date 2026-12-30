@@ -3,7 +3,7 @@
 namespace scion
 
 /// Keeps log records by position, each position written once.
-pub service LogStore default LogStore.None {
+pub shareable service LogStore default LogStore.None {
     /// The records from position `from` on, in order.
     fn read_from(from: u64) -> Vec<Entry> fails { Broken }
     /// Keeps `e` at position `at` before returning. `false` when `at` is already taken: another
