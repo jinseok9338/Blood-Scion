@@ -1,0 +1,161 @@
+namespace scion
+
+/// Lands versions `0..n` of `f` one by one, each put with the one before as its hint when
+/// `hinted`. Returns their blob ids.
+priv fn land_versions(r: Repo, n: u64, hinted: bool) -> Vec<str>
+    needs { std.sys.Fs, BlobStore, LogStore }
+    fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken }
+{
+    let ids: Vec<str> = []
+    let head = ""
+    for i in 0..n {
+        let hint = if ids.is_empty() || !hinted { "" } else { ids[ids.len() - 1].clone() }
+        let blob = r.put_blob(version(i), hint)?
+        ids.push(blob.clone())
+        head = r.land(r.commit(Changeset { parent: head.clone(), author: "t", message: "v$i", time: 1, changes: [Change { path: "f", blob }] })?)?
+    }
+    ids
+}
+
+priv fn depth_of(r: Repo, id: str) -> u64 {
+    r.state.with { mut s => (s.packed.get_cloned(id) ?? PackEntry { offset: 0, len: 0, base: "", depth: 999 }).depth }
+}
+
+test "after a repack main's version is whole, older ones are deltas from newer ones, and every blob reads back" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let (ids, side, loose) = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let ids = land_versions(r, 30, true)?
+            (ids.clone(), r.put_blob(version(500), ids[29])?, r.put_blob(std.bytes.of_str("not on main"), "")?)
+        }
+        let done = repack("/r")?
+        assert done.blobs == 32
+        assert done.after == std.sys.Fs.read("/r/blobs.pack")?.len()
+        assert !std.sys.Fs.exists("/r/$REPACK_FILE")?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        for n in 0..30 {
+            assert r.get_blob(ids[n])? == version(n)
+            assert depth_of(r, ids[n]) == 29 - n
+        }
+        assert r.get_blob(side)? == version(500)
+        assert depth_of(r, side) == depth_of(r, ids[28]) + 1
+        assert r.get_blob(loose)? == std.bytes.of_str("not on main")
+    }
+}
+
+test "a repack stores versions that were put whole as deltas, in under a quarter of the space" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let ids = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            land_versions(r, 20, false)?
+        }
+        let done = repack("/r")?
+        assert done.after * 4 < done.before
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        for n in 0..20 { assert r.get_blob(ids[n])? == version(n) }
+    }
+}
+
+test "a repack starts a new whole blob once a chain is as deep as a read may go" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let ids = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            land_versions(r, 60, true)?
+        }
+        let _ = repack("/r")?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert depth_of(r, ids[59 - MAX_READ_DEPTH]) == MAX_READ_DEPTH
+        assert depth_of(r, ids[58 - MAX_READ_DEPTH]) == 0
+        for n in [0u64, 8, 9, 59] { assert r.get_blob(ids[n])? == version(n) }
+    }
+}
+
+test "blobs put after a repack read back and are deltas no deeper than a new chain may grow" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let ids = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            land_versions(r, 30, true)?
+        }
+        let _ = repack("/r")?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let more = ids.clone()
+        put_versions(r, mut more, 30, 100)?
+        for n in [0u64, 29, 30, 31, 64, 99] { assert r.get_blob(more[n])? == version(n) }
+        for n in 30..100 {
+            assert depth_of(r, more[n]) >= 1
+            assert depth_of(r, more[n]) <= MAX_DELTA_DEPTH
+        }
+    }
+}
+
+test "a pack a repack left half written is removed at the next open and the old pack still serves" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let ids = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            land_versions(r, 5, true)?
+        }
+        std.sys.Fs.write("/r/$REPACK_FILE", std.bytes.of_str("SPK3 cut short"))?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert !std.sys.Fs.exists("/r/$REPACK_FILE")?
+        for n in 0..5 { assert r.get_blob(ids[n])? == version(n) }
+    }
+}
+
+/// Lands five versions of `f` at setup, repacks in `run`, then checks every version after a reboot.
+priv layer RepackSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
+    fn setup() fails { std.sys.IoError } {
+        let _ = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            land_versions(r, 5, true)?
+        } catch {
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | std.os.Errno { .. } =>
+                fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            _ => ?,
+        }
+    }
+    fn run() fails { std.sys.IoError } {
+        let _ = repack("/r") catch {
+            Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            _ => ?,
+        }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        every_version_reads() catch {
+            Invalid { .. } | Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | std.os.Errno { .. } => false,
+            _ => ?,
+        }
+    }
+}
+
+priv fn every_version_reads() -> bool needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Damaged, Broken, AlreadyOpen } {
+    let r = Repo.open("/r")?
+    defer Repo.close(move r)
+    let lines = r.log("f", 10)
+    if lines.len() != 5 { return false }
+    for l in lines {
+        let n = std.text.parse_u64(l.message[1..l.message.len()]) ?? 999
+        if r.get_blob(l.changes[0].blob)? != version(n) { return false }
+    }
+    true
+}
+
+test "a power cut at any disk operation of a repack leaves every version readable" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, RepackSweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        dbg(s.edges)
+        dbg(s.first_bad())
+        assert s.edges > 5
+        assert s.passed()
+    }
+}

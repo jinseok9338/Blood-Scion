@@ -1,8 +1,12 @@
 /// Blobs on disk: appended to one pack file, found through a table rebuilt from it at start.
 namespace scion
 
-/// The most deltas one read may have to undo before it reaches a whole blob.
+/// The deepest delta chain a new blob joins.
 pub const MAX_DELTA_DEPTH: u64 = 20
+
+/// The most deltas one read may undo before it reaches a whole blob: the chains [[repack]] builds
+/// from the newest version back are this deep at most.
+pub const MAX_READ_DEPTH: u64 = 50
 
 /// Where one blob's stored bytes sit in the pack. `base` is the blob a delta is stored against, "" for a whole one.
 pub struct PackEntry {
@@ -183,7 +187,7 @@ pub fn Repo.get_blob(r: Repo, id: str) -> Vec<u8> needs { std.sys.Fs, BlobStore 
 /// Blob `id` from the pack, the `blobs/` folder older repositories used, or the [[BlobStore]];
 /// `.None` when none holds it. `depth` counts the deltas already undone on the way here.
 priv fn Repo.read_blob(r: Repo, id: str, depth: u64) -> Option<Vec<u8>> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } requires is_id(id) {
-    if depth > MAX_DELTA_DEPTH { fail Damaged { id: id.clone(), at: "more than $MAX_DELTA_DEPTH deltas deep" } }
+    if depth > MAX_READ_DEPTH { fail Damaged { id: id.clone(), at: "more than $MAX_READ_DEPTH deltas deep" } }
     let entry = r.state.with { mut s => s.packed.get_cloned(id) }
     let (stored, base, at) = if entry is .Some(e) {
         (std.sys.Fs.read_exact_at(r.pack, e.offset, e.len)?, e.base.clone(), std.path.join(r.dir, "blobs.pack"))

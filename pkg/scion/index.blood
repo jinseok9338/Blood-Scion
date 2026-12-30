@@ -67,6 +67,24 @@ pub fn Index.at(x: Index, path: str, pos: u64) -> Option<File> {
     .None
 }
 
+/// The blobs each path held on main, newest first, with paths in byte order. Deletions are left out.
+pub fn Index.versions(x: Index) -> Vec<Vec<str>> {
+    let paths = [p.clone() for p in x.history.keys_view()]
+    paths.sort()
+    let out: Vec<Vec<str>> = []
+    for p in paths {
+        let .Some(ts) = x.history.get_view(p) else { continue }
+        let blobs: Vec<str> = []
+        let i = ts.len()
+        while i > 0 {
+            i -= 1
+            if !ts[i].blob.is_empty() { blobs.push(ts[i].blob.clone()) }
+        }
+        out.push(blobs)
+    }
+    out
+}
+
 /// Draft ids from oldest to `rev`, and the main position the oldest one started from.
 pub struct Chain {
     priv base: u64
