@@ -14,8 +14,9 @@ pub service Api {
 
     /// Stores file contents, sent as the raw body, and returns their id. Equal bytes get equal ids.
     /// `base` may name the blob these bytes grew from, such as the previous version of the same
-    /// path; the server then keeps only the difference when that is smaller.
-    @http.put(path: "/blobs", body_plan: .Spool, max_body: 268435456)
+    /// path; the server then keeps only the difference when that is smaller. At most 8 MiB, like
+    /// an upload part: a larger blob goes up through `/uploads`, so no request is held whole.
+    @http.put(path: "/blobs", max_body: 8388608)
     @http.raw_body(data)
     @http.query_params(base: "base")
     fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered }
