@@ -67,6 +67,87 @@ To keep the log in PostgreSQL as well, set `SCION_PG_URL` (e.g. `postgres://user
 - **Durability** is tested by cutting power at every disk operation of a landing and checking what a restart serves (912 cuts over HTTP), plus randomized commit, land and restart sequences.
 - **Specification:** what is reproduced from Mononoke and what is not is in [issue #11](../../issues/11).
 
+## Deploying
+
+The server speaks plain HTTP. Put a TLS reverse proxy with an audited TLS stack in front of it (Caddy below) and keep the server itself on loopback or a private network. Behind a proxy, always set `SCION_TOKENS_FILE`: the proxy makes even a 127.0.0.1 server reachable from the network. With tokens the server listens on every address, so the container network, the unit's address filter or a firewall must keep its port private.
+
+`scion <repo dir> [port]` (default 8080) reads `SCION_TOKENS_FILE`, `SCION_RATE`, `SCION_S3_ENDPOINT`, `SCION_S3_BUCKET`, `SCION_S3_ACCESS_KEY`, `SCION_S3_SECRET_KEY`, `SCION_S3_REGION`, `SCION_PG_URL`, `SCION_PG_REPO`, and `SCION_<NAME>_FILE` for each of them except the tokens file, all described above. It logs to standard error and stops on SIGTERM.
+
+**Container.** The [`Dockerfile`](Dockerfile) builds the server from this checkout and runs it as user 10001 on the volume `/data`, port 8080. It is linux/amd64 on every host because Blood ships only an x86_64 Linux toolchain. With Caddy on the same Compose network, only Caddy publishes a port:
+
+```yaml
+# compose.yaml
+services:
+  scion:
+    build: .
+    environment: { SCION_TOKENS_FILE: /run/secrets/scion_tokens }
+    secrets: [scion_tokens]
+    volumes: [scion-data:/data]
+    restart: unless-stopped
+  caddy:
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy-data:/data]
+    restart: unless-stopped
+secrets: { scion_tokens: { file: ./tokens } }
+volumes: { scion-data: {}, caddy-data: {} }
+```
+
+```
+# Caddyfile: Caddy gets and renews the certificate itself
+scion.example.com {
+	reverse_proxy scion:8080
+}
+```
+
+The `tokens` file must be readable by user 10001 in the container. Keep S3 and database secrets out of `compose.yaml`: add them as secrets and point `SCION_S3_SECRET_KEY_FILE` or `SCION_PG_URL_FILE` at `/run/secrets/<name>`.
+
+**systemd.** On a host without containers, with Caddy on the same host (`reverse_proxy 127.0.0.1:8080`):
+
+```ini
+# /etc/systemd/system/scion.service
+[Unit]
+Description=Blood Scion server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/scion /var/lib/scion 8080
+LoadCredential=tokens:/etc/scion/tokens
+Environment=SCION_TOKENS_FILE=%d/tokens
+DynamicUser=yes
+StateDirectory=scion
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+Restart=on-failure
+TimeoutStopSec=40
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`IPAddressDeny`/`IPAddressAllow` drop every packet to or from an address other than this host, so the port stays private even though the server listens on every address. They block the server's own connections too: with a bucket or a remote database, allow those addresses as well, or drop the two lines and close port 8080 in the firewall. Further secrets go in the same way: `LoadCredential=s3_secret:/etc/scion/s3_secret` and `Environment=SCION_S3_SECRET_KEY_FILE=%d/s3_secret`. `TimeoutStopSec` is above the 30 s the server gives requests in flight.
+
+## Backup and restore
+
+A repository directory holds `format`, `log` and `blobs.pack`. `spool/` and `uploads/` are scratch the server empties at start; `blobs/` holds files only in repositories from before the pack (copy it too if it does). The log and the pack only grow, and the server writes and syncs a blob to the pack before it accepts a commit that names it. So copy them in this order, while the server runs:
+
+```sh
+cp repo/format backup/
+cp repo/log backup/
+cp repo/blobs.pack backup/
+```
+
+Every blob the copied log names is then in the copied pack, and the copy serves main as it was when the log copy began or later. Copied the other way round, a commit landed between the two copies names blobs the pack copy lacks. A file copied in the middle of a write ends in part of a record: the server started on the copy moves that tail to `log.torn.<offset>` or `blobs.pack.torn.<offset>` and serves the whole records before it. `rsync` works the same as `cp`; an atomic snapshot of the volume (ZFS, LVM) needs no order. Do not copy while `scn repack` runs, since it replaces the pack. From a container, copy out of the volume the same way: `docker run --rm -v scion-data:/data:ro -v "$PWD/backup":/backup ubuntu:24.04 sh -c 'cp /data/format /data/log /data/blobs.pack /backup/'` (`cp` copies the files in the order given).
+
+To restore, put the files in an empty directory and start the server on it. [`scripts/check-restore.sh`](scripts/check-restore.sh) rehearses this in CI: it lands a history through `scn`, copies the repository in this order while landings continue, starts a second server on the copy, and fails unless that server's main is one the first server had, no older than at the start of the copy, with the same history and every file reading back byte for byte. It also copies in the wrong order and fails unless that copy is caught.
+
+With a bucket configured, a blob the pack lacks is read from the bucket, so a restored directory needs the same `SCION_S3_*` settings and a bucket that still holds what it held. The server never deletes an object; turn on versioning or replication in the bucket so an operator mistake can be undone. With a database configured, the database is the log of record: back it up with `pg_dump --table=scion_log` first and copy the bucket after it (a blob reaches the bucket before the record that names it reaches the database). Restore the table before starting a server: a server does not copy its local log into an empty table, and its writes fail until the records before them are there.
+
 ## Development
 
 ```sh
