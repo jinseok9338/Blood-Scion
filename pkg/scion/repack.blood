@@ -62,8 +62,7 @@ pub fn repack(dir: str) -> Repacked
         }
     }
     std.sys.Fs.sync(out, std.os.SyncMode.Stable)?
-    std.sys.Fs.rename(path, std.path.join(dir, "blobs.pack"))?
-    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    r.held.replace_pack(path)?
     Repacked { blobs: held.len(), before, after: w.at }
 }
 
