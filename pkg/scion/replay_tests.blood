@@ -43,3 +43,20 @@ test "replay finds the same main, end and count for every piece size, records la
         assert index.head() == head && e == end && c == count
     }
 }
+
+test "a log whose last record is a whole header naming an empty body is refused as corrupt, not cut as torn" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let rec = std.bytes.Bytes.with_capacity(HEADER)
+        rec.push_u32_le(0)
+        rec.push_bytes(std.hash.blake3(std.bytes.of_str("")))
+        std.sys.Fs.make_dir_all("/r")?
+        std.sys.Fs.write("/r/log", rec.view_of().to_vec())?
+        let log = std.sys.Fs.open("/r/log", std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move log)
+        let got = try { let (index, _, _) = replay(log, HEADER, index_in("/i")?, REPLAY_CHUNK)?; Index.close(move index); "replayed" } catch {
+            Broken { kind, .. } => if kind == .CorruptLog { "corrupt" } else { "broken" },
+            _ => ?,
+        }
+        assert got == "corrupt"
+    }
+}

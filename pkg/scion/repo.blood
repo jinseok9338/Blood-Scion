@@ -19,7 +19,7 @@ priv linear struct State {
     priv broken: bool
     /// What reads see: only what is on disk, so nothing a read saw can vanish in a power cut.
     priv shown: durable.Synced
-    /// The top of main as reads see it ([[shown]]), read from main's table when that moves.
+    /// The top of main as reads see it ([[shown]]): main.s top when the sync that moved it began.
     priv shown_head: str
 }
 
@@ -77,7 +77,7 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
     let (shown, on_disk) = durable.sync(log, Shown { main: state.index.main_ids.len(), end: state.end })?
     scion.saved.unused(scion.saved.tables_ordered(move on_disk, []))
     state.shown = shown
-    state.shown_head = state.index.head_in(shown.upto())?
+    state.shown_head = state.index.main_ids.last()
     let pack = std.sys.Fs.open(std.path.join(dir, "blobs.pack"), std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move pack)
     let (packed, pack_end) = scan_pack(pack, key)?
@@ -159,20 +159,14 @@ priv fn catch_up(log: std.os.Fd, mut s: State) needs { std.sys.Fs, LogStore } fa
 priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     r.synced.with { mut done =>
         if done < end {
-            let upto = r.state.with { mut s => {
+            let (upto, head) = r.state.with { mut s => {
                 if s.broken { fail Broken { kind: .WriteFailed } }
-                Shown { main: s.index.main_ids.len(), end: s.end }
+                (Shown { main: s.index.main_ids.len(), end: s.end }, s.index.main_ids.last())
             } }
             let (proof, on_disk) = durable.sync(r.log, upto) catch { e => { r.state.with { mut s => s.broken = true }; fail e } }
             r.state.with { mut s => {
                 s.shown = proof
-                s.shown_head = s.index.head_in(upto) catch {
-                    e => {
-                        scion.saved.unused(scion.saved.tables_ordered(move on_disk, []))
-                        s.broken = true
-                        fail e
-                    },
-                }
+                s.shown_head = head
                 if s.tree.unsaved() == 0 { return scion.saved.unused(scion.saved.tables_ordered(move on_disk, [])) }
                 let tables = s.index.main_ids.order() catch {
                     e => {
