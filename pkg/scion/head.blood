@@ -1,0 +1,128 @@
+/// Main past the last root of the derived trees, held in memory until the next root takes it in,
+/// and what a landing asks of main's head, answered from the trees and from it.
+namespace scion
+
+/// How many main positions one root of the derived trees covers: nodes are written once for
+/// that many landings, and a restart reads back at most that many changesets.
+pub const ROOT_EVERY: u64 = 256
+
+/// The last change main made to a path: at which position, and whether it left a live file.
+@derive(Copy, Eq, Show)
+priv struct Last {
+    priv pos: u64
+    priv live: bool
+}
+
+/// The positions after the last root: that root, each position's changes, and for those it
+/// noted the last change to each path, how many live files each directory gained or lost under
+/// it, and the same for each lowercased name, as [[shift]] counts them.
+priv struct Head {
+    priv root: Root
+    priv sets: Vec<Vec<Change>>
+    priv last: std.SecureMap<str, Last>
+    priv under: std.SecureMap<str, i64>
+    priv folded: std.SecureMap<str, i64>
+}
+
+priv fn new_head(key: std.crypto.SipKey, root: Root) -> Head {
+    Head { root, sets: [], last: std.SecureMap.with_key(key), under: std.SecureMap.with_key(key), folded: std.SecureMap.with_key(key) }
+}
+
+/// Counts `d` more live files at `path`: in `under` for every directory above it, and in
+/// `folded` for its lowercased name and every lowercased directory above it.
+priv fn shift(mut under: std.SecureMap<str, i64>, mut folded: std.SecureMap<str, i64>, path: str, d: i64) {
+    shift_under(mut under, path, d)
+    shift_folded(mut folded, path, d)
+}
+
+priv fn shift_under(mut under: std.SecureMap<str, i64>, path: str, d: i64) {
+    for dir in dirs_above(path) { under.insert(dir.clone(), (under.get_cloned(dir) ?? 0) + d) }
+}
+
+priv fn shift_folded(mut folded: std.SecureMap<str, i64>, path: str, d: i64) {
+    let names = dirs_above(path)
+    names.push(path.clone())
+    for name in names {
+        let low = name.lower()
+        folded.insert(low.clone(), (folded.get_cloned(low) ?? 0) + d)
+    }
+}
+
+/// The last change main made to `path`, at position 0 when none did.
+priv fn head_last(mut s: State, path: str) -> Last needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if s.head.last.get_cloned(path) is .Some(l) { return l }
+    match s.tree.find(s.head.root.top, path)? {
+        .Some(v) => Last { pos: v.pos, live: !v.gone },
+        .None => Last { pos: 0, live: false },
+    }
+}
+
+/// How many live files lie under the directory `name` at main's head.
+priv fn head_under(mut s: State, name: str) -> i64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => r >= 0 } {
+    s.tree.live_in(s.head.root.top, "$name/", "${name}0")?.to_i64() + (s.head.under.get_cloned(name) ?? 0)
+}
+
+/// How many live files at main's head lowercase to `low` or lie under the directory it names.
+priv fn head_folded(mut s: State, low: str) -> i64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => r >= 0 } {
+    let fold = s.head.root.fold
+    let n = s.tree.live_in(fold, low, "$low\u{0}")? + s.tree.live_in(fold, "$low/", "${low}0")?
+    n.to_i64() + (s.head.folded.get_cloned(low) ?? 0)
+}
+
+/// Takes main position `pos`, the one after the head's last, into the head, with what it
+/// changes for [[head_last]], [[head_under]] and [[head_folded]].
+priv fn note(mut s: State, pos: u64, move changes: Vec<Change>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires pos == s.tree.len() * s.tree.every() + s.head.sets.len() + 1 && pos <= s.index.main.len() {
+    for ch in changes {
+        let was = head_last(mut s, ch.path)?.live
+        let keep = !ch.blob.is_empty()
+        if keep != was { shift(mut s.head.under, mut s.head.folded, ch.path, if keep { 1 } else { -1 }) }
+        s.head.last.insert(ch.path.clone(), Last { pos, live: keep })
+    }
+    s.head.sets.push(move changes)
+}
+
+/// The [[Id.tag]] of the changeset at main position `pos`, 0 for the empty root.
+priv fn main_tag(x: Index, pos: u64) -> u64 requires pos <= x.main.len() {
+    if pos == 0 { 0 } else { Id.parse(x.main_ids.id(pos)).tag() }
+}
+
+/// Takes in each main position the trees have not: its changes are read from the log into the
+/// head, and every `every` of them grow both trees by one root. Positions that a root takes in
+/// within this call are not noted.
+priv fn derive_main(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let every = s.tree.every()
+    let whole = s.index.main.len() / every * every
+    for pos in s.tree.len() * every + s.head.sets.len() + 1..s.index.main.len() + 1 {
+        let changes = read_set(log, s.index.main[pos - 1])?.changes.clone()
+        if pos <= whole { s.head.sets.push(move changes) } else { note(mut s, pos, move changes)? }
+        if s.head.sets.len() < every { continue }
+        let edits: Vec<Edit> = []
+        for i in 0..every {
+            for ch in s.head.sets[i] { edits.push(Edit { pos: pos - every + 1 + i, change: ch.clone() }) }
+        }
+        let flips: Vec<Edit> = []
+        let top = s.tree.grow_flips(s.head.root.top, edits, mut flips)?
+        let fold = if flips.is_empty() { s.head.root.fold } else { s.tree.tally(s.head.root.fold, flips)? }
+        s.tree.push_root(top, fold, main_tag(s.index, pos))
+        s.head = new_head(s.index.key, s.tree.root(s.tree.len())?)
+    }
+}
+
+/// Keeps the saved roots the log still agrees with and derives main past them. Derived data
+/// found damaged on the way is dropped and derived again from the whole log.
+priv fn open_tree(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let n = std.num.min(s.tree.len(), s.index.main.len() / s.tree.every())
+    try {
+        s.tree.keep(n, main_tag(s.index, n * s.tree.every()))?
+        s.head = new_head(s.index.key, s.tree.root(s.tree.len())?)
+        derive_main(log, mut s)?
+    } catch {
+        Broken { kind, at, detail } => {
+            if kind != .CorruptDerived { fail Broken { kind, at, detail } }
+            s.tree.reset()?
+            s.head = new_head(s.index.key, s.tree.root(0)?)
+            derive_main(log, mut s)?
+        },
+        _ => ?,
+    }
+}

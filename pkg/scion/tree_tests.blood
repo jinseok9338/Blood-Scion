@@ -42,7 +42,7 @@ priv fn derive_rest(mut d: Derived, x: Index, sets: [Vec<Change>]) needs { std.s
             for ch in sets[pos - 1] { edits.push(Edit { pos, change: ch.clone() }) }
         }
         let top = d.grow(d.root(j - 1)?.top, edits)?
-        d.push_root(top, Id.parse(x.main_ids.id(j * every)).tag())
+        d.push_root(top, 0, Id.parse(x.main_ids.id(j * every)).tag())
     }
 }
 

@@ -6,9 +6,9 @@ pub const MAX_BLOB: u64 = 268_435_456
 
 priv linear struct State {
     priv index: Index
-    /// The tree derived from main, and the changes of the positions after its last root.
+    /// The trees derived from main, and main past their last root.
     priv tree: Derived
-    priv pending: Vec<Vec<Change>>
+    priv head: Head
     priv end: u64
     /// How many records the index holds: the position the next record is written at.
     priv count: u64
@@ -98,7 +98,7 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
     let (index, end, count) = replay(log, size, key, REPLAY_CHUNK)?
     held.cut_tail(log, "log", end)?
     let tree = Derived.open(held, every)?
-    let state = State { index, tree: move tree, pending: [], end, count, synced: end, broken: false, packed: std.SecureMap.with_key(key), pack_end: 0, spooled: 0 }
+    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, synced: end, broken: false, packed: std.SecureMap.with_key(key), pack_end: 0, spooled: 0 }
     errdefer close_state(move state)
     open_tree(log, mut state)?
     catch_up(log, mut state)?
