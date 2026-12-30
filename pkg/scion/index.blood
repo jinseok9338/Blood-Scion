@@ -2,11 +2,13 @@
 /// `history` alone answers reads at any revision, file history and conflict checks.
 namespace scion
 
-/// `path` got these contents at main position `pos`. An empty `blob` is a deletion.
+/// `path` got these contents at main position `pos`, or was deleted there when `gone`.
+@derive(Copy)
 priv struct Touch {
     priv pos: u64
-    priv blob: str
+    priv blob: Id
     priv exec: bool
+    priv gone: bool
 }
 
 @derive(std.Json, Eq, Show)
@@ -105,8 +107,8 @@ pub fn Index.at(x: Index, path: str, pos: u64) -> Option<File> {
     while i > 0 {
         i -= 1
         if ts[i].pos <= pos {
-            if ts[i].blob.is_empty() { return .None }
-            return .Some(File { path: path.clone(), blob: ts[i].blob.clone(), exec: ts[i].exec })
+            if ts[i].gone { return .None }
+            return .Some(File { path: path.clone(), blob: ts[i].blob.hex(), exec: ts[i].exec })
         }
     }
     .None
@@ -254,7 +256,7 @@ priv fn Index.put_on_main(mut x: Index, c: Changeset, place: Place) {
             for dir in dirs_above(ch.path) { x.folded.insert(dir.lower(), dir.clone()) }
             x.folded.insert(ch.path.lower(), ch.path.clone())
         }
-        let t = Touch { pos, blob: ch.blob.clone(), exec: ch.exec }
+        let t = Touch { pos, blob: if keep { Id.parse(ch.blob) } else { Id.none() }, exec: ch.exec, gone: !keep }
         let at = x.history.ensure_str(ch.path, [])
         x.history.push_at(at, move t)
     }

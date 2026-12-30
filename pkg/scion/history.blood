@@ -37,7 +37,7 @@ pub fn Index.versions(x: Index) -> Vec<Vec<str>> {
         let i = ts.len()
         while i > 0 {
             i -= 1
-            if !ts[i].blob.is_empty() { blobs.push(ts[i].blob.clone()) }
+            if !ts[i].gone { blobs.push(ts[i].blob.hex()) }
         }
         out.push(blobs)
     }

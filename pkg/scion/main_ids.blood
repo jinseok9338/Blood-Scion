@@ -3,10 +3,10 @@ namespace scion
 
 /// The id of main position `n` is `ids[n - 1]`. `slots` is an open-addressing table of
 /// positions (0 marks a free slot) hashed with `key`, a per-process secret, and compared against
-/// `ids`, so each id is held once. It is kept at most half full.
+/// `ids`, so each id is held once, as its 32 bytes. It is kept at most half full.
 pub struct MainIds {
     priv key: std.crypto.SipKey
-    priv ids: Vec<str>
+    priv ids: Vec<Id>
     priv slots: Vec<u64>
 }
 
@@ -17,28 +17,30 @@ pub fn MainIds.new(key: std.crypto.SipKey) -> MainIds {
 pub fn MainIds.len(m: MainIds) -> u64 { m.ids.len() }
 
 /// The id at main position `pos`.
-pub fn MainIds.id(m: MainIds, pos: u64) -> str requires pos >= 1 && pos <= m.ids.len() { m.ids[pos - 1].clone() }
+pub fn MainIds.id(m: MainIds, pos: u64) -> str requires pos >= 1 && pos <= m.ids.len() { m.ids[pos - 1].hex() }
 
 /// The id at the top of main, or "" for an empty main.
 pub fn MainIds.last(m: MainIds) -> str {
-    if m.ids.is_empty() { "" } else { m.ids[m.ids.len() - 1].clone() }
+    if m.ids.is_empty() { "" } else { m.ids[m.ids.len() - 1].hex() }
 }
 
-/// The main position of changeset `id`, if it is on main.
+/// The main position of changeset `id`, if it is on main. Anything but an id is on main nowhere.
 pub fn MainIds.find(m: MainIds, id: str) -> Option<u64> ensures { r => r is .None || (r ?? 0) >= 1 } {
+    if !is_id(id) { return .None }
+    let want = Id.parse(id)
     let mask = m.slots.len() - 1
-    let i = m.key.hash13(std.bytes.of_str(id)) & mask
+    let i = want.hash(m.key) & mask
     loop {
         let pos = m.slots[i]
         if pos == 0 { return .None }
-        if m.ids[pos - 1] == id { return .Some(pos) }
+        if m.ids[pos - 1] == want { return .Some(pos) }
         i = (i + 1) & mask
     }
 }
 
 /// Puts `id` on main at the next position.
-pub fn MainIds.push(mut m: MainIds, move id: str) {
-    m.ids.push(move id)
+pub fn MainIds.push(mut m: MainIds, id: str) requires is_id(id) {
+    m.ids.push(Id.parse(id))
     if 2 * m.ids.len() > m.slots.len() {
         m.slots = [0u64 for _ in 0..2 * m.slots.len()]
         for pos in 1..m.ids.len() + 1 { m.place(pos) }
@@ -49,7 +51,7 @@ pub fn MainIds.push(mut m: MainIds, move id: str) {
 
 priv fn MainIds.place(mut m: MainIds, pos: u64) requires pos >= 1 && pos <= m.ids.len() {
     let mask = m.slots.len() - 1
-    let i = m.key.hash13(std.bytes.of_str(m.ids[pos - 1])) & mask
+    let i = m.ids[pos - 1].hash(m.key) & mask
     while m.slots[i] != 0 { i = (i + 1) & mask }
     m.slots[i] = pos
 }
