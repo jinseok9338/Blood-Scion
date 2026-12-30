@@ -68,20 +68,37 @@ priv layer Open: http.HeadGate {
 
 /// The API as an [[http.Exchange]]: heads pass the [[http.HeadGate]] before any body is read, and
 /// every answer, refusals included, carries headers that keep caches and browsers from storing,
-/// sniffing or framing it.
-priv layer Hardened: http.Exchange needs { http.App, http.HeadGate } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
+/// sniffing or framing it. Every request it answers is counted for `GET /metrics`, which it serves
+/// itself, and written to the [[Audit]] log as one `request` line.
+priv layer Hardened: http.Exchange needs { http.App, http.HeadGate, Identity, Audit, std.sys.Clock } {
+    let counts: Mutex<Counts> = Mutex.new(Counts.empty())
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(http.Method.Get, "/metrics", METRICS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
+    }
 
     fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let start = std.sys.Clock.now()
         match http.HeadGate.check_head(req) {
             http.HeadVerdict.Proceed => http.ExchangeHeadVerdict.ProceedNoContinue,
             http.HeadVerdict.ContinueThenProceed => http.ExchangeHeadVerdict.Proceed,
-            http.HeadVerdict.Reply(answer) => http.ExchangeHeadVerdict.Reply(move answer),
+            http.HeadVerdict.Reply(answer) => {
+                let e = request_event(req, answer.status, start)
+                counts.with { mut c => c.add(e.route, e.status, e.took_us * 1000) }
+                Audit.record(e)
+                http.ExchangeHeadVerdict.Reply(move answer)
+            },
         }
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        http.Outcome.Reply(http.App.handle(mut req))
+        let start = std.sys.Clock.now()
+        let answer = if req.route_id() == METRICS_ROUTE { http.Response.text(200, counts.with { mut c => c.text() }) } else { http.App.handle(mut req) }
+        let e = request_event(req, answer.status, start)
+        counts.with { mut c => c.add(e.route, e.status, e.took_us * 1000) }
+        Audit.record(e)
+        http.Outcome.Reply(move answer)
     }
 
     fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
@@ -90,6 +107,23 @@ priv layer Hardened: http.Exchange needs { http.App, http.HeadGate } {
             if t.starts_with("application/octet-stream") { let _ = set_fixed(mut head, "content-disposition", "attachment") }
             if t == "text/plain" { let _ = set_fixed(mut head, "content-type", "text/plain; charset=utf-8") }
         }
+    }
+}
+
+/// The route id of `GET /metrics`, past the ids the [[scion.Api]] routes take.
+priv const METRICS_ROUTE: u32 = 1_000_000
+
+/// The `request` line for `req`, answered with `status`, that the server began on at `start`.
+priv fn request_event(req: http.Request, status: u16, start: u64) -> Event needs { Identity, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let took_ns = if now > start { now - start } else { 0 }
+    Event {
+        event: "request",
+        who: Identity.of(req.header("authorization")) ?? "",
+        method: http.method_name(req.method()),
+        route: (req.route_pattern() ?? "unmatched").to_owned(),
+        status,
+        took_us: took_ns / 1000,
     }
 }
 
@@ -103,7 +137,7 @@ pub const SECURITY_HEADERS: [(str, str); 4] = [
 
 /// Serves until SIGTERM or SIGINT, then gives requests in flight [[DRAIN_MS]] to finish.
 priv fn run(addr: u32, port: u16)
-    needs { http.App, http.HeadGate, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+    needs { http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict }
 {
     provide { Hardened, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { run_exchange(addr, port)? }

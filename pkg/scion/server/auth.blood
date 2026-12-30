@@ -123,10 +123,7 @@ pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock, Audit
         let method = http.method_name(req.method())
         let route: str = (req.route_pattern() ?? "").to_owned()
         match access(t, req.method(), route, req.header("authorization"), now_ns / 1_000_000_000) {
-            Access.Public => {
-                Audit.record(Event { event: "allowed", method: method.clone(), route: route.clone() })
-                http.HeadVerdict.for_head(req.head)
-            },
+            Access.Public => http.HeadVerdict.for_head(req.head),
             Access.Allowed { name } => {
                 let ms = std.sys.Clock.now() / 1_000_000
                 let ok = buckets.with { mut m =>
@@ -136,7 +133,6 @@ pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock, Audit
                     took
                 }
                 if ok {
-                    Audit.record(Event { event: "allowed", who: name.clone(), method: method.clone(), route: route.clone() })
                     http.HeadVerdict.for_head(req.head)
                 } else {
                     Audit.record(Event { event: "refused", who: name.clone(), method: method.clone(), route: route.clone(), status: 429, detail: "rate limit" })
