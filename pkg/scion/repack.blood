@@ -1,9 +1,6 @@
 /// Rewriting the pack offline so main's files read whole and older versions carry the deltas.
 namespace scion
 
-/// Where [[repack]] writes the new pack before it replaces `blobs.pack`.
-pub const REPACK_FILE: str = "blobs.pack.repack"
-
 /// What [[repack]] wrote: how many blobs, and the pack's size in bytes before and after.
 @derive(Eq, Show, Copy)
 pub struct Repacked {

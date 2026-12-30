@@ -4,6 +4,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "scion", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "scion.held", caps: [.Fs] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "scion.server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
     ]

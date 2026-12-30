@@ -20,6 +20,7 @@ jobs:
       - run: ./scripts/check-contracts.sh
       - run: ./scripts/check-comments.sh
       - run: ./scripts/check-size.sh
+      - run: ./scripts/check-held.sh
       - run: ./scripts/check-resources.sh
       - run: ./scripts/check-restore.sh
 

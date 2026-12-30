@@ -47,17 +47,6 @@ pub fn Damaged.problem(e: Damaged) -> Problem {
     Problem { error: "damaged", why: "the stored copy of this blob is damaged", paths: [e.id.clone()] }
 }
 
-/// The repository names a format this build does not read: written by a newer release.
-pub struct Unsupported {
-    pub found: str
-    pub supported: u64
-}
-
-/// Another process holds the repository's lock.
-pub struct AlreadyOpen {
-    pub dir: str
-}
-
 /// What a failed request answers with.
 @derive(std.Json, Eq, Show)
 pub struct Problem {

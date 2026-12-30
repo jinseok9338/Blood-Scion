@@ -1,7 +1,23 @@
-/// The repository format: one number for how the log, the pack and a [[LogStore]] are written,
-/// so a build that meets a repository written by a newer one refuses it instead of cutting the
-/// records it cannot read off as a torn tail.
+/// What opening a repository checks before a [[scion.held.Writable]] exists: that no other process
+/// holds its lock, and that its format (one number for how the log, the pack and a log store are
+/// written) is one this build reads, so a build meeting a newer repository refuses it instead of
+/// cutting records it cannot read off as a torn tail. Declared in namespace `scion`, but in this
+/// package, so the proofs use them without depending on `scion`.
 namespace scion
+
+/// The repository names a format this build does not read: written by a newer release.
+pub struct Unsupported {
+    pub found: str
+    pub supported: u64
+}
+
+/// Another process holds the repository's lock.
+pub struct AlreadyOpen {
+    pub dir: str
+}
+
+/// Where [[scion.repack]] writes the new pack before it replaces `blobs.pack`.
+pub const REPACK_FILE: str = "blobs.pack.repack"
 
 /// The format this build writes and the newest it reads. Raise it in the change that alters how
 /// log or pack records are written; every older format stays readable.
