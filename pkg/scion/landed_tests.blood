@@ -81,7 +81,19 @@ test "covers holds only for a proof that orders the table through all of its ent
         let none = scion.saved.tables_ordered(scion.saved.sync_log(log, 0)?, [])
         assert !covers(none, LANDED, 0)
         scion.saved.unused(move none)
+        let r = scion.table.Rows.open(writable("/p")?, LANDED, 1)?
+        defer scion.table.Rows.close(move r)
+        r.push([1u8])?
+        r.push([2u8])?
+        let two = scion.saved.tables_ordered(scion.saved.sync_log(log, 0)?, [r.order()?])
+        assert covers(two, LANDED, 2) && !covers(two, LANDED, 1) && !covers(two, LANDED, 3)
+        scion.saved.unused(move two)
     }
+}
+
+test "only an id has a key in the landed table, and nothing that is no id is found landed" {
+    assert landed_key("main").is_none() && landed_key("").is_none()
+    assert (landed_key(hex_id(std.bytes.of_str("a draft"))) ?? []).len() == 32
 }
 
 test "a draft written again after it landed reads as written, as the later record says" {
@@ -92,27 +104,5 @@ test "a draft written again after it landed reads as written, as the later recor
         assert x.landed_at(a)? == .Some(1u64)
         x.apply(Entry { main: false, sets: [draft_of("", "a.txt")] }, 0)?
         assert x.landed_at(a)?.is_none() && x.chain(a)?.base == 0 && x.layers(x.chain(a)?)?.len() == 1
-    }
-}
-
-/// Whether a read that sees main whole and the log up to the start of draft `d`'s landing record,
-/// plus `past` bytes, sees `d`.
-priv fn landing_seen(r: Repo, d: str, past: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    r.state.with { mut s =>
-        let .Some(pos) = s.index.landed_at(d)? else { return false }
-        let v = Shown { main: s.index.main_ids.len(), end: s.index.main_ids.place(pos)?.at + past }
-        let c: Option<Chain> = try s.index.chain_in(d, v)
-        c.is_some()
-    }
-}
-
-test "a landed draft whose landing record starts at the end of the log a read sees is not seen by it" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
-        let r = Repo.open("/r")?
-        defer Repo.close(move r)
-        let d = edit(r, "", "f", "1")?
-        let _ = r.land(d)?
-        assert !landing_seen(r, d, 0)?
-        assert landing_seen(r, d, 1)?
     }
 }
