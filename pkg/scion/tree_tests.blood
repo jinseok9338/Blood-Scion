@@ -70,7 +70,7 @@ test "the derived tree reads the same as the index at every root, across reopens
         let deletes = t.pick(3) + 2
         let every = t.pick(4) + 1
         for session in 0..3 {
-            let d = Derived.open("/d", every)?
+            let d = Derived.open(writable("/d")?, every)?
             defer Derived.close(move d)
             derive_rest(mut d, x, sets)?
             for _ in 0..t.pick(25) + 1 {
@@ -94,7 +94,7 @@ test "the derived tree reads the same as the index at every root, across reopens
 test "a subtree left with one live file is still listed, and deleted files are not" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/d")?
-        let d = Derived.open("/d", 1)?
+        let d = Derived.open(writable("/d")?, 1)?
         defer Derived.close(move d)
         let names = ["p${10 + i}" for i in 0u64..40]
         let one = d.grow(0, [Edit { pos: 1, change: Change { path: n.clone(), blob: hex_id(std.bytes.of_str(n)) } } for n in names])?
@@ -112,7 +112,7 @@ test "a subtree left with one live file is still listed, and deleted files are n
 test "a path changed at several positions of one batch gets a version for each, in order" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/d")?
-        let d = Derived.open("/d", 3)?
+        let d = Derived.open(writable("/d")?, 3)?
         defer Derived.close(move d)
         let edits: Vec<Edit> = [Edit { pos: 3, change: Change { path: "f" } }, Edit { pos: 1, change: Change { path: "f", blob: hex_id(std.bytes.of_str("1")) } }]
         edits.push(Edit { pos: 2, change: Change { path: "f", blob: hex_id(std.bytes.of_str("2")), exec: true } })

@@ -97,7 +97,7 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
     let key = std.crypto.SipKey.random()?
     let (index, end, count) = replay(log, size, key, REPLAY_CHUNK)?
     held.cut_tail(log, "log", end)?
-    let tree = Derived.open(dir, every)?
+    let tree = Derived.open(held, every)?
     let state = State { index, tree: move tree, pending: [], end, count, synced: end, broken: false, packed: std.SecureMap.with_key(key), pack_end: 0, spooled: 0 }
     errdefer close_state(move state)
     open_tree(log, mut state)?

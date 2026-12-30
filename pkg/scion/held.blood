@@ -64,6 +64,15 @@ pub fn Writable.cut_tail(w: Writable, fd: std.os.Fd, name: str, end: u64) needs 
     std.sys.Fs.truncate(fd, end)?
 }
 
+/// Cuts `fd` to `len` bytes. Only for files this process derives or rewrites from the log and the
+/// pack (derived.pack, derived.roots, a repack in progress): nothing cut is kept.
+pub fn Writable.cut(w: Writable, fd: std.os.Fd, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.truncate(fd, len)?
+}
+
+/// Another proof of the same lock, for a part of the repository opened and closed with it.
+pub fn Writable.again(w: Writable) -> Writable { Writable { dir: w.dir.clone() } }
+
 /// Renames `from`, a synced pack, over `blobs.pack`.
 pub fn Writable.replace_pack(w: Writable, from: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.rename(from, std.path.join(w.dir, "blobs.pack"))?
