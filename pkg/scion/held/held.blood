@@ -1,5 +1,6 @@
-/// Proofs that this process holds a repository's lock. Only this namespace builds them, so code
-/// that changes a repository's files outside its log and pack writes takes one and cannot run first.
+/// Proofs that this process holds a repository's lock. Only this package builds them (Blood seals
+/// a struct to its package and namespace, not its file), so code that changes a repository's files
+/// outside its log and pack writes takes one and cannot run first.
 namespace scion.held
 
 /// This process holds the exclusive lock on the repository in `dir`. Its files are not checked yet.

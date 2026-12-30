@@ -18,7 +18,7 @@
 
 타입과 effect 로 실패와 의존을 드러내서, 빠뜨린 처리는 컴파일러가 막게 한다.
 
-- 실패는 종류마다 타입 하나다(`pkg/scion/failure.blood`): `Invalid` 400, `Missing` 404, `Conflict` 409, `Damaged` 500(저장된 사본이 망가짐), `Broken` 503, `AlreadyOpen` 시작 실패. 새 실패도 이 중 하나거나 새 타입이다. 문자열로 실패 종류를 가르지 않는다(`why == "..."` 금지).
+- 실패는 종류마다 타입 하나다(`pkg/scion/failure.blood`, 여는 순간의 실패 `AlreadyOpen`·`Unsupported` 는 증명과 함께 `pkg/scion/held/format.blood`): `Invalid` 400, `Missing` 404, `Conflict` 409, `Damaged` 500(저장된 사본이 망가짐), `Broken` 503, `AlreadyOpen` 시작 실패. 새 실패도 이 중 하나거나 새 타입이다. 문자열로 실패 종류를 가르지 않는다(`why == "..."` 금지).
 - `fails { .. }` 에는 그 함수가 실제로 낼 수 있는 것만 적는다. 읽기 함수가 `Conflict` 를 적지 않듯, 시그니처가 곧 실패 문서다.
 - 실패 타입은 `struct` + `kind: X.Kind` enum 이다. Blood 0.0.26 의 `catch` 는 enum 값을 통째로 받지 못하지만 struct 는 `X { kind, paths } => ..` 로 받아 다시 만들 수 있다.
 - `catch` 는 타입을 이름으로 받고, 나머지는 `_ => ?` 로 넘긴다. 실패를 삼키는 `_ => 기본값` 은 테스트 밖에서 쓰지 않는다.
@@ -28,7 +28,7 @@
 - 디스크·네트워크·시계·환경은 `needs` 로 드러낸다. 판정 로직(`index.blood`)은 `needs` 없는 순수 함수로 둔다. 구현이 하나면 service 를 새로 만들지 않는다.
 - 테스트는 `provide` 로 갈아 끼운다: `std.sys.MemFs`, 전원 차단은 `std.sim.SimDisk` + `std.sys.SimFs`, HTTP 는 `http.Call.Loopback`.
 - 여닫는 자원은 `linear`(`Repo`), 정리는 `defer`·`errdefer`.
-- 순서가 중요한 일은 증명 값을 받게 한다. 저장소 디렉터리의 파일을 지우거나 바꾸는 일(`spool/`·`uploads/` 비우기, 잘린 꼬리 자르기, pack 교체)은 `scion.held.Writable` 을 받는 함수만 한다. `Writable` 은 `scion.held` 밖에서 만들 수 없고, 락을 잡고(`Locked.take`) 포맷을 확인해야(`check_format`) 나온다. 그래서 락보다 먼저 정리하는 코드는 컴파일되지 않는다(#119). `check-contracts.sh` 는 `scion.held` 밖의 `Fs.remove_tree`·`Fs.rename` 을 막는다.
+- 순서가 중요한 일은 증명 값을 받게 한다. 저장소 디렉터리의 파일을 지우거나 바꾸는 일(`spool/`·`uploads/` 비우기, 잘린 꼬리 자르기, pack 교체)은 `scion.held.Writable` 을 받는 함수만 한다. `Writable` 은 자기 패키지 `scion.held`(`pkg/scion/held/`) 밖에서 만들 수 없고, 락을 잡고(`Locked.take`) 포맷을 확인해야(`check_format`) 나온다. 그래서 락보다 먼저 정리하는 코드는 컴파일되지 않는다(#119). Blood 는 struct 를 파일이 아니라 패키지와 namespace 단위로 봉인한다(blood #8547). 같은 패키지의 다른 파일은 `fn scion.held.forge` 로 증명을 만들 수 있으므로, 증명 타입은 따로 패키지에 두고 그 패키지에는 파일을 더하지 않는다. 증명이 쓰는 `AlreadyOpen`·`Unsupported`·포맷 함수도 같은 패키지(`format.blood`, namespace `scion`)에 있다. CI 의 `scripts/check-held.sh` 는 다른 패키지에서 위조한 세 형태를 `blood check` 가 거부하는지, 다른 파일이 `scion.held` 에 선언하지 않는지, 그 패키지에 새 파일이 없는지 본다. `check-contracts.sh` 는 `pkg/scion/held/` 밖의 `Fs.remove_tree`·`Fs.rename` 을 막는다.
 - 상태가 둘 이상이면 `bool` 여럿 대신 enum 으로 가능한 상태만 만든다.
 - 버그일 때만 깨지는 내부 조건은 `requires`·`ensures` 로 적는다. 깨지면 서버가 멈추므로 요청 검증에는 쓰지 않는다.
 - 믿어도 되는 것은 시그니처다: `needs`(무엇을 쓰는지), `fails`(어떻게 실패하는지), `requires`(입력의 전제), `ensures`(돌려준 값의 보장). 앞의 둘은 컴파일러가, 계약은 호출할 때마다 런타임이 지킨다. 주석은 금지라 믿을 대상이 아니다. 함수가 무엇을 보장하는지 적고 싶으면 주석 대신 계약으로 쓴다.
