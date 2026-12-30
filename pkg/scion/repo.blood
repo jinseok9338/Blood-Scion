@@ -272,7 +272,8 @@ pub fn Repo.refresh(r: Repo) needs { std.sys.Fs, LogStore } fails { std.sys.IoEr
 }
 
 /// Main once the [[BlobStore]] and the [[LogStore]] have answered, with what other servers wrote
-/// since this one last wrote folded in.
+/// since this one last wrote folded in. `Broken` while a failed write keeps the repository refusing
+/// writes, whether or not anything was left to sync.
 pub fn Repo.health(r: Repo) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Broken } {
     let _ = BlobStore.has(hex_id([]))?
     let end = r.state.with { mut s =>
@@ -280,6 +281,9 @@ pub fn Repo.health(r: Repo) -> str needs { std.sys.Fs, BlobStore, LogStore } fai
         s.end
     }
     r.wait_synced(end)?
-    r.state.with { mut s => s.index.head_in(s.shown.upto()) }
+    r.state.with { mut s =>
+        if s.broken { fail Broken { kind: .WriteFailed } }
+        s.index.head_in(s.shown.upto())
+    }
 }
 
