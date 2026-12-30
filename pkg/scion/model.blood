@@ -21,15 +21,42 @@ pub struct Changeset {
     pub origin: str = ""
 }
 
+/// Who wrote a log record, for the audit trail: the token's name, the person an agent acts for,
+/// which token, and the client's address and request id. Empty where the server does not know.
+@derive(std.Json, Eq, Show)
+pub struct Provenance {
+    pub actor: str = ""
+    pub on_behalf_of: str = ""
+    pub token_id: str = ""
+    pub ip: str = ""
+    pub request_id: str = ""
+}
+
 /// One log record. `main` also moves main to the last set, so a stack lands in one append.
 /// A landing names its drafts in `lands` instead of repeating them: each lands on the main
 /// before it, which is all a landed changeset changes. Logs written before `lands` carry the
-/// landed changesets in `sets`, and replay still reads them.
+/// landed changesets in `sets`, and replay still reads them. `by` is who wrote it, when known;
+/// logs written before it, and builds that do not read it, take a record without it.
 @derive(std.Json)
 pub struct Entry {
     pub main: bool
     pub sets: Vec<Changeset> = []
     pub lands: Vec<str> = []
+    pub by: Option<Provenance> = .None
+}
+
+/// A record as written before `by`, so one without it keeps its bytes.
+@derive(std.Json)
+priv struct Unsigned {
+    pub main: bool
+    pub sets: Vec<Changeset>
+    pub lands: Vec<str>
+}
+
+/// The JSON a log record is written as: without a `by` field when no one is known.
+pub fn Entry.encode(e: Entry) -> str {
+    if e.by is .Some(_) { return std.json.encode(e) }
+    std.json.encode(Unsigned { main: e.main, sets: e.sets.clone(), lands: e.lands.clone() })
 }
 
 /// The SHA-256 of `bytes` in lowercase hex: a blob's id.

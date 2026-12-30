@@ -48,7 +48,7 @@ pub struct Repo {
 }
 
 priv fn encode_record(e: Entry) -> std.bytes.Bytes {
-    let body = std.bytes.of_str(std.json.encode(e))
+    let body = std.bytes.of_str(e.encode())
     let out = std.bytes.Bytes.with_capacity(HEADER + body.len())
     out.push_u32_le(body.len().to_u32())
     out.push_bytes(std.hash.blake3(body))
@@ -195,6 +195,11 @@ priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys
 
 /// Stores a draft. Nothing on main moves.
 pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } ensures { r => is_id(r) } {
+    r.commit_by(move c, .None)?
+}
+
+/// Stores a draft like [[Repo.commit]], its record naming `by` as who wrote it.
+pub fn Repo.commit_by(r: Repo, move c: Changeset, by: Option<Provenance>) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } ensures { r => is_id(r) } {
     c.check()?
     for ch in c.changes {
         if !ch.blob.is_empty() && !r.has_blob(ch.blob)? {
@@ -212,7 +217,7 @@ pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobSt
         if !known { catch_up(r.log, mut s)? }
         while !s.index.knows(id)? {
             let _ = s.index.chain(c.parent)?
-            if record(r.log, mut s, Entry { main: false, sets: [c.clone()] })? { break }
+            if record(r.log, mut s, Entry { main: false, sets: [c.clone()], by: by.clone() })? { break }
             catch_up(r.log, mut s)?
         }
         s.end
@@ -223,6 +228,11 @@ pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobSt
 
 /// Rebases the draft and its unlanded parents onto main and moves main, all or nothing.
 pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
+    r.land_by(id, .None)?
+}
+
+/// Lands like [[Repo.land]], the landing's record naming `by` as who wrote it.
+pub fn Repo.land_by(r: Repo, id: str, by: Option<Provenance>) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
     errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
     let (landed, end) = r.state.with { mut s =>
         if !s.index.knows(id)? { catch_up(r.log, mut s)? }
@@ -234,7 +244,7 @@ pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails {
                 let plan = plan_landing(mut s, id)?
                 let sets = scion.order.landing(move plan, s.index.main_ids.len())
                 let tip = sets[sets.len() - 1].id()
-                if record(r.log, mut s, landing_entry(sets))? { landed = tip } else { catch_up(r.log, mut s)? }
+                if record(r.log, mut s, landing_entry(sets, by))? { landed = tip } else { catch_up(r.log, mut s)? }
             }
         }
         (landed, s.end)
@@ -243,9 +253,9 @@ pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails {
     landed
 }
 
-/// Lands draft `id` like [[Repo.land]], answering with every draft of its stack now on main.
-pub fn Repo.land_stack(r: Repo, id: str) -> Landed needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } {
-    let _ = r.land(id)?
+/// Lands draft `id` like [[Repo.land_by]], answering with every draft of its stack now on main.
+pub fn Repo.land_stack(r: Repo, id: str, by: Option<Provenance>) -> Landed needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } {
+    let _ = r.land_by(id, by)?
     r.state.with { mut s => Landed { head: s.shown_head.clone(), landed: s.index.landings(id, s.shown.upto())? } }
 }
 

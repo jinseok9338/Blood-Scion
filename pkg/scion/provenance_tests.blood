@@ -1,0 +1,35 @@
+namespace scion
+
+/// Who each record of the log in `dir` names as its writer, in log order.
+priv fn logged_by(dir: str) -> Vec<Option<Provenance>> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let log = std.sys.Fs.read(std.path.join(dir, "log"))?
+    let out: Vec<Option<Provenance>> = []
+    let at: u64 = 0
+    while at + HEADER <= log.len() {
+        let len = std.bytes.load_u32_le(log, at).to_u64()
+        out.push(std.json.decode_bytes<Entry>(log[at + HEADER..at + HEADER + len])?.by.clone())
+        at += HEADER + len
+    }
+    out
+}
+
+test "a draft and a landing record who wrote them, a record with no one known names no one, and the log still replays" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let maker = Provenance { actor: "alice", token_id: token_of("a") }
+        let lander = Provenance { actor: "bot", on_behalf_of: "alice", token_id: token_of("b") }
+        let head = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let blob = r.put_blob(std.bytes.of_str("1"), "")?
+            let draft = r.commit_by(Changeset { parent: "", author: "alice", message: "m", time: 1, changes: [Change { path: "f", blob }] }, .Some(maker.clone()))?
+            let landed = r.land_by(draft, .Some(lander.clone()))?
+            r.land(edit(r, landed, "f", "2")?)?
+        }
+        assert logged_by("/r")? == [.Some(maker), .Some(lander), .None, .None]
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.head() == head
+    }
+}
+
+priv fn token_of(s: str) -> str { hex_id(std.bytes.of_str(s)) }

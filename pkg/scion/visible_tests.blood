@@ -57,7 +57,7 @@ test "a landing is not seen by reads until its sync is done" {
         } })
         assert seen[1] == "$v1 3 1 2 2 1 1"
         assert reads(r, draft)? == "${seen[0]} 4 2 2 2 1 2"
-        assert r.land_stack(draft)?.head == seen[0]
+        assert r.land_stack(draft, .None)?.head == seen[0]
     }
 }
 

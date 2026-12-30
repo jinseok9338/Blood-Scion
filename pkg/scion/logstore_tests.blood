@@ -89,7 +89,7 @@ test "when PostgreSQL drops the connection, the write it broke fails and the nex
 priv fn shared_land(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Missing, Broken } {
     if seen.drafts.is_empty() { return }
     let d = seen.drafts[t.pick(seen.drafts.len())].clone()
-    let landed: Option<Landed> = try { .Some(r.land_stack(d)?) } catch { Conflict { .. } | Invalid { .. } => .None, _ => ? }
+    let landed: Option<Landed> = try { .Some(r.land_stack(d, .None)?) } catch { Conflict { .. } | Invalid { .. } => .None, _ => ? }
     let .Some(l) = landed else { return }
     let fresh = seen.first.get_view(d).is_none()
     for x in l.landed {

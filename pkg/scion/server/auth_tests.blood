@@ -46,10 +46,30 @@ priv fn author_of_commit(claimed: str, authorization: Option<str>) -> str needs 
     provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str(claimed), .None)?
-        let head = api.land(api.commit(scion.Changeset { parent: api.head()?, author: claimed.clone(), message: "m", time: 1, changes: [scion.Change { path: claimed.clone(), blob }] }, authorization)?)?.head
+        let head = api.land(api.commit(scion.Changeset { parent: api.head()?, author: claimed.clone(), message: "m", time: 1, changes: [scion.Change { path: claimed.clone(), blob }] }, authorization)?, authorization)?.head
         let line = api.log(.None, .Some(1))?
         assert line[0].id == head
         line[0].author.clone()
+    }
+}
+
+/// Who the draft and landing records of one commit and land over HTTP name.
+priv fn records_by(authorization: Option<str>) -> Vec<Option<scion.Provenance>> needs { scion.Squeeze, std.sys.Fs, scion.BlobStore, scion.LogStore, Identity, Audit, std.sys.Random } fails { std.os.Errno, std.sys.IoError, http.ClientError, scion.Broken, scion.AlreadyOpen, scion.Unsupported } {
+    let _ = author_of_commit("c", authorization)?
+    [e.by.clone() for e in scion.LogStore.read_from(0)?]
+}
+
+test "with tokens the draft and landing records name the token and its name, and without tokens they name no one" {
+    let t = Tokens.parse(token_line("scn_alice", Role.Write, "alice", 9_999_999_999))?
+    let alice = scion.Provenance { actor: "alice", token_id: token_hash("scn_alice") }
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Identity.FromTokens(t), Audit.Mem } {
+        assert records_by(.Some("Bearer scn_alice"))? == [.Some(alice.clone()), .Some(alice.clone())]
+    }
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Identity.FromTokens(t), Audit.Mem } {
+        assert records_by(.None)? == [.None, .None]
+    }
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Identity.Anyone, Audit.Mem } {
+        assert records_by(.Some("Bearer scn_alice"))? == [.None, .None]
     }
 }
 

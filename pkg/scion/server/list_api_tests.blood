@@ -4,7 +4,7 @@ namespace scion.server
 priv fn land_paths(api: scion.Api.Http.Client, paths: [str]) -> str needs { http.Call } fails { http.ClientError } {
     let blob = api.put_blob(std.bytes.of_str("x"), .None)?
     let changes = [scion.Change { path: p.clone(), blob: blob.clone() } for p in paths]
-    api.land(api.commit(scion.Changeset { parent: api.head()?, author: "t", message: "m", time: 1, changes }, .None)?)?.head
+    api.land(api.commit(scion.Changeset { parent: api.head()?, author: "t", message: "m", time: 1, changes }, .None)?, .None)?.head
 }
 
 test "pages of any size, each asked after the last path of the one before, list every file once in order" {

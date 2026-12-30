@@ -91,7 +91,7 @@ pub layer Live(dir: str): scion.Api needs { scion.Squeeze, std.sys.Fs, std.sys.R
     fn commit(c: scion.Changeset, authorization: Option<str>) -> str fails { http.Answered } {
         let sent = c.clone()
         if Identity.of(authorization) is .Some(name) { sent.author = name.clone() }
-        repo.commit(move sent) catch {
+        repo.commit_by(move sent, Identity.who(authorization)) catch {
             scion.Invalid { kind, paths } => fail answer("commit", 400, scion.Invalid { kind, paths }.problem()),
             scion.Missing { kind, name } => fail answer("commit", 404, scion.Missing { kind, name }.problem()),
             scion.Broken { kind, at, detail } => fail answer_broken("commit", kind, at, detail),
@@ -99,8 +99,8 @@ pub layer Live(dir: str): scion.Api needs { scion.Squeeze, std.sys.Fs, std.sys.R
         }
     }
 
-    fn land(id: str) -> scion.Landed fails { http.Answered } {
-        repo.land_stack(id) catch {
+    fn land(id: str, authorization: Option<str>) -> scion.Landed fails { http.Answered } {
+        repo.land_stack(id, Identity.who(authorization)) catch {
             scion.Invalid { kind, paths } => fail answer("land", 400, scion.Invalid { kind, paths }.problem()),
             scion.Missing { kind, name } => fail answer("land", 404, scion.Missing { kind, name }.problem()),
             scion.Conflict { paths } => fail answer("land", 409, scion.Conflict { paths }.problem()),

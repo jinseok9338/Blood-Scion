@@ -27,7 +27,7 @@ pub layer LogStore.Pg(url: str, repo: str): LogStore
     fn append(at: u64, e: Entry) -> bool fails { Broken } {
         let c = pg_take(idle, url)?
         defer pg_give(idle, move c)
-        let added = pg_exec(mut c, "INSERT INTO scion_log (repo, pos, body) SELECT $$1, $$2::bigint, $$3 WHERE $$2::bigint = 0 OR EXISTS (SELECT 1 FROM scion_log WHERE repo = $$1 AND pos = $$2::bigint - 1) ON CONFLICT DO NOTHING", [pg.Param.text(repo), pg.Param.text("$at"), pg.Param.text(std.json.encode(e))])?
+        let added = pg_exec(mut c, "INSERT INTO scion_log (repo, pos, body) SELECT $$1, $$2::bigint, $$3 WHERE $$2::bigint = 0 OR EXISTS (SELECT 1 FROM scion_log WHERE repo = $$1 AND pos = $$2::bigint - 1) ON CONFLICT DO NOTHING", [pg.Param.text(repo), pg.Param.text("$at"), pg.Param.text(e.encode())])?
         if added == 1 { return true }
         if pg_query(mut c, "SELECT 1 FROM scion_log WHERE repo = $$1 AND pos = $$2::bigint", [pg.Param.text(repo), pg.Param.text("$at")])?.is_empty() { fail Broken { kind: .StoreFailed } }
         false

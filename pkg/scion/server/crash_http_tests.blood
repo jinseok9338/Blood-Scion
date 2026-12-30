@@ -5,7 +5,7 @@ priv fn land_over_http(api: scion.Api.Http.Client, parent: str, path: str, text:
     let draft = api.commit(scion.Changeset {
         parent: parent.clone(), author: "t", message: "m", time: 1, changes: [scion.Change { path: path.clone(), blob }],
     }, .None)?
-    api.land(draft)?.head
+    api.land(draft, .None)?.head
 }
 
 test "a land answered 200 over HTTP survives a power cut" (seed: u64) {
