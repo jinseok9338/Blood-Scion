@@ -34,7 +34,7 @@ test "every id pushed is found at its position and place through each growth of 
     }
 }
 
-test "main's tables open at any length they hold, none included, and refuse a longer one" {
+test "main's tables open at any length they hold, none included, and refuse a longer one, or one only some of them hold" {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
         {
             let m = MainIds.open(writable("/m")?)?
@@ -51,5 +51,15 @@ test "main's tables open at any length they hold, none included, and refuse a lo
             _ => ?,
         }
         assert refused
+        {
+            let places = scion.table.Rows.open(writable("/m")?, MAIN_PLACES, 16)?
+            defer scion.table.Rows.close(move places)
+            places.keep(2)?
+        }
+        let short = try { MainIds.close(MainIds.open_at(writable("/m")?, 3)?); false } catch {
+            Broken { .. } => true,
+            _ => ?,
+        }
+        assert short
     }
 }
