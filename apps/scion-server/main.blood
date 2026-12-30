@@ -22,6 +22,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.os.Errno, h
     } catch {
         scion.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("scion: ${scion.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"); 1 },
         scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scion: $dir is already open in another process"); 1 },
+        scion.Unsupported { found, supported } => { std.sys.Stdio.eprintln("scion: ${scion.Unsupported { found, supported }.why()}"); 1 },
         scion.server.BadTokens { line } => { std.sys.Stdio.eprintln("scion: SCION_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name> <expires, unix seconds>`"); 1 },
         scion.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("scion: $setting $why"); 1 },
         scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("scion: the configuration needs ${std.text.join(missing, ", ")}"); 1 },

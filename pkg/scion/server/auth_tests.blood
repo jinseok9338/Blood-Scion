@@ -42,7 +42,7 @@ test "new tokens are long, url-safe and different every time" {
     }
 }
 
-priv fn author_of_commit(claimed: str, authorization: Option<str>) -> str needs { std.sys.Fs, scion.BlobStore, scion.LogStore, Identity, Audit, std.sys.Random } fails { std.os.Errno, std.sys.IoError, http.ClientError, scion.Broken, scion.AlreadyOpen } {
+priv fn author_of_commit(claimed: str, authorization: Option<str>) -> str needs { std.sys.Fs, scion.BlobStore, scion.LogStore, Identity, Audit, std.sys.Random } fails { std.os.Errno, std.sys.IoError, http.ClientError, scion.Broken, scion.AlreadyOpen, scion.Unsupported } {
     provide { Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str(claimed), .None)?
