@@ -68,7 +68,7 @@ test "random commits, landings and restarts keep main consistent" (seed: u64, mu
 /// answers what a landing asks as the reference does.
 priv fn tree_matches(mut s: State, r: Ref) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let every = s.tree.every()
-    if s.tree.len() != s.index.main.len() / every || s.head.sets.len() != s.index.main.len() % every { return false }
+    if s.tree.len() != s.index.main_ids.len() / every || s.head.sets.len() != s.index.main_ids.len() % every { return false }
     let paths = ref_paths(r, [])
     for name in ["a", "A", "b", "d", "D", "d/x", "D/y", "x"] {
         let (under_name, folded) = ref_counts(r, name, name.lower())
@@ -130,7 +130,7 @@ priv fn reads_agree(r: Repo, mut t: std.Tape, seen: Seen) -> bool needs { std.sy
             let got: Option<File> = try r.file_at(rev, path)
             if got != ref_file(main, base, over, path) { return false }
             let limit = t.pick(4) + 1
-            let want = r.state.with { mut s => [s.index.main_ids.id(p) for p in ref_changed(main, path, main.sets.len(), limit)] }
+            let want = r.state.with { mut s => [s.index.main_ids.id(p)? for p in ref_changed(main, path, main.sets.len(), limit)] }
             if [l.id.clone() for l in r.log(path, limit)?] != want { return false }
         }
         for prefix in ["", "a", "d", "D", "d/x"] {

@@ -29,7 +29,7 @@ priv fn stack_count(mut s: State, st: Stack, name: str) -> i64 needs { std.sys.F
 /// where a directory with files is or under a file, or when a name would be spelled two ways
 /// differing only by case: in main, or in the stack before it. Cost depends on the files changed and the depth of the trees, not on the
 /// size of the repo.
-priv fn plan_landing(mut s: State, id: str) -> scion.order.Planned<Vec<Changeset>> needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing, Invalid, Conflict } ensures { r => r.at() == s.index.main.len() && stacked_plan(r, s.index.main_ids) } {
+priv fn plan_landing(mut s: State, id: str) -> scion.order.Planned<Vec<Changeset>> needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing, Invalid, Conflict } ensures { r => r.at() == s.index.main_ids.len() && stacked_plan(r, s.index.main_ids) } {
     let c = s.index.chain(id)?
     if c.drafts.is_empty() || s.index.landed_at(id).is_some() { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
     let own: Set<u64> = Set.new()
@@ -75,7 +75,7 @@ priv fn plan_landing(mut s: State, id: str) -> scion.order.Planned<Vec<Changeset
         sets.push(next)
     }
     if !clash.is_empty() { fail Conflict { paths: clash } }
-    scion.order.planned(s.index.main.len(), move sets)
+    scion.order.planned(s.index.main_ids.len(), move sets)
 }
 
 /// Whether `sets` is a non-empty stack on top of `main`: the first set's parent is main's top,
@@ -112,10 +112,10 @@ pub struct Landed {
 }
 
 /// Oldest first, as `v` sees them. Landed parents count too, so a repeated land answers the same.
-pub fn Index.landings(x: Index, id: str, v: Shown) -> Vec<Landing> fails { Missing } {
+pub fn Index.landings(x: Index, id: str, v: Shown) -> Vec<Landing> needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
     let out: Vec<Landing> = []
     for d in x.chain_in(id, v)?.drafts {
-        if x.landed_at(d) is .Some(pos) && pos <= v.main { out.push(Landing { draft: d.clone(), id: x.main_ids.id(pos) }) }
+        if x.landed_at(d) is .Some(pos) && pos <= v.main { out.push(Landing { draft: d.clone(), id: x.main_ids.id(pos)? }) }
     }
     out
 }

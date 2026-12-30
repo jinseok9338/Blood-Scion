@@ -71,7 +71,7 @@ priv fn head_folded(mut s: State, low: str) -> i64 needs { std.sys.Fs } fails { 
 
 /// Takes main position `pos`, the one after the head's last, into the head, with what it
 /// changes for [[head_last]], [[head_under]] and [[head_folded]].
-priv fn note(mut s: State, pos: u64, move changes: Vec<Change>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires pos == s.tree.len() * s.tree.every() + s.head.sets.len() + 1 && pos <= s.index.main.len() {
+priv fn note(mut s: State, pos: u64, move changes: Vec<Change>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires pos == s.tree.len() * s.tree.every() + s.head.sets.len() + 1 && pos <= s.index.main_ids.len() {
     for ch in changes {
         let was = head_last(mut s, ch.path)?.live
         let keep = !ch.blob.is_empty()
@@ -82,8 +82,8 @@ priv fn note(mut s: State, pos: u64, move changes: Vec<Change>) needs { std.sys.
 }
 
 /// The [[Id.tag]] of the changeset at main position `pos`, 0 for the empty root.
-priv fn main_tag(x: Index, pos: u64) -> u64 requires pos <= x.main.len() {
-    if pos == 0 { 0 } else { Id.parse(x.main_ids.id(pos)).tag() }
+priv fn main_tag(x: Index, pos: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } requires pos <= x.main_ids.len() {
+    if pos == 0 { 0 } else { Id.parse(x.main_ids.id(pos)?).tag() }
 }
 
 /// Takes in each main position the trees have not: its changes are read from the log into the
@@ -91,9 +91,9 @@ priv fn main_tag(x: Index, pos: u64) -> u64 requires pos <= x.main.len() {
 /// within this call are not noted.
 priv fn derive_main(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let every = s.tree.every()
-    let whole = s.index.main.len() / every * every
-    for pos in s.tree.len() * every + s.head.sets.len() + 1..s.index.main.len() + 1 {
-        let changes = read_set(log, s.index.main[pos - 1])?.changes.clone()
+    let whole = s.index.main_ids.len() / every * every
+    for pos in s.tree.len() * every + s.head.sets.len() + 1..s.index.main_ids.len() + 1 {
+        let changes = read_set(log, s.index.main_ids.place(pos)?)?.changes.clone()
         if pos <= whole { s.head.sets.push(move changes) } else { note(mut s, pos, move changes)? }
         if s.head.sets.len() < every { continue }
         let edits: Vec<Edit> = []
@@ -103,7 +103,7 @@ priv fn derive_main(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { s
         let flips: Vec<Edit> = []
         let top = s.tree.grow_flips(s.head.root.top, edits, mut flips)?
         let fold = if flips.is_empty() { s.head.root.fold } else { s.tree.tally(s.head.root.fold, flips)? }
-        s.tree.push_root(top, fold, main_tag(s.index, pos))
+        s.tree.push_root(top, fold, main_tag(s.index, pos)?)
         s.head = new_head(s.index.key, s.tree.root(s.tree.len())?)
     }
 }
@@ -111,9 +111,9 @@ priv fn derive_main(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { s
 /// Keeps the saved roots the log still agrees with and derives main past them. Derived data
 /// found damaged on the way is dropped and derived again from the whole log.
 priv fn open_tree(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let n = std.num.min(s.tree.len(), s.index.main.len() / s.tree.every())
+    let n = std.num.min(s.tree.len(), s.index.main_ids.len() / s.tree.every())
     try {
-        s.tree.keep(n, main_tag(s.index, n * s.tree.every()))?
+        s.tree.keep(n, main_tag(s.index, n * s.tree.every())?)?
         s.head = new_head(s.index.key, s.tree.root(s.tree.len())?)
         derive_main(log, mut s)?
     } catch {

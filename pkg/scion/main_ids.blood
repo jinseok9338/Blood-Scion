@@ -1,62 +1,127 @@
-/// Main's changeset ids by position, found again by id without keeping a second copy of each.
+/// Main's changeset ids and their places in the log, by position, on disk, found again by id.
 namespace scion
 
-/// The id of main position `n` is `ids[n - 1]`. `slots` is an open-addressing table of
-/// positions (0 marks a free slot) hashed with `key`, a per-process secret, and compared against
-/// `ids`, so each id is held once, as its 32 bytes. It is kept at most half full.
-pub struct MainIds {
-    priv key: std.crypto.SipKey
-    priv ids: Vec<Id>
-    priv slots: Vec<u64>
+/// Main position `n` is row `n - 1` of `ids` (its id) and of `places` (its [[Place]]), and
+/// `slots` maps an id to its position. Only the first `len` rows are main. Rows past them, and
+/// slots naming them, are what an earlier run wrote: a replay keeps a row it would write again and
+/// cuts the rest off at the first that differs, [[MainIds.order]] past main. Only the top id is in memory.
+pub linear struct MainIds {
+    priv ids: scion.table.Rows
+    priv places: scion.table.Rows
+    priv slots: scion.table.IdTable
+    priv len: u64
+    priv last: str
 }
 
-pub fn MainIds.new(key: std.crypto.SipKey) -> MainIds {
-    MainIds { key, ids: [], slots: [0u64 for _ in 0..16] }
+priv const MAIN_IDS: str = "main.ids"
+priv const MAIN_PLACES: str = "main.places"
+priv const MAIN_SLOTS: str = "main.slots"
+
+/// Opens main's tables in the held repository, with main empty until positions are pushed.
+pub fn MainIds.open(held: scion.held.Writable) -> MainIds needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } ensures { m => m.len() == 0 } {
+    try {
+        let ids = scion.table.Rows.open(held, MAIN_IDS, 32)?
+        errdefer scion.table.Rows.close(move ids)
+        let places = scion.table.Rows.open(held, MAIN_PLACES, 16)?
+        errdefer scion.table.Rows.close(move places)
+        let slots = scion.table.IdTable.open(held, MAIN_SLOTS, 8)?
+        MainIds { ids: move ids, places: move places, slots: move slots, len: 0, last: "" }
+    } catch {
+        scion.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+        _ => ?,
+    }
 }
 
-pub fn MainIds.len(m: MainIds) -> u64 { m.ids.len() }
+pub fn MainIds.close(move m: MainIds) needs { std.sys.Fs } {
+    let MainIds { ids, places, slots, len: _, last: _ } = move m
+    scion.table.Rows.close(move ids)
+    scion.table.Rows.close(move places)
+    scion.table.IdTable.close(move slots)
+}
+
+pub fn MainIds.len(m: MainIds) -> u64 { m.len }
 
 /// The id at main position `pos`.
-pub fn MainIds.id(m: MainIds, pos: u64) -> str requires pos >= 1 && pos <= m.ids.len() { m.ids[pos - 1].hex() }
+pub fn MainIds.id(m: MainIds, pos: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } requires pos >= 1 && pos <= m.len() ensures { r => is_id(r) } {
+    Id.from_raw(m.ids.get(pos - 1)?).hex()
+}
+
+/// Where the content of main position `pos` is in the log.
+pub fn MainIds.place(m: MainIds, pos: u64) -> Place needs { std.sys.Fs } fails { std.sys.IoError } requires pos >= 1 && pos <= m.len() {
+    let row = m.places.get(pos - 1)?
+    Place { at: std.bytes.load_u64_le(row, 0), slot: std.bytes.load_u64_le(row, 8) }
+}
 
 /// The id at the top of main, or "" for an empty main.
-pub fn MainIds.last(m: MainIds) -> str ensures { r => r.is_empty() == m.ids.is_empty() && (r.is_empty() || is_id(r)) } {
-    if m.ids.is_empty() { "" } else { m.ids[m.ids.len() - 1].hex() }
-}
+pub fn MainIds.last(m: MainIds) -> str ensures { r => r.is_empty() == (m.len() == 0) && (r.is_empty() || is_id(r)) } { m.last.clone() }
 
 /// Whether `id` is the id at the top of main, or main is empty and `id` is "".
-pub fn MainIds.is_last(m: MainIds, id: str) -> bool {
-    if m.ids.is_empty() { id.is_empty() } else { m.ids[m.ids.len() - 1].spells(id) }
-}
+pub fn MainIds.is_last(m: MainIds, id: str) -> bool { m.last == id }
 
 /// The main position of changeset `id`, if it is on main. Anything but an id is on main nowhere.
-pub fn MainIds.find(m: MainIds, id: str) -> Option<u64> ensures { r => (r ?? 1) >= 1 && (r ?? 0) <= m.ids.len() } {
+pub fn MainIds.find(m: MainIds, id: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => (r ?? 1) >= 1 && (r ?? 0) <= m.len() } {
     if !is_id(id) { return .None }
-    let want = Id.parse(id)
-    let mask = m.slots.len() - 1
-    let i = want.hash(m.key) & mask
-    loop {
-        let pos = m.slots[i]
-        if pos == 0 { return .None }
-        if m.ids[pos - 1] == want { return .Some(pos) }
-        i = (i + 1) & mask
+    let raw = id_row(id)
+    let .Some(v) = m.slot(raw)? else { return .None }
+    let pos = std.bytes.load_u64_le(v, 0)
+    if pos == 0 || pos > m.len { return .None }
+    if m.ids.get(pos - 1)? != raw { return .None }
+    .Some(pos)
+}
+
+/// Puts `id` on main at the next position, its content in the log at `place`.
+pub fn MainIds.push(mut m: MainIds, id: str, place: Place) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires is_id(id) ensures { _ => m.len() >= 1 && m.is_last(id) } {
+    let raw = id_row(id)
+    let row = place_row(place)
+    let pos = m.len + 1
+    let n = std.bytes.Bytes.with_capacity(8)
+    n.push_u64_le(pos)
+    if !m.holds(pos, raw, row, n.view_of())? {
+        m.ids.keep(m.len)?
+        m.places.keep(m.len)?
+        try { m.slots.put(raw, n.view_of())? } catch {
+            scion.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+            _ => ?,
+        }
+        m.ids.push(raw)?
+        m.places.push(row)?
+    }
+    m.len = pos
+    m.last = id.clone()
+}
+
+/// Whether an earlier run left position `pos` as it would be written again: id `raw`, place
+/// `row`, and the slot of `raw` holding `slot`.
+priv fn MainIds.holds(m: MainIds, pos: u64, raw: [u8], row: [u8], slot: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if pos > m.ids.len() || pos > m.places.len() { return false }
+    if m.ids.get(pos - 1)? != raw || m.places.get(pos - 1)? != row { return false }
+    m.slot(raw)? == .Some(slot.to_vec())
+}
+
+priv fn MainIds.slot(m: MainIds, raw: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    try { m.slots.get(raw)? } catch {
+        scion.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+        _ => ?,
     }
 }
 
-/// Puts `id` on main at the next position.
-pub fn MainIds.push(mut m: MainIds, id: str) requires is_id(id) {
-    m.ids.push(Id.parse(id))
-    if 2 * m.ids.len() > m.slots.len() {
-        m.slots = [0u64 for _ in 0..2 * m.slots.len()]
-        for pos in 1..m.ids.len() + 1 { m.place(pos) }
-    } else {
-        m.place(m.ids.len())
-    }
+/// Cuts off rows past main, which an earlier run left, and orders main's tables on disk through
+/// main's top, for [[scion.saved.tables_ordered]].
+pub fn MainIds.order(mut m: MainIds) -> Vec<scion.table.Ordered> needs { std.sys.Fs } fails { std.sys.IoError } {
+    m.ids.keep(m.len)?
+    m.places.keep(m.len)?
+    [m.ids.order()?, m.places.order()?, m.slots.order()?]
 }
 
-priv fn MainIds.place(mut m: MainIds, pos: u64) requires pos >= 1 && pos <= m.ids.len() {
-    let mask = m.slots.len() - 1
-    let i = m.ids[pos - 1].hash(m.key) & mask
-    while m.slots[i] != 0 { i = (i + 1) & mask }
-    m.slots[i] = pos
+priv fn id_row(id: str) -> Vec<u8> requires is_id(id) {
+    let b = std.bytes.Bytes.with_capacity(32)
+    Id.parse(id).push_raw(mut b)
+    b.view_of().to_vec()
+}
+
+priv fn place_row(p: Place) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(16)
+    b.push_u64_le(p.at)
+    b.push_u64_le(p.slot)
+    b.view_of().to_vec()
 }

@@ -28,15 +28,18 @@ test "replay finds the same main, end and count for every piece size, records la
         defer std.sys.Fs.close_quiet(move log)
         let size = std.sys.Fs.size(log)?
         let key = std.crypto.SipKey.random()?
-        let (whole, end, count) = replay(log, size, key, size)?
+        let (whole, end, count) = replay(log, size, index_in("/i")?, size)?
+        defer Index.close(move whole)
         assert whole.head() == head
         assert count == 24
         assert end + 2 == size
         for chunk in 1u64..600 {
-            let (index, e, c) = replay(log, size, key, chunk)?
+            let (index, e, c) = replay(log, size, Index.new(key, MainIds.open(writable(if chunk % 2 == 0 { "/i" } else { "/j" })?)?), chunk)?
+            defer Index.close(move index)
             assert index.head() == head && e == end && c == count
         }
-        let (index, e, c) = replay(log, size, key, REPLAY_CHUNK)?
+        let (index, e, c) = replay(log, size, index_in("/i")?, REPLAY_CHUNK)?
+        defer Index.close(move index)
         assert index.head() == head && e == end && c == count
     }
 }

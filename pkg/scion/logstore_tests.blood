@@ -133,10 +133,11 @@ test "two servers on one store, under random commits, landings and lost disks, a
 }
 
 test "a log entry that would be refused on the way in stops the replay as a corrupt log" {
-    provide { std.sys.Random.Fixed } {
-        let x = Index.new(std.crypto.SipKey.random()?)
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let x = index_in("/x")?
+        defer Index.close(move x)
         let bad = Changeset { parent: "", author: "t", message: "", time: 0, changes: [Change { path: "../x" }] }
-        assert try { x.apply(Entry { main: true, sets: [bad] }, 0)?; false } catch { Broken { kind, .. } => kind == .CorruptLog }
+        assert try { x.apply(Entry { main: true, sets: [bad] }, 0)?; false } catch { Broken { kind, .. } => kind == .CorruptLog, _ => ? }
     }
 }
 

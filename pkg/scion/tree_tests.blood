@@ -28,13 +28,13 @@ priv fn tree_changes(mut t: std.Tape, pos: u64, deletes: u64) -> Vec<Change> {
 /// changes each position made.
 priv fn derive_rest(mut d: Derived, x: Index, sets: [Vec<Change>]) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let every = d.every()
-    for j in d.len() + 1..x.main.len() / every + 1 {
+    for j in d.len() + 1..x.main_ids.len() / every + 1 {
         let edits: Vec<Edit> = []
         for pos in (j - 1) * every + 1..j * every + 1 {
             for ch in sets[pos - 1] { edits.push(Edit { pos, change: ch.clone() }) }
         }
         let top = d.grow(d.root(j - 1)?.top, edits)?
-        d.push_root(top, 0, Id.parse(x.main_ids.id(j * every)).tag())
+        d.push_root(top, 0, Id.parse(x.main_ids.id(j * every)?).tag())
     }
 }
 
@@ -54,7 +54,8 @@ priv fn same_answers(mut d: Derived, r: Ref, j: u64, paths: [str]) -> bool needs
 test "the derived tree reads the same as the index at every root, across reopens" (seed: u64, mut t: std.Tape) {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/d")?
-        let x = Index.new(std.crypto.SipKey.random()?)
+        let x = index_in("/x")?
+        defer Index.close(move x)
         let sets: Vec<Vec<Change>> = []
         let paths: Vec<str> = []
         let deletes = t.pick(3) + 2
@@ -64,10 +65,10 @@ test "the derived tree reads the same as the index at every root, across reopens
             defer Derived.close(move d)
             derive_rest(mut d, x, sets)?
             for _ in 0..t.pick(25) + 1 {
-                let changes = tree_changes(mut t, x.main.len() + 1, deletes)
+                let changes = tree_changes(mut t, x.main_ids.len() + 1, deletes)
                 for ch in changes { if !paths.contains(ch.path) { paths.push(ch.path.clone()) } }
                 sets.push(changes.clone())
-                x.apply(Entry { main: true, sets: [Changeset { parent: x.head(), author: "t", message: "m", time: session, changes }] }, x.main.len())?
+                x.apply(Entry { main: true, sets: [Changeset { parent: x.head(), author: "t", message: "m", time: session, changes }] }, x.main_ids.len())?
                 derive_rest(mut d, x, sets)?
                 if t.pick(5) == 0 { d.save(d.len(), logged(d.len() * d.every())?)? }
             }

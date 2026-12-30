@@ -6,8 +6,8 @@ priv fn put_blob_in_budget(r: Repo, bytes: [u8]) -> str needs { Squeeze, std.sys
     r.put_blob(bytes, "")?
 }
 
-/// Measured at 76.
-@budget(max_heap_allocs: 95)
+/// Measured at 101: 90 with main's ids in memory, and 11 more to read and write main's tables on disk.
+@budget(max_heap_allocs: 126)
 priv fn land_in_budget(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } {
     r.land(id)?
 }
