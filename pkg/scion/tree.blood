@@ -1,0 +1,198 @@
+/// The derived tree: what each path held at each main position, grown copy-on-write at every
+/// landing and read from any position's root.
+namespace scion
+
+/// A child as an inner node names it: the first path under it, its offset, its live paths.
+priv struct Kid {
+    priv key: str
+    priv at: u64
+    priv live: u64
+}
+
+/// Where `n` entries are cut into nodes of at most [[NODE_FANOUT]], as even as can be.
+priv fn spans(n: u64) -> Vec<(u64, u64)> requires n > 0 {
+    let k = (n + NODE_FANOUT - 1) / NODE_FANOUT
+    [(j * n / k, (j + 1) * n / k) for j in 0..k]
+}
+
+/// One change main made, at position `pos`.
+pub struct Edit {
+    pub pos: u64
+    pub change: Change
+}
+
+/// Writes the tree that `edits` make of the tree at `top`, and returns its top. A path edited
+/// at several positions gets a version for each, linked in position order. Only the nodes on the
+/// way to an edited path are new, and each is written once however many edits pass through it.
+pub fn Derived.grow(mut d: Derived, top: u64, edits: Vec<Edit>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires !edits.is_empty() {
+    let sorted = edits.clone()
+    sorted.sort_by { a, b => a.change.path.cmp(b.change.path).then(a.pos.cmp(b.pos)) }
+    let kids = d.grow_under(top, sorted)?
+    while kids.len() > 1 { kids = d.put_inners(kids)? }
+    kids[0].at
+}
+
+priv fn Derived.grow_under(mut d: Derived, at: u64, changes: [Edit]) -> Vec<Kid> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let node = if at == 0 { Node.Leaf { keys: [], vals: [] } } else { d.get(at)? }
+    match node {
+        .Leaf { keys, vals } => d.grow_leaf(keys, vals, changes)?,
+        .Inner { keys, kids, lives } => {
+            let out: Vec<Kid> = []
+            let c: u64 = 0
+            for i in 0..keys.len() {
+                let start = c
+                while c < changes.len() && (i + 1 == keys.len() || changes[c].change.path < keys[i + 1]) { c += 1 }
+                if c == start {
+                    out.push(Kid { key: keys[i].clone(), at: kids[i], live: lives[i] })
+                } else {
+                    out.append_move(d.grow_under(kids[i], changes[start..c])?)
+                }
+            }
+            d.put_inners(out)?
+        },
+        .Version { .. } => fail Broken { kind: .CorruptDerived, at },
+    }
+}
+
+/// Merges `changes`, sorted by path and then position, into a leaf, writing a version for each
+/// that links to the path's version before it.
+priv fn Derived.grow_leaf(mut d: Derived, keys: [str], vals: [u64], changes: [Edit]) -> Vec<Kid> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ks: Vec<str> = []
+    let vs: Vec<u64> = []
+    let i: u64 = 0
+    for e in changes {
+        let ch = e.change
+        while i < keys.len() && keys[i] < ch.path {
+            ks.push(keys[i].clone())
+            vs.push(vals[i])
+            i += 1
+        }
+        let prev: u64 = 0
+        if !ks.is_empty() && ks[ks.len() - 1] == ch.path {
+            prev = vs[vs.len() - 1] / 2
+            ks.truncate(ks.len() - 1)
+            vs.truncate(vs.len() - 1)
+        } else if i < keys.len() && keys[i] == ch.path {
+            prev = vals[i] / 2
+            i += 1
+        }
+        let gone = ch.blob.is_empty()
+        let blob = if gone { Id.none() } else { Id.parse(ch.blob) }
+        let v = d.put(Node.Version { v: Version { pos: e.pos, blob, exec: ch.exec, gone, prev } })?
+        ks.push(ch.path.clone())
+        vs.push(2 * v + (if gone { 0 } else { 1 }))
+    }
+    for j in i..keys.len() {
+        ks.push(keys[j].clone())
+        vs.push(vals[j])
+    }
+    let out: Vec<Kid> = []
+    for (lo, hi) in spans(ks.len()) {
+        let live: u64 = 0
+        for j in lo..hi { live += vs[j] % 2 }
+        let at = d.put(Node.Leaf { keys: ks.view_of()[lo..hi].to_vec(), vals: vs.view_of()[lo..hi].to_vec() })?
+        out.push(Kid { key: ks[lo].clone(), at, live })
+    }
+    out
+}
+
+priv fn Derived.put_inners(mut d: Derived, kids: [Kid]) -> Vec<Kid> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Kid> = []
+    for (lo, hi) in spans(kids.len()) {
+        let live: u64 = 0
+        for j in lo..hi { live += kids[j].live }
+        let at = d.put(Node.Inner { keys: [kids[j].key.clone() for j in lo..hi], kids: [kids[j].at for j in lo..hi], lives: [kids[j].live for j in lo..hi] })?
+        out.push(Kid { key: kids[lo].key.clone(), at, live })
+    }
+    out
+}
+
+priv fn Derived.version(mut d: Derived, at: u64) -> Version needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    match d.get(at)? {
+        .Version { v } => v,
+        _ => fail Broken { kind: .CorruptDerived, at },
+    }
+}
+
+/// The newest version of `path` in the tree at `top`; `.None` when no change named the path.
+pub fn Derived.find(mut d: Derived, top: u64, path: str) -> Option<Version> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let at = top
+    while at != 0 {
+        match d.get(at)? {
+            .Leaf { keys, vals } => {
+                for i in 0..keys.len() {
+                    if keys[i] == path { return .Some(d.version(vals[i] / 2)?) }
+                }
+                return .None
+            },
+            .Inner { keys, kids, .. } => {
+                let i = keys.len() - 1
+                while i > 0 && keys[i] > path { i -= 1 }
+                at = kids[i]
+            },
+            .Version { .. } => fail Broken { kind: .CorruptDerived, at },
+        }
+    }
+    .None
+}
+
+/// `path` in the tree at `top`, unless it is deleted or was never there.
+pub fn Derived.file(mut d: Derived, top: u64, path: str) -> Option<File> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let .Some(v) = d.find(top, path)? else { return .None }
+    if v.gone { return .None }
+    .Some(File { path: path.clone(), blob: v.blob.hex(), exec: v.exec })
+}
+
+/// The main positions that changed `path`, deletions included, newest first: at most `limit`
+/// of them, up to the tree at `top`.
+pub fn Derived.changed(mut d: Derived, top: u64, path: str, limit: u64) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let out: Vec<u64> = []
+    let next = d.find(top, path)?
+    while out.len() < limit && next is .Some(v) {
+        out.push(v.pos)
+        next = if v.prev == 0 { .None } else { .Some(d.version(v.prev)?) }
+    }
+    out
+}
+
+/// The files in the tree at `top` that are `prefix` or lie under it as a directory, in path
+/// order. Only subtrees that hold files in that range are read.
+pub fn Derived.list(mut d: Derived, top: u64, prefix: str) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let out: Vec<File> = []
+    if prefix.is_empty() {
+        d.collect(top, "", .None, mut out)?
+        return out
+    }
+    if d.file(top, prefix)? is .Some(f) { out.push(f) }
+    d.collect(top, "$prefix/", .Some("${prefix}0"), mut out)?
+    out
+}
+
+priv fn below(key: str, hi: Option<str>) -> bool {
+    match hi {
+        .Some(h) => key < h,
+        .None => true,
+    }
+}
+
+/// Appends the files with paths from `lo` up to, not including, `hi` under node `at`.
+priv fn Derived.collect(mut d: Derived, at: u64, lo: str, hi: Option<str>, mut out: Vec<File>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if at == 0 { return }
+    match d.get(at)? {
+        .Leaf { keys, vals } => {
+            for i in 0..keys.len() {
+                if vals[i] % 2 == 1 && keys[i] >= lo && below(keys[i], hi) {
+                    let v = d.version(vals[i] / 2)?
+                    out.push(File { path: keys[i].clone(), blob: v.blob.hex(), exec: v.exec })
+                }
+            }
+        },
+        .Inner { keys, kids, lives } => {
+            for i in 0..keys.len() {
+                let after_lo = i + 1 == keys.len() || keys[i + 1] > lo
+                if lives[i] > 0 && after_lo && below(keys[i], hi) { d.collect(kids[i], lo, hi, mut out)? }
+            }
+        },
+        .Version { .. } => fail Broken { kind: .CorruptDerived, at },
+    }
+}
