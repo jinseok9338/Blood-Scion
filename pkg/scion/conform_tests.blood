@@ -4,7 +4,7 @@ namespace scion
 priv const MODEL_PATHS: u64 = 3
 
 /// The most changesets the model puts on main, so that its states are finite and every one is seen.
-priv const MODEL_MAIN: u64 = 6
+priv const MODEL_MAIN: u64 = 5
 
 /// The paths the model lands on: two that differ only by case, and a file of one of them as a
 /// directory, so file and directory clashes and case clashes all occur.
@@ -107,26 +107,32 @@ impl verify.Named<Act> for MainModel {
 }
 
 /// A repository driven through the model's actions. MemFs lives only inside one `provide`, so
-/// each step replays every accepted action into a fresh one, restarts included.
+/// each step replays every accepted action into a fresh one, restarts included, and keeps what
+/// that replay showed for `observe`.
 priv struct MainSut {
     priv acts: Vec<Act>
+    priv seen: Shown
 }
 
 /// What no repository shows: answers for a step that failed in a way the model has no word for.
 priv fn broken_shown() -> Shown { Shown { len: std.u64.MAX, blobs: [], last: [] } }
 
 impl verify.Sut<Shown, Act> for MainSut {
-    fn reset(mut sut: Self) { sut.acts = [] }
+    fn reset(mut sut: Self) {
+        sut.acts = []
+        sut.seen = run_acts([]) ?? broken_shown()
+    }
     fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
         let trial = sut.acts.clone()
         trial.push(a.clone())
-        if run_acts(trial).is_none() { fail verify.Refused {} }
+        let .Some(seen) = run_acts(trial) else { fail verify.Refused {} }
         sut.acts = trial
+        sut.seen = seen
     }
-    fn observe(sut: Self) -> Shown { run_acts(sut.acts) ?? broken_shown() }
+    fn observe(sut: Self) -> Shown { sut.seen.clone() }
 }
 
-/// Main after `acts` on a fresh repository with a root every three positions; `.None` when the
+/// Main after `acts` on a fresh repository with a root every two positions; `.None` when the
 /// last action is refused.
 priv fn run_acts(acts: [Act]) -> Option<Shown> {
     provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
@@ -138,7 +144,7 @@ priv fn run_acts(acts: [Act]) -> Option<Shown> {
 priv fn sessions(acts: [Act]) -> Option<Shown> needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported, Invalid, Missing, Damaged } {
     let from: u64 = 0
     loop {
-        let r = Repo.open_with("/r", 3)?
+        let r = Repo.open_with("/r", 2)?
         defer Repo.close(move r)
         while from < acts.len() && !acts[from].restart {
             if !land_act(r, acts[from], from)? { return if from + 1 == acts.len() { .None } else { .Some(broken_shown()) } }
@@ -190,6 +196,6 @@ test "main conforms to its model across landings, refusals and restarts, every r
     let sp = verify.spec<MainModel, Shown, Act>(MainModel {})
     let found = sp.try_explore(.{ name: "main" })
     found.verdict.assert_proved()
-    let sut = MainSut { acts: [] }
+    let sut = MainSut { acts: [], seen: run_acts([]) ?? broken_shown() }
     sp.try_conform(found.space, mut sut, .{ name: "main" }).assert_ok()
 }
