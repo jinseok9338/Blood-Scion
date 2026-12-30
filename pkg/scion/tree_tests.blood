@@ -124,3 +124,24 @@ test "a path changed at several positions of one batch gets a version for each, 
         assert d.changed(again, "f", 2)? == [4u64, 3]
     }
 }
+
+/// The most bytes a point read may allocate once the nodes it walks are cached: the answer and
+/// small values, never a copy of a node. Measured at 0 bytes for the read below, and 2,856 when
+/// cached nodes are cloned.
+priv const WARM_FIND_BYTES: u64 = 512
+
+test "a point read of cached nodes allocates no copy of them" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        let d = Derived.open(writable("/d")?, 1)?
+        defer Derived.close(move d)
+        let names = ["src/module-${i}/a-file-with-a-long-name-${i}.ts" for i in 0u64..300]
+        let top = d.grow(0, [Edit { pos: 1, change: Change { path: n.clone(), blob: hex_id(std.bytes.of_str(n)) } } for n in names])?
+        let _ = d.find(top, names[150])?
+        let before = std.perf.heap_bytes()
+        for _ in 0..10 { let _ = d.find(top, names[150])? }
+        let spent = (std.perf.heap_bytes() - before) / 10
+        assert spent <= WARM_FIND_BYTES
+        assert d.find(top, "a path before every key")?.is_none() && d.file(top, "zz after every key")?.is_none()
+    }
+}
