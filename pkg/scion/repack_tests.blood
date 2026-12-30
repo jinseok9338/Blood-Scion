@@ -185,3 +185,24 @@ test "a repack whose deltas do not decode back stores every blob whole, and ever
         for n in 0..5 { assert r.get_blob(ids[n])? == version(n) && depth_of(r, ids[n]) == 0 }
     }
 }
+
+test "a deletion between versions of a path is skipped: the version before it is a delta from the one after" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let ids = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let ids = land_versions(r, 3, true)?
+            let gone = r.land(r.commit(Changeset { parent: r.head(), author: "t", message: "rm", time: 1, changes: [Change { path: "f", blob: "" }] })?)?
+            let blob = r.put_blob(version(3), ids[2])?
+            let _ = r.land(r.commit(Changeset { parent: gone, author: "t", message: "v3", time: 1, changes: [Change { path: "f", blob: blob.clone() }] })?)?
+            ids.push(blob)
+            ids
+        }
+        let done = repack("/r")?
+        assert done.blobs == 4
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        for n in 0..4 { assert r.get_blob(ids[n])? == version(n) }
+        assert depth_of(r, ids[3]) == 0 && depth_of(r, ids[2]) == 1 && depth_of(r, ids[0]) == 3
+    }
+}

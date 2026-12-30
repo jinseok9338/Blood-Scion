@@ -33,11 +33,11 @@ priv fn repo_follows(m: CoreModel, acts: [MAct])
     while at <= acts.len() {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
-        assert r.state.with { mut st => observe_index(st.index, made, ids) } == s
+        assert observe_repo(r, made, ids)? == s
         while at < acts.len() && !(acts[at] is MAct.Restart) {
             repo_step(r, mut ids, mut made, acts[at])?
             s = verify.Model.step(m, s, acts[at]) ?? s
-            assert r.state.with { mut st => observe_index(st.index, made, ids) } == s
+            assert observe_repo(r, made, ids)? == s
             at += 1
         }
         at += 1

@@ -37,7 +37,7 @@ pub fn repack(dir: str) -> Repacked
     let (held, chains, before) = r.state.with { mut s => {
         let held: Vec<Held> = []
         for id in s.packed.keys_view() { if s.packed.get_cloned(id) is .Some(e) { held.push(Held { id: id.clone(), entry: e }) } }
-        (held, s.index.versions(), s.pack_end)
+        (held, main_versions(mut s)?, s.pack_end)
     } }
     held.sort_by { a, b => a.entry.offset.cmp(b.entry.offset) }
     let path = std.path.join(dir, REPACK_FILE)
@@ -60,6 +60,51 @@ pub fn repack(dir: str) -> Repacked
     std.sys.Fs.sync(out, std.os.SyncMode.Stable)?
     r.held.replace_pack(path)?
     Repacked { blobs: held.len(), before, after: w.at }
+}
+
+/// The blobs each path held on main, newest first, with paths in byte order; deletions are left
+/// out. Read from the path tree's version links, with the head's changes on top.
+priv fn main_versions(mut s: State) -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires s.tree.len() * s.tree.every() + s.head.sets.len() == s.index.main.len() {
+    let newer: std.SecureMap<str, Vec<str>> = std.SecureMap.with_key(s.index.key)
+    let i = s.head.sets.len()
+    while i > 0 {
+        i -= 1
+        for ch in s.head.sets[i] {
+            let at = newer.ensure_str(ch.path, [])
+            if !ch.blob.is_empty() { newer.push_at(at, ch.blob.clone()) }
+        }
+    }
+    let all: Vec<(str, Vec<str>)> = []
+    chains_under(mut s.tree, s.head.root.top, mut all)?
+    for (path, blobs) in move all {
+        let mine = newer.remove(path) ?? []
+        mine.append_move(blobs)
+        newer.insert(path, mine)
+    }
+    let paths = [p.clone() for p in newer.keys_view()]
+    paths.sort()
+    [newer.get_cloned(p) ?? [] for p in paths]
+}
+
+/// Appends each path under node `at` with the blobs its versions held, newest first.
+priv fn chains_under(mut d: Derived, at: u64, mut out: Vec<(str, Vec<str>)>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if at == 0 { return }
+    match d.get(at)? {
+        .Leaf { keys, vals } => {
+            for i in 0..keys.len() {
+                let blobs: Vec<str> = []
+                let v = vals[i] / 2
+                while v != 0 {
+                    let .Version { v: ver } = d.get(v)? else { fail Broken { kind: .CorruptDerived, at: v } }
+                    if !ver.gone { blobs.push(ver.blob.hex()) }
+                    v = ver.prev
+                }
+                out.push((keys[i].clone(), blobs))
+            }
+        },
+        .Inner { kids, .. } => { for k in kids { chains_under(mut d, k, mut out)? } },
+        .Version { .. } => fail Broken { kind: .CorruptDerived, at },
+    }
 }
 
 /// Places the versions of one path, newest first, each against the one before it in `chain`.

@@ -12,14 +12,6 @@ priv fn tree_path(mut t: std.Tape) -> str {
     }
 }
 
-/// The positions up to `upto` that changed `path`, newest first, at most `limit`, as the index has them.
-priv fn changed_by_index(x: Index, path: str, upto: u64, limit: u64) -> Vec<u64> {
-    let out = [x.main_ids.find(l.id) ?? 0 for l in x.log(path, x.main.len())]
-    out.retain { pos => pos <= upto }
-    out.truncate(std.num.min(limit, out.len()))
-    out
-}
-
 /// Each change deletes its path one time in `deletes`.
 priv fn tree_changes(mut t: std.Tape, pos: u64, deletes: u64) -> Vec<Change> {
     let out: Vec<Change> = []
@@ -46,17 +38,15 @@ priv fn derive_rest(mut d: Derived, x: Index, sets: [Vec<Change>]) needs { std.s
     }
 }
 
-/// Every read the tree answers at root `j` equals the index's answer at the root's position.
-priv fn same_answers(mut d: Derived, x: Index, j: u64, paths: [str]) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing } {
+/// Every read the tree answers at root `j` equals the reference's answer at the root's position.
+priv fn same_answers(mut d: Derived, r: Ref, j: u64, paths: [str]) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let pos = j * d.every()
     let top = d.root(j)?.top
-    let c = x.chain(if pos == 0 { "" } else { x.main_ids.id(pos) })?
-    let none: Vec<Vec<Change>> = []
     for path in paths {
-        if d.file(top, path)? != x.at(path, pos) { return false }
+        if d.file(top, path)? != ref_file(r, pos, [], path) { return false }
     }
     for prefix in ["", "a", "A", "a/d1", "a/f1", "a-b", "b/d0/g1", "z", "d", "D"] {
-        if d.list(top, prefix, "", std.u64.MAX)? != x.list(c, none, prefix) { return false }
+        if d.list(top, prefix, "", std.u64.MAX)? != ref_list(r, pos, [], prefix) { return false }
     }
     true
 }
@@ -81,11 +71,12 @@ test "the derived tree reads the same as the index at every root, across reopens
                 derive_rest(mut d, x, sets)?
                 if t.pick(5) == 0 { d.save(d.len())? }
             }
-            for _ in 0..4 { assert same_answers(mut d, x, t.pick(d.len() + 1), paths)? }
-            assert same_answers(mut d, x, d.len(), paths)?
+            let r = Ref { sets: sets.clone() }
+            for _ in 0..4 { assert same_answers(mut d, r, t.pick(d.len() + 1), paths)? }
+            assert same_answers(mut d, r, d.len(), paths)?
             for path in paths {
                 let limit = t.pick(4) + 1
-                assert d.changed(d.root(d.len())?.top, path, limit)? == changed_by_index(x, path, d.len() * every, limit)
+                assert d.changed(d.root(d.len())?.top, path, limit)? == ref_changed(r, path, d.len() * every, limit)
             }
         }
     }

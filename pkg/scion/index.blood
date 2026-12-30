@@ -1,15 +1,7 @@
-/// Derived data: everything here is recomputed from the log and never written down.
-/// `history` alone answers reads at any revision, file history and conflict checks.
+/// Derived data: everything here is recomputed from the log and never written down. Which
+/// changeset sits at each main position, and what each draft was written on. What main's files
+/// are at any position is in the derived trees.
 namespace scion
-
-/// `path` got these contents at main position `pos`, or was deleted there when `gone`.
-@derive(Copy)
-priv struct Touch {
-    priv pos: u64
-    priv blob: Id
-    priv exec: bool
-    priv gone: bool
-}
 
 @derive(std.Json, Eq, Show)
 pub struct File {
@@ -34,12 +26,6 @@ pub struct Place {
     pub slot: u64
 }
 
-/// A changeset on main whose author, message and changes a read takes from the log at `place`.
-pub struct Logged {
-    pub id: str
-    pub place: Place
-}
-
 /// A draft as the log recorded it. Until it lands it is kept whole, for planning its landing.
 /// Once landed its content is read from the log, and only the parent it was written on is kept,
 /// so reads of the draft id still see that base.
@@ -61,25 +47,18 @@ pub enum Layer {
     InLog { place: Place },
 }
 
-// shortcut: paths, blob ids and ids of every changeset stay in memory, page `history` from disk when the repo outgrows RAM.
+// shortcut: the place and id of every main changeset and every draft stay in memory, page them from disk when the repo outgrows RAM.
 /// Position `n` on main is `main[n - 1]`, its content in the log at that place. Position 0 is the empty root. Maps keyed by client
-/// paths and ids hash with `key`, a per-process secret, so crafted keys cannot flood a bucket.
+/// ids hash with `key`, a per-process secret, so crafted keys cannot flood a bucket.
 pub struct Index {
     priv key: std.crypto.SipKey
     priv main: Vec<Place>
     priv main_ids: MainIds
     priv drafts: std.SecureMap<str, Draft>
-    priv history: std.SecureMap<str, Vec<Touch>>
-    priv dirs: std.SecureMap<str, u64>
-    /// Lowercased file or directory name to the spelling main last gave it.
-    priv folded: std.SecureMap<str, str>
 }
 
 pub fn Index.new(key: std.crypto.SipKey) -> Index {
-    Index {
-        key, main: [], main_ids: MainIds.new(key), drafts: std.SecureMap.with_key(key),
-        history: std.SecureMap.with_key(key), dirs: std.SecureMap.with_key(key), folded: std.SecureMap.with_key(key),
-    }
+    Index { key, main: [], main_ids: MainIds.new(key), drafts: std.SecureMap.with_key(key) }
 }
 
 pub fn Index.head(x: Index) -> str { x.main_ids.last() }
@@ -98,20 +77,6 @@ priv fn Index.up_of(x: Index, parent: str) -> Up {
         .Some(pos) => Up.Main { pos },
         .None => Up.Draft { id: parent.clone() },
     }
-}
-
-/// The contents of `path` at main position `pos`.
-pub fn Index.at(x: Index, path: str, pos: u64) -> Option<File> {
-    let .Some(ts) = x.history.get_view(path) else { return .None }
-    let i = ts.len()
-    while i > 0 {
-        i -= 1
-        if ts[i].pos <= pos {
-            if ts[i].gone { return .None }
-            return .Some(File { path: path.clone(), blob: ts[i].blob.hex(), exec: ts[i].exec })
-        }
-    }
-    .None
 }
 
 /// Draft ids from oldest to `rev`, and the main position the oldest one started from.
@@ -167,54 +132,10 @@ pub fn Index.layers(x: Index, c: Chain) -> Vec<Layer> fails { Missing } {
     out
 }
 
-/// Later drafts in a chain win over earlier ones, and both win over main. `changes` holds each
-/// draft's changes, oldest first.
-priv fn Index.overlay(x: Index, changes: [Vec<Change>]) -> std.SecureMap<str, Change> {
-    let over: std.SecureMap<str, Change> = std.SecureMap.with_key(x.key)
-    for set in changes {
-        for ch in set { over.insert(ch.path.clone(), ch.clone()) }
-    }
-    over
-}
-
-/// `path` at revision `c`, whose drafts make `changes`, oldest first.
-pub fn Index.file_at(x: Index, c: Chain, changes: [Vec<Change>], path: str) -> File fails { Missing } {
-    let over = x.overlay(changes)
-    if over.get_view(path) is .Some(ch) {
-        if !ch.blob.is_empty() {
-            return File { path: path.clone(), blob: ch.blob.clone(), exec: ch.exec }
-        }
-    } else {
-        if x.at(path, c.base) is .Some(f) { return f }
-    }
-    fail Missing { kind: .File, name: path.clone() }
-}
-
+/// Whether `path` is `prefix` or lies under it as a directory; everything is under "".
 priv fn under(path: str, prefix: str) -> bool {
     prefix.is_empty() || path == prefix ||
         (path.len() > prefix.len() && path.starts_with(prefix) && path.byte(prefix.len()) == '/')
-}
-
-// shortcut: scans every path ever touched, keep a sorted index when repos pass about a million paths.
-pub fn Index.list(x: Index, c: Chain, changes: [Vec<Change>], prefix: str) -> Vec<File> {
-    let over = x.overlay(changes)
-    let out: Vec<File> = []
-    for path in x.history.keys_view() {
-        if under(path, prefix) && !over.contains(path) {
-            if x.at(path, c.base) is .Some(f) { out.push(f) }
-        }
-    }
-    for path in over.keys_view() {
-        if under(path, prefix) {
-            if over.get_view(path) is .Some(ch) {
-                if !ch.blob.is_empty() {
-                    out.push(File { path: path.clone(), blob: ch.blob.clone(), exec: ch.exec })
-                }
-            }
-        }
-    }
-    out.sort_by { a, b => a.path.cmp(b.path) }
-    out
 }
 
 /// Folds one record in. Replaying the log and serving a live write both end here. A changeset
@@ -243,23 +164,6 @@ pub fn Index.apply(mut x: Index, move e: Entry, at: u64) fails { Broken } {
 /// and marks the draft it came from landed.
 priv fn Index.put_on_main(mut x: Index, c: Changeset, place: Place) {
     let pos = x.main.len() + 1
-    for ch in c.changes {
-        let live = x.at(ch.path, pos).is_some()
-        let keep = !ch.blob.is_empty()
-        if keep != live {
-            for dir in dirs_above(ch.path) {
-                let n = x.dirs.get_cloned(dir) ?? 0
-                x.dirs.insert(dir.clone(), if keep { n + 1 } else { n - 1 })
-            }
-        }
-        if keep {
-            for dir in dirs_above(ch.path) { x.folded.insert(dir.lower(), dir.clone()) }
-            x.folded.insert(ch.path.lower(), ch.path.clone())
-        }
-        let t = Touch { pos, blob: if keep { Id.parse(ch.blob) } else { Id.none() }, exec: ch.exec, gone: !keep }
-        let at = x.history.ensure_str(ch.path, [])
-        x.history.push_at(at, move t)
-    }
     if !c.origin.is_empty() {
         let written_on = match x.drafts.get_view(c.origin) {
             .Some(.Open { c: d, .. }) => d.parent.clone(),
