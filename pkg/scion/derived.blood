@@ -157,6 +157,12 @@ pub fn Derived.end(d: Derived) -> u64 { d.end }
 /// Adds the next root: the path tree at `top` and the folded tree at `fold`, made of nodes
 /// written so far.
 pub fn Derived.push_root(mut d: Derived, top: u64, fold: u64, tag: u64) requires top < d.end && fold < d.end {
+    let n = d.len()
+    d.push_root_from(top, fold, tag, n)
+}
+
+/// [[Derived.push_root]] to trees that held `n` roots: they hold exactly one more.
+priv fn Derived.push_root_from(mut d: Derived, top: u64, fold: u64, tag: u64, n: u64) requires n == d.len() ensures { _ => d.len() == n + 1 } {
     d.fresh.push(Root { top, fold, end: d.end, tag })
 }
 

@@ -64,6 +64,13 @@ priv fn Repo.stream_pack(r: Repo, at: u64, id: str, slot: Slot, bytes: [u8], hel
     PACK_HEADER + written
 }
 
+/// Names the record of `len` bytes just synced at `start`, the end of the pack, as blob `id`, and
+/// moves the end past it: by exactly `len`.
+priv fn Repo.note_packed(r: Repo, mut end: u64, start: u64, id: str, slot: Slot, len: u64) requires start == end ensures { _ => end == start + len } {
+    r.state.with { mut s => s.packed.insert(id.clone(), PackEntry { offset: end + PACK_HEADER, len: len - PACK_HEADER, base: slot.base.clone(), depth: slot.depth, seq: slot.seq }) }
+    end += len
+}
+
 /// Whether the pack still lacks `id`; `Broken` after a failed write.
 priv fn wants(s: State, id: str) -> bool fails { Broken } {
     if s.broken { fail Broken { kind: .WriteFailed } }
@@ -109,8 +116,8 @@ pub fn Repo.put_blob(r: Repo, bytes: [u8], base: str) -> str needs { std.sys.Fs,
         r.pack_end.with { mut end =>
             if (r.state.with { mut s => wants(s, id)? }) {
                 r.copy_to_pack(end, rec, len)?
-                r.state.with { mut s => s.packed.insert(id.clone(), PackEntry { offset: end + PACK_HEADER, len: len - PACK_HEADER, base: slot.base.clone(), depth: slot.depth, seq: slot.seq }) }
-                end += len
+                let start = end
+                r.note_packed(mut end, start, id, slot, len)
             }
         }
         std.sys.Fs.remove(path)?
@@ -118,8 +125,8 @@ pub fn Repo.put_blob(r: Repo, bytes: [u8], base: str) -> str needs { std.sys.Fs,
         r.pack_end.with { mut end =>
             if (r.state.with { mut s => wants(s, id)? }) {
                 let len = r.stream_pack(end, id, slot, bytes, held, chosen)?
-                r.state.with { mut s => s.packed.insert(id.clone(), PackEntry { offset: end + PACK_HEADER, len: len - PACK_HEADER, base: slot.base.clone(), depth: slot.depth, seq: slot.seq }) }
-                end += len
+                let start = end
+                r.note_packed(mut end, start, id, slot, len)
             }
         }
     }

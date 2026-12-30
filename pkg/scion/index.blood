@@ -150,6 +150,16 @@ priv fn under(path: str, prefix: str) -> bool {
 /// that would be refused on the way in, or a landing of a draft the log does not hold or has
 /// landed already, is a corrupt log, whoever wrote it. `at` is the record's offset in the log.
 pub fn Index.apply(mut x: Index, move e: Entry, at: u64) fails { Broken } {
+    let start = x.main.len()
+    x.apply_from(move e, at, start)?
+}
+
+/// How many main positions `e` adds when it folds in.
+priv fn Entry.on_main(e: Entry) -> u64 { if e.main { e.sets.len() + e.lands.len() } else { 0 } }
+
+/// [[Index.apply]] to an index whose main held `start` positions: main grows by exactly the
+/// changesets `e` puts on it, and never moves back.
+priv fn Index.apply_from(mut x: Index, move e: Entry, at: u64, start: u64) fails { Broken } requires start == x.main.len() ensures { _ => x.main.len() == start + e.on_main() } {
     if !e.lands.is_empty() && (!e.main || !e.sets.is_empty()) { fail Broken { kind: .CorruptLog } }
     for slot in 0..e.sets.len() {
         let c = e.sets[slot]
