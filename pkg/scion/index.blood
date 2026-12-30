@@ -85,7 +85,7 @@ pub fn Index.new(key: std.crypto.SipKey) -> Index {
 pub fn Index.head(x: Index) -> str { x.main_ids.last() }
 
 /// The main position draft `id` landed at, if it has landed.
-pub fn Index.landed_at(x: Index, id: str) -> Option<u64> {
+pub fn Index.landed_at(x: Index, id: str) -> Option<u64> ensures { r => (r ?? 1) >= 1 && (r ?? 0) <= x.main.len() } {
     match x.drafts.get_view(id) {
         .Some(.Landed { pos, .. }) => .Some(pos),
         _ => .None,

@@ -8,7 +8,7 @@ priv fn Index.touched(x: Index, path: str) -> u64 {
 /// The changesets that put draft `id` and its unlanded parents on top of main, or why not. A draft
 /// already landed is `Invalid` here: [[Repo.land]] answers it with its first result before asking.
 /// Cost depends on the files changed, not on the size of the repo.
-pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Invalid, Conflict } ensures { r => r.len() > 0 } {
+pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Invalid, Conflict } ensures { r => stacked(r, x.main_ids) } {
     let c = x.chain(id)?
     if c.drafts.is_empty() || x.landed_at(id).is_some() { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
     let own: Set<u64> = Set.new()
@@ -65,6 +65,14 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Inv
     }
     if !clash.is_empty() { fail Conflict { paths: clash } }
     sets
+}
+
+/// Whether `sets` is a non-empty stack on top of `main`: the first set's parent is main's top,
+/// and each set was rebased from a draft.
+pub fn stacked(sets: [Changeset], main: MainIds) -> bool {
+    if sets.is_empty() || !main.is_last(sets[0].parent) { return false }
+    for c in sets { if c.origin.is_empty() { return false } }
+    true
 }
 
 /// Whether `name` is a file or a non-empty directory once the stack so far has landed.
