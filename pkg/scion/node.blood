@@ -1,0 +1,141 @@
+/// The nodes of the derived tree and the bytes a `derived.pack` record holds for each. No IO.
+namespace scion
+
+/// The most entries a leaf or inner node holds; a node that would hold more is split.
+pub const NODE_FANOUT: u64 = 16
+
+priv const LEAF: u8 = 1
+priv const INNER: u8 = 2
+priv const VERSION: u8 = 3
+
+/// What main position `pos` did to one path: gave it `blob`, or deleted it when `gone` (then
+/// `blob` is [[Id.none]]). `prev` is the offset of the path's version before it, 0 for none.
+@derive(Copy, Eq, Show)
+pub struct Version {
+    pub pos: u64
+    pub blob: Id
+    pub exec: bool
+    pub gone: bool
+    pub prev: u64
+}
+
+/// A node of the tree that maps every path main ever touched to its newest version.
+/// `Leaf` holds paths in byte order; `vals[i]` is twice the offset of that path's newest
+/// [[Version]], plus one when the path is a file there and not deleted. `Inner` holds, for each
+/// child in order, the first path under it, its offset, and how many live paths are under it.
+@derive(Eq, Show)
+pub enum Node {
+    Leaf { keys: Vec<str>, vals: Vec<u64> },
+    Inner { keys: Vec<str>, kids: Vec<u64>, lives: Vec<u64> },
+    Version { v: Version },
+}
+
+/// A kind byte, then for a leaf or inner node the entry count and each entry, its path as the
+/// number of bytes it shares with the path before it and the rest; numbers as LEB128 varints.
+pub fn Node.encode(n: Node) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(64)
+    match n {
+        .Leaf { keys, vals } => {
+            out.push_byte(LEAF)
+            push_uvar(mut out, keys.len())
+            for i in 0..keys.len() {
+                push_key(mut out, keys, i)
+                push_uvar(mut out, vals[i])
+            }
+        },
+        .Inner { keys, kids, lives } => {
+            out.push_byte(INNER)
+            push_uvar(mut out, keys.len())
+            for i in 0..keys.len() {
+                push_key(mut out, keys, i)
+                push_uvar(mut out, kids[i])
+                push_uvar(mut out, lives[i])
+            }
+        },
+        .Version { v } => {
+            out.push_byte(VERSION)
+            push_uvar(mut out, v.pos)
+            out.push_byte((if v.exec { 1u8 } else { 0u8 }) + (if v.gone { 2u8 } else { 0u8 }))
+            if !v.gone { v.blob.push_raw(mut out) }
+            push_uvar(mut out, v.prev)
+        },
+    }
+    out
+}
+
+priv fn push_uvar(mut out: std.bytes.Bytes, n: u64) {
+    let v = n
+    while v >= 128 {
+        out.push_byte((v & 127).to_u8() + 128)
+        v = v >> 7
+    }
+    out.push_byte(v.to_u8())
+}
+
+priv fn bytes_of(s: [u8]) -> [u8] { s }
+
+priv fn push_key(mut out: std.bytes.Bytes, keys: [str], i: u64) {
+    let shared = if i == 0 { 0 } else { std.bytes.common_prefix_len(keys[i - 1], keys[i]) }
+    push_uvar(mut out, shared)
+    push_uvar(mut out, keys[i].len() - shared)
+    out.push_bytes(bytes_of(keys[i])[shared..])
+}
+
+priv fn read_uvar(mut r: std.bytes.Reader) -> Option<u64> {
+    let v: u64 = 0
+    for shift in 0..10 {
+        let b = r.u8()?
+        if shift == 9 && b > 1 { return .None }
+        v = v | ((b & 127).to_u64() << (7 * shift))
+        if b < 128 { return .Some(v) }
+    }
+    .None
+}
+
+/// The paths of a leaf or inner node, each read after the one before it.
+priv fn read_keys(mut r: std.bytes.Reader, n: u64, mut nums: Vec<u64>, per: u64) -> Option<Vec<str>> {
+    let keys: Vec<str> = []
+    let last = std.bytes.Bytes.new()
+    for _ in 0..n {
+        let shared = read_uvar(mut r)?
+        let rest = read_uvar(mut r)?
+        if shared > last.len() { return .None }
+        let key = std.bytes.Bytes.with_capacity(shared + rest)
+        key.push_bytes(last.view_range(0, shared))
+        key.push_bytes(r.take(rest)?)
+        let s: Option<str> = try key.to_str()
+        keys.push(s?)
+        for _ in 0..per { nums.push(read_uvar(mut r)?) }
+        last = key
+    }
+    .Some(keys)
+}
+
+/// The node `body` holds, or `.None` when it is not one [[Node.encode]] wrote.
+pub fn Node.decode(body: [u8]) -> Option<Node> {
+    let r = std.bytes.Reader.new(body)
+    let kind = r.u8()?
+    let node = if kind == VERSION {
+        let pos = read_uvar(mut r)?
+        let flags = r.u8()?
+        if flags > 3 { return .None }
+        let gone = flags >= 2
+        let blob = if gone { Id.none() } else { Id.from_raw(r.take(32)?) }
+        Node.Version { v: Version { pos, blob, exec: flags % 2 == 1, gone, prev: read_uvar(mut r)? } }
+    } else if kind == LEAF || kind == INNER {
+        let n = read_uvar(mut r)?
+        if n > body.len() { return .None }
+        let nums: Vec<u64> = []
+        let per: u64 = if kind == LEAF { 1 } else { 2 }
+        let keys = read_keys(mut r, n, mut nums, per)?
+        if kind == LEAF {
+            Node.Leaf { keys, vals: nums }
+        } else {
+            Node.Inner { keys, kids: [nums[2 * i] for i in 0..n], lives: [nums[2 * i + 1] for i in 0..n] }
+        }
+    } else {
+        return .None
+    }
+    if r.remaining() != 0 { return .None }
+    .Some(node)
+}
