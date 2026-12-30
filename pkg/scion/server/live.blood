@@ -4,7 +4,7 @@ namespace scion.server
 pub const LOG_LIMIT: u64 = 100
 
 /// Serves the repository in `dir`, which only this process may open.
-pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore, Identity, Audit } fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen, scion.Unsupported } {
+pub layer Live(dir: str): scion.Api needs { scion.Squeeze, std.sys.Fs, std.sys.Random, scion.BlobStore, scion.LogStore, Identity, Audit } fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen, scion.Unsupported } {
     let repo: scion.Repo = scion.Repo.open(dir)?
     defer scion.Repo.close(move repo)
 

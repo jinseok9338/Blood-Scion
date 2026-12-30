@@ -2,7 +2,7 @@ namespace scion
 
 /// Lands `n` changesets whose messages grow by 40 bytes each, so records span every piece size
 /// the test below tries, then appends a torn tail. Answers main's head.
-priv fn growing_log(dir: str, n: u64) -> str needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported } {
+priv fn growing_log(dir: str, n: u64) -> str needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported } {
     let head = {
         let r = Repo.open(dir)?
         defer Repo.close(move r)
@@ -22,7 +22,7 @@ priv fn growing_log(dir: str, n: u64) -> str needs { std.sys.Fs, std.sys.Random,
 }
 
 test "replay finds the same main, end and count for every piece size, records larger than a piece included" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let head = growing_log("/r", 12)?
         let log = std.sys.Fs.open("/r/log", std.sys.OpenHow.ReadWriteCreate)?
         defer std.sys.Fs.close_quiet(move log)

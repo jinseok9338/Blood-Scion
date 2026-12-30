@@ -51,7 +51,7 @@ test "every answered request is one log line and counted for /metrics, which nee
     let t = Tokens.parse("${token_line("scn_ops-writer", Role.Write, "w", 9_999_999_999)}\n${token_line("scn_ops-reader", Role.Read, "scrape", 9_999_999_999)}")?
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Test, scion.BlobStore.Mem, scion.LogStore.Mem, Audit.Mem } {
         std.sys.Clock.TestControl.set_step(std.time.millis(1))
-        provide { Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50), Hardened, http.Call.Loopback } {
+        provide { std.sys.Threads.Live, scion.Squeeze.Lane, Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50), Hardened, http.Call.Loopback } {
             let api = scion.Api.Http.Client { base: "http://local" }
             let mine = draft_over_http(api, "", "f", "mine")?
             let theirs = draft_over_http(api, "", "f", "theirs")?

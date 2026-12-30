@@ -1,7 +1,7 @@
 namespace scion.server
 
 test "every read of main on one server includes what another server sharing the stores landed" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Identity.Anyone, Audit.Mem, Live("/b"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Identity.Anyone, Audit.Mem, Live("/b"), scion.Api.Http.App, http.Call.Loopback } {
         let a = scion.Repo.open("/a")?
         defer scion.Repo.close(move a)
         let b = scion.Api.Http.Client { base: "http://local" }

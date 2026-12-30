@@ -27,7 +27,7 @@ test "signatures match the ones botocore 1.45.9 computes for the same requests" 
 test "blobs read back from an S3 bucket after the local pack is lost" {
     let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.S3(test_bucket()), LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.S3(test_bucket()), LogStore.None } {
         let made = s3_call(test_bucket(), http.Method.Put, "/scion-test", "", [])?.status
         assert made == 200 || made == 409
         let ids: Vec<str> = []
@@ -66,7 +66,7 @@ priv fn noise(len: u64, seed: u64) -> Vec<u8> {
 test "a record longer than one part goes up in parts and reads back after the local pack is lost" {
     let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.S3(test_bucket()), LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.S3(test_bucket()), LogStore.None } {
         let made = s3_call(test_bucket(), http.Method.Put, "/scion-test", "", [])?.status
         assert made == 200 || made == 409
         let big = noise(2 * S3_PART + 1000, 7)
