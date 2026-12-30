@@ -59,3 +59,38 @@ test "random commits, landings and restarts keep main consistent" (seed: u64, mu
         }
     }
 }
+
+/// The derived tree has a root for every whole batch of main positions, reads as the index does
+/// at each, and the positions after its last root wait in `pending`.
+priv fn tree_matches(mut s: State) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing } {
+    let every = s.tree.every()
+    if s.tree.len() != s.index.main.len() / every || s.pending.len() != s.index.main.len() % every { return false }
+    let paths = [p.clone() for p in s.index.history.keys_view()]
+    for j in 0..s.tree.len() + 1 {
+        if !same_answers(mut s.tree, s.index, j, paths)? { return false }
+    }
+    let top = s.tree.root(s.tree.len())?.top
+    for path in paths {
+        if s.tree.changed(top, path, 1000)? != changed_by_index(s.index, path, s.tree.len() * every, 1000) { return false }
+    }
+    true
+}
+
+priv fn tree_agrees(r: Repo) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing } {
+    r.state.with { mut s => tree_matches(mut s)? }
+}
+
+test "random commits, landings and restarts derive a tree that reads as the index does" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+        let seen = Seen { revs: [""], drafts: [], first: Map.new() }
+        for _ in 0..4 {
+            let r = Repo.open_with("/r", t.pick(3) + 1)?
+            defer Repo.close(move r)
+            assert tree_agrees(r)?
+            for _ in 0..t.pick(15) + 1 {
+                if t.bool() { random_commit(r, mut t, mut seen)? } else { random_land(r, mut t, mut seen)? }
+            }
+            assert tree_agrees(r)?
+        }
+    }
+}

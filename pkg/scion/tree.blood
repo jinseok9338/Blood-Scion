@@ -196,3 +196,49 @@ priv fn Derived.collect(mut d: Derived, at: u64, lo: str, hi: Option<str>, mut o
         .Version { .. } => fail Broken { kind: .CorruptDerived, at },
     }
 }
+
+/// How many main positions one root of the derived tree covers: nodes are written once for
+/// that many landings, and a restart reads back at most that many changesets.
+pub const ROOT_EVERY: u64 = 256
+
+/// The [[Id.tag]] of the changeset at main position `pos`, 0 for the empty root.
+priv fn main_tag(x: Index, pos: u64) -> u64 requires pos <= x.main.len() {
+    if pos == 0 { 0 } else { Id.parse(x.main_ids.id(pos)).tag() }
+}
+
+/// Takes in each main position the tree has not: its changes are read from the log into
+/// `pending`, and every `every` of them grow the tree by one root.
+priv fn derive_main(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let every = s.tree.every()
+    for pos in s.tree.len() * every + s.pending.len() + 1..s.index.main.len() + 1 {
+        s.pending.push(read_set(log, s.index.main[pos - 1])?.changes.clone())
+        if s.pending.len() < every { continue }
+        let edits: Vec<Edit> = []
+        for i in 0..every {
+            for ch in s.pending[i] { edits.push(Edit { pos: pos - every + 1 + i, change: ch.clone() }) }
+        }
+        let base = s.tree.root(s.tree.len())?.top
+        let top = s.tree.grow(base, edits)?
+        s.tree.push_root(top, main_tag(s.index, pos))
+        s.pending = []
+    }
+}
+
+/// Keeps the saved roots the log still agrees with and derives main past them. Derived data
+/// found damaged on the way is dropped and derived again from the whole log.
+priv fn open_tree(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let n = std.num.min(s.tree.len(), s.index.main.len() / s.tree.every())
+    s.pending = []
+    try {
+        s.tree.keep(n, main_tag(s.index, n * s.tree.every()))?
+        derive_main(log, mut s)?
+    } catch {
+        Broken { kind, at, detail } => {
+            if kind != .CorruptDerived { fail Broken { kind, at, detail } }
+            s.tree.reset()?
+            s.pending = []
+            derive_main(log, mut s)?
+        },
+        _ => ?,
+    }
+}
