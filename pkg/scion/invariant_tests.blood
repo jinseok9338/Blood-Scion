@@ -161,7 +161,7 @@ test "a repository whose derived pack lost its tail derives again and reads as b
 }
 
 test "a repository whose derived nodes are damaged derives again and reads as before" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let before = {
             let r = Repo.open_with("/r", 2)?
             defer Repo.close(move r)
