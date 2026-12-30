@@ -11,7 +11,7 @@ priv const COST_PATHS: u64 = 2000
 
 /// Lands `n` changesets from number `from` on, each changing three paths, and answers how many
 /// bytes they allocated and added to `derived.pack`.
-priv fn land_window(r: Repo, from: u64, n: u64) -> (u64, u64) needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken, Conflict } {
+priv fn land_window(r: Repo, from: u64, n: u64) -> (u64, u64) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken, Conflict } {
     let blob = r.put_blob(std.bytes.of_str("x").view_of(), "")?
     let pack = std.sys.Fs.read("/r/derived.pack")?.len()
     let heap = std.perf.heap_bytes()
@@ -25,7 +25,7 @@ priv fn land_window(r: Repo, from: u64, n: u64) -> (u64, u64) needs { std.sys.Fs
 }
 
 test "a landing allocates and writes at most a stated amount, and no more as main grows" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let _ = land_window(r, 0, 512)?

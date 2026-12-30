@@ -1,7 +1,7 @@
 namespace scion
 
 test "blobs and their delta bases read back from the store after the local pack is lost" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.None } {
         let ids: Vec<str> = []
         {
             let r = Repo.open("/r")?
@@ -47,7 +47,7 @@ priv layer RefusingStore: BlobStore {
 }
 
 test "a blob the store refuses is not kept in the pack either, and leaves no file in spool" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, RefusingStore, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, RefusingStore, LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let bytes = std.bytes.of_str("refused")

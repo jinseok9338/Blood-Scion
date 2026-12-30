@@ -29,7 +29,7 @@ priv fn record_v1(id: str, base: str, stored: [u8]) -> Vec<u8> {
 }
 
 test "a pack written with hex ids still opens, and new blobs go after it" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let old = std.bytes.of_str("written by an older server")
         let id = hex_id(old)
         std.sys.Fs.make_dir_all("/r")?
@@ -44,7 +44,7 @@ test "a pack written with hex ids still opens, and new blobs go after it" {
 }
 
 test "reopening finds packed blobs, and a torn pack tail is set aside" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let a = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -69,7 +69,7 @@ test "reopening finds packed blobs, and a torn pack tail is set aside" {
 }
 
 test "blobs stored one file each by older versions are still read" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let bytes = std.bytes.of_str("from before packs")
         let id = hex_id(bytes)
         std.sys.Fs.make_dir_all("/r/blobs/${id[0..2]}")?
@@ -91,7 +91,7 @@ priv fn version(n: u64) -> Vec<u8> {
 }
 
 test "a blob stored as a delta reads back whole, before and after a restart, and stays small" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let ids: Vec<str> = []
         let before: u64 = 0
         {
@@ -114,7 +114,7 @@ test "a blob stored as a delta reads back whole, before and after a restart, and
 }
 
 test "a hint that names nothing useful is ignored" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         for hint in ["", "nope", std.text.repeat("0", 64)] {
@@ -124,12 +124,12 @@ test "a hint that names nothing useful is ignored" {
     }
 }
 
-test "a one-line change to a large file is stored as a tiny delta and reads back" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+test "a one-line change to a file over one compression piece is stored as a tiny delta and reads back" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let text = ""
-        for i in 0..40000 { text.push("row $i ${(i * 7919 + 104729) % 1000003}\n") }
+        for i in 0..80000 { text.push("row $i ${(i * 7919 + 104729) % 1000003}\n") }
         let old = std.bytes.of_str(text)
         text.push("one more row\n")
         let new = std.bytes.of_str(text)
@@ -137,8 +137,8 @@ test "a one-line change to a large file is stored as a tiny delta and reads back
         let size_a = std.sys.Fs.read("/r/blobs.pack")?.len()
         let b = r.put_blob(new, a)?
         let added = std.sys.Fs.read("/r/blobs.pack")?.len() - size_a
-        assert old.len() > 500_000
-        assert added < PACK_HEADER + 1000
+        assert old.len() > CHUNK
+        assert added < PACK_HEADER + 2000
         assert r.get_blob(b)? == new
     }
 }
@@ -150,7 +150,7 @@ test "the zstd window is the smallest that covers base and blob together, never 
 }
 
 test "a blob stored with the fixed 8 MiB window older packs used still reads back" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let bytes = version(1)
         let id = hex_id(bytes)
         let old = std.compress.zstd.compress_with_dict_options(bytes, std.compress.zstd.Dict.raw_content([]), std.compress.zstd.EncodeOptions { window_log: 23, checksum: false })
@@ -161,5 +161,64 @@ test "a blob stored with the fixed 8 MiB window older packs used still reads bac
         assert r.get_blob(id)? == bytes
         let next = r.put_blob(version(2), id)?
         assert r.get_blob(next)? == version(2)
+    }
+}
+
+/// `n` bytes of hex digits, different for each `seed`.
+priv fn unrelated(seed: str, n: u64) -> Vec<u8> {
+    let text = ""
+    let i: u64 = 0
+    while text.len() < n { text.push(hex_id(std.bytes.of_str("$seed $i"))); i += 1 }
+    std.slice.to_vec(std.bytes.of_str(text)[0..n])
+}
+
+/// A [[Squeeze]] that only compresses blobs whole: streaming one fails, so a test sees which way
+/// [[Repo.put_blob]] took.
+priv layer Squeeze.WholeOnly: Squeeze needs { std.sys.Threads } fails { std.sys.IoError } {
+    let lane: zip.Lane = zip.Lane.start()?
+    defer zip.Lane.stop(move lane)
+    fn pack(move base: Vec<Stored>, bytes: [u8]) -> Packed fails { Damaged, Broken } {
+        lane.pack(move base, bytes) catch { std.sync.ChannelClosed { .. } => fail Broken { kind: .WriteFailed }, _ => ? }
+    }
+    fn measure(_base: [Stored], _bytes: [u8]) -> u64 fails { Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+    fn write(_fd: std.os.Fd, _at: u64, _base: [Stored], _bytes: [u8]) -> u64 fails { std.sys.IoError, Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+}
+
+test "a blob exactly one compression piece long is compressed whole, in one trip" {
+    provide { std.sys.Threads.Live, Squeeze.WholeOnly, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let bytes = unrelated("whole", CHUNK)
+        let id = r.put_blob(bytes, "")?
+        assert r.get_blob(id)? == bytes
+    }
+}
+
+/// A [[Squeeze]] that measures every delta the same size as the blob alone, so [[Repo.put_blob]]
+/// streams a blob over [[CHUNK]] whole even when it has a base.
+priv layer Squeeze.DeltaNoSmaller: Squeeze needs { std.sys.Fs, std.sys.Threads } fails { std.sys.IoError } {
+    let lane: zip.Lane = zip.Lane.start()?
+    defer zip.Lane.stop(move lane)
+    fn pack(move base: Vec<Stored>, bytes: [u8]) -> Packed fails { Damaged, Broken } {
+        lane.pack(move base, bytes) catch { std.sync.ChannelClosed { .. } => fail Broken { kind: .WriteFailed }, _ => ? }
+    }
+    fn measure(_base: [Stored], bytes: [u8]) -> u64 fails { Damaged, Broken } { bytes.len() }
+    fn write(fd: std.os.Fd, at: u64, base: [Stored], bytes: [u8]) -> u64 fails { std.sys.IoError, Damaged, Broken } {
+        let written: u64 = 0
+        lane.run(std.slice.to_vec(base), bytes, { piece => written += write_all_at(fd, at + written, piece)? }) catch { std.sync.ChannelClosed { .. } => fail Broken { kind: .WriteFailed }, _ => ? }
+        written
+    }
+}
+
+test "a blob over one compression piece whose delta is no smaller is stored whole and reads back" {
+    provide { std.sys.Threads.Live, Squeeze.DeltaNoSmaller, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let a = r.put_blob(unrelated("a", CHUNK + 4096), "")?
+        let bytes = unrelated("b", CHUNK + 4096)
+        let b = r.put_blob(bytes, a)?
+        let entry = r.state.with { mut s => s.packed.get_cloned(b) } ?? PackEntry { offset: 0, len: 0, base: "missing", depth: 99 }
+        assert entry.base == "" && entry.depth == 0
+        assert r.get_blob(b)? == bytes
     }
 }

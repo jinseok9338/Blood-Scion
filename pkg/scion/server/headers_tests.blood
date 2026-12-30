@@ -9,7 +9,7 @@ test "every answer, refusals included, carries the security headers; blobs downl
     let token = "scn_headers"
     let t = Tokens.parse(token_line(token, Role.Write, "w", 9_999_999_999))?
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Audit.Mem } {
-        provide { Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50), Hardened } {
+        provide { std.sys.Threads.Live, scion.Squeeze.Lane, Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50), Hardened } {
             let auth = "Bearer $token"
             let put = http.call_exchange(http.TestReq.put("/blobs").header("authorization", auth).body_bytes(std.bytes.of_str("hello")))
             assert put.status == 200

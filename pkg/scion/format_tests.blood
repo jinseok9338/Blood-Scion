@@ -22,7 +22,7 @@ test "a new repository is marked with the format this build writes" {
 }
 
 test "a repository from before formats were named opens with its history and is marked" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let head = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -46,7 +46,7 @@ test "a repository in a newer or unknown format is refused before anything in it
         ("", "unsupported::1"),
     ]
     for (line, want) in cases {
-        provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
             {
                 let r = Repo.open("/r")?
                 defer Repo.close(move r)

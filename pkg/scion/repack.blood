@@ -28,7 +28,7 @@ priv struct Rewrite {
 /// it is refused with `AlreadyOpen` while a server has the repository open. A [[BlobStore]] keeps
 /// its records as first written.
 pub fn repack(dir: str) -> Repacked
-    needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore }
+    needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore, Squeeze }
     fails { std.sys.IoError, std.os.Errno, Damaged, Broken, AlreadyOpen, Unsupported }
 {
     let r = Repo.open(dir)?
@@ -63,7 +63,7 @@ pub fn repack(dir: str) -> Repacked
 }
 
 /// Places the versions of one path, newest first, each against the one before it in `chain`.
-priv fn place_chain(r: Repo, out: std.os.Fd, mut w: Rewrite, chain: [str]) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
+priv fn place_chain(r: Repo, out: std.os.Fd, mut w: Rewrite, chain: [str]) needs { std.sys.Fs, BlobStore, Squeeze } fails { std.sys.IoError, Damaged, Broken } {
     let prev = ""
     let from: Vec<u8> = []
     for id in chain {
@@ -82,32 +82,23 @@ priv fn place_chain(r: Repo, out: std.os.Fd, mut w: Rewrite, chain: [str]) needs
 /// the chain within [[MAX_READ_DEPTH]]; else whole. `from` is the bytes of `prev`, or empty to
 /// read them. Returns the bytes of `id`.
 priv fn place(r: Repo, out: std.os.Fd, mut w: Rewrite, id: str, seq: u64, prev: str, from: Vec<u8>) -> Vec<u8>
-    needs { std.sys.Fs, BlobStore }
+    needs { std.sys.Fs, BlobStore, Squeeze }
     fails { std.sys.IoError, Damaged, Broken }
     requires is_id(id) && (prev.is_empty() || is_id(prev))
 {
     let bytes = packed_bytes(r, id)?
-    let whole = squeeze(bytes, [])
     let below = w.depth.get_cloned(prev) ?? MAX_READ_DEPTH
-    if below < MAX_READ_DEPTH {
-        let base = if from.is_empty() { packed_bytes(r, prev)? } else { from }
-        let delta = squeeze(bytes, base)
-        if delta.len() < whole.len() && undelta(delta, base, id) is .Some(_) {
-            write(out, mut w, id, prev, seq, below + 1, delta)?
-            return bytes
-        }
+    let from_bytes: Vec<u8> = if below >= MAX_READ_DEPTH { [] } else if from.is_empty() { packed_bytes(r, prev)? } else { from }
+    let base: Vec<Stored> = if from_bytes.is_empty() { [] } else { [Stored { id: prev.clone(), bytes: from_bytes.clone(), at: "repack: $prev" }] }
+    let p = Squeeze.pack(move base, bytes)?
+    if p.delta && undelta(p.stored, from_bytes, id) is .Some(_) {
+        write(out, mut w, id, prev, seq, below + 1, p.stored)?
+    } else if p.delta {
+        write(out, mut w, id, "", seq, 0, Squeeze.pack([], bytes)?.stored)?
+    } else {
+        write(out, mut w, id, "", seq, 0, p.stored)?
     }
-    write(out, mut w, id, "", seq, 0, whole)?
     bytes
-}
-
-/// `bytes` compressed against `dict` as [[Repo.put_blob]] stores them, held in memory.
-priv fn squeeze(bytes: [u8], dict: [u8]) -> Vec<u8> {
-    let e = encoder(dict, bytes.len())
-    let out: Vec<u8> = []
-    e.push(bytes, mut out)
-    let _ = finish(move e, mut out)
-    out
 }
 
 /// The bytes of packed blob `id`: one the pack names but cannot give back is damaged.

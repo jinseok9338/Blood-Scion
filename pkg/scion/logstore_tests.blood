@@ -1,6 +1,6 @@
 namespace scion
 
-priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported, std.Malformed } {
+priv fn lost_disk_comes_back(dir: str) needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported, std.Malformed } {
     let (head, history) = {
         let r = Repo.open(dir)?
         defer Repo.close(move r)
@@ -20,7 +20,7 @@ priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobS
     assert !std.sys.Fs.read(std.path.join(dir, "log"))?.is_empty()
 }
 
-priv fn two_servers_one_order(a_dir: str, b_dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported, std.Malformed } {
+priv fn two_servers_one_order(a_dir: str, b_dir: str) needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported, std.Malformed } {
     let a = Repo.open(a_dir)?
     defer Repo.close(move a)
     let b = Repo.open(b_dir)?
@@ -39,11 +39,11 @@ priv fn two_servers_one_order(a_dir: str, b_dir: str) needs { std.sys.Fs, std.sy
 }
 
 test "main, history and files come back from the stores after the local disk is lost" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.Mem } { lost_disk_comes_back("/r")? }
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.Mem } { lost_disk_comes_back("/r")? }
 }
 
 test "two servers on one store land in one order, and the one behind catches up first" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.Mem } { two_servers_one_order("/a", "/b")? }
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.Mem } { two_servers_one_order("/a", "/b")? }
 }
 
 priv const TEST_PG: str = "postgres://scion:scion-pg@127.0.0.1:15432/scion?sslmode=disable"
@@ -52,10 +52,10 @@ test "with the log in PostgreSQL, a lost local disk comes back and two servers s
     provide { std.sys.Host } {
         let run = "t${std.sys.Clock.wall().ns}"
         provide { LogStore.Pg(TEST_PG, "$run-lost") } {
-            provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } { lost_disk_comes_back("/r")? }
+            provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } { lost_disk_comes_back("/r")? }
         }
         provide { LogStore.Pg(TEST_PG, "$run-two") } {
-            provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } { two_servers_one_order("/a", "/b")? }
+            provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } { two_servers_one_order("/a", "/b")? }
         }
     }
 }
@@ -71,7 +71,7 @@ test "when PostgreSQL drops the connection, the write it broke fails and the nex
     provide { std.sys.Host } {
         let app = "scion-reconnect-${std.sys.Clock.wall().ns}"
         provide { LogStore.Pg("$TEST_PG&application_name=$app", app) } {
-            provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } {
+            provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } {
                 let r = Repo.open("/r")?
                 defer Repo.close(move r)
                 let first = r.land(edit(r, "", "a.txt", "one")?)?
@@ -99,12 +99,12 @@ priv fn shared_land(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs
     if fresh { assert l.head == (seen.first.get_cloned(d) ?? "") }
 }
 
-priv fn shared_step(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
+priv fn shared_step(r: Repo, mut t: std.Tape, mut seen: Seen) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
     if t.bool() { random_commit(r, mut t, mut seen)? } else { shared_land(r, mut t, mut seen)? }
 }
 
 test "two servers on one store, under random commits, landings and lost disks, agree on main" (seed: u64, mut t: std.Tape) {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.Mem } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.Mem } {
         let seen = Seen { revs: [""], drafts: [], first: Map.new() }
         let agreed = ""
         for session in 0..4 {
@@ -150,7 +150,7 @@ test "a log in PostgreSQL keeps working beside its format mark, and is refused o
     provide { std.sys.Host } {
         let repo = "t${std.sys.Clock.wall().ns}-format"
         provide { LogStore.Pg(TEST_PG, repo) } {
-            provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } { lost_disk_comes_back("/r")? }
+            provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } { lost_disk_comes_back("/r")? }
         }
         let _ = mark_format(repo, 2)?
         let why = try {
