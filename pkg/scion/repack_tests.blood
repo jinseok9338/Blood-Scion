@@ -226,3 +226,53 @@ test "main_versions reads each path's blobs newest first, from the derived tree 
         assert got == want
     }
 }
+
+test "a repack that returned survives a power cut: the next open serves the new pack" {
+    for seed in 0u64..8 {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            std.sys.Fs.make_dir_all("/r")?
+            let ids = {
+                let r = Repo.open("/r")?
+                defer Repo.close(move r)
+                land_versions(r, 4, false)?
+            }
+            let done = repack("/r")?
+            assert done.after < done.before
+            std.sim.Disk.crash(seed)
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            assert std.sys.Fs.read("/r/blobs.pack")?.len() == done.after
+            for n in 0..4 { assert r.get_blob(ids[n])? == version(n) }
+        }
+    }
+}
+
+/// After a repack of versions `0..n` of one path, puts a new version hinted at version `at`, and
+/// answers the hint's delta depth, the new blob's, and whether it reads back.
+priv fn put_after_repack(n: u64, at: u64) -> (u64, u64, bool)
+    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore }
+    fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported }
+{
+    let ids = {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_versions(r, n, true)?
+    }
+    let _ = repack("/r")?
+    let r = Repo.open("/r")?
+    defer Repo.close(move r)
+    let id = r.put_blob(version(100), ids[at])?
+    (depth_of(r, ids[at]), depth_of(r, id), r.get_blob(id)? == version(100))
+}
+
+test "a put hinted at a repacked blob as deep as a put may build on is stored whole, and one level up is a delta that deep" {
+    let cases: Vec<(u64, u64, u64, u64)> = [(31, 10, MAX_DELTA_DEPTH, 0), (32, 12, MAX_DELTA_DEPTH - 1, MAX_DELTA_DEPTH)]
+    for (n, at, deep, want) in cases {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            assert put_after_repack(n, at)? == (deep, want, true)
+        }
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.None } {
+            assert put_after_repack(n, at)? == (deep, want, true)
+        }
+    }
+}

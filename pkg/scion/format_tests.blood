@@ -81,3 +81,14 @@ test "the format line reads back as its number" {
     for n in [1u64, 2, 17] { assert parse_format(format_line(n)) == n }
     assert parse_format("scion repository format x") == 0
 }
+
+test "the format file a check wrote is still there after a power cut right after the check returns" {
+    for seed in 0u64..16 {
+        provide { std.sim.SimDisk(), std.sys.SimFs } {
+            let _ = writable("/r")?
+            std.sim.Disk.crash(seed)
+            assert std.sys.Fs.exists("/r/format")?
+            assert parse_format(std.bytes.to_str(std.sys.Fs.read("/r/format")?)?) == FORMAT
+        }
+    }
+}

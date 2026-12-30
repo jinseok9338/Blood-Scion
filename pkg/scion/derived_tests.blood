@@ -239,3 +239,27 @@ test "roots whose save returned survive a power cut" (seed: u64) {
         assert all_read_back(mut d)?
     }
 }
+
+test "a saved root whose top or fold node starts at its own end is refused and cut off" {
+    for bad in [0u64, 1] {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/d")?
+            let (r, end) = {
+                let d = Derived.open(writable("/d")?, 1)?
+                defer Derived.close(move d)
+                put_positions(mut d, 1, 4)?
+                (d.root(3)?, d.root(2)?.end)
+            }
+            let out = std.bytes.Bytes.with_capacity(ROOT_SIZE)
+            root_bytes(mut out, 3, Root { top: if bad == 0 { r.end } else { r.top }, fold: if bad == 1 { r.end } else { r.fold }, end: r.end, tag: r.tag })
+            let roots = std.sys.Fs.read("/d/derived.roots")?
+            let kept = roots.view_of()[0..DERIVED_HEAD + 2 * ROOT_SIZE].to_vec()
+            kept.append_copy(out.view_of().to_vec())
+            std.sys.Fs.write("/d/derived.roots", kept)?
+            let d = Derived.open(writable("/d")?, 1)?
+            defer Derived.close(move d)
+            assert d.len() == 2
+            assert d.end() == end
+        }
+    }
+}
