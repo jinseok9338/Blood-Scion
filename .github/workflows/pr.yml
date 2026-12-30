@@ -1,6 +1,6 @@
 name: pr
 
-# Checks that read the PR body run again when the body is edited.
+# Checks that read the PR title or body; they run again when either is edited.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
@@ -9,6 +9,17 @@ permissions:
   contents: read
 
 jobs:
+  pr-title:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          printf '%s\n' "$TITLE" | grep -qE '^(feat|fix|ci|docs|chore|refactor|test|perf)(\([^)]*\))?!?: ' || {
+            echo "PR title must start with feat:, fix:, ci:, docs:, chore:, refactor:, test: or perf: (add ! if it breaks clients)"
+            exit 1
+          }
+
   pr-body:
     runs-on: ubuntu-24.04
     steps:
