@@ -115,6 +115,9 @@ priv fn reads_agree(r: Repo, mut t: std.Tape, seen: Seen) -> bool needs { std.sy
         for path in ["a", "b", "A", "d/x", "d", "D/y"] {
             let got: Option<File> = try r.file_at(rev, path)
             if got != index_file(r, rev, path)? { return false }
+            let limit = t.pick(4) + 1
+            let want = r.state.with { mut s => [l.id.clone() for l in s.index.log(path, limit)] }
+            if [l.id.clone() for l in r.log(path, limit)?] != want { return false }
         }
         for prefix in ["", "a", "d", "D", "d/x"] {
             let all = r.state.with { mut s => let c = s.index.chain(rev)?; s.index.list(c, chain_changes(r.log, s, c)?, prefix) }
