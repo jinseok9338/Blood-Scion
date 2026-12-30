@@ -56,7 +56,7 @@ priv fn same_answers(mut d: Derived, x: Index, j: u64, paths: [str]) -> bool nee
         if d.file(top, path)? != x.at(path, pos) { return false }
     }
     for prefix in ["", "a", "A", "a/d1", "a/f1", "a-b", "b/d0/g1", "z", "d", "D"] {
-        if d.list(top, prefix)? != x.list(c, none, prefix) { return false }
+        if d.list(top, prefix, "", std.u64.MAX)? != x.list(c, none, prefix) { return false }
     }
     true
 }
@@ -101,8 +101,10 @@ test "a subtree left with one live file is still listed, and deleted files are n
         let two = d.grow(one, [Edit { pos: 2, change: Change { path: names[i].clone() } } for i in 20u64..39])?
         let want: Vec<str> = [names[i].clone() for i in 0u64..20]
         want.push(names[39].clone())
-        assert [f.path.clone() for f in d.list(two, "")?] == want
-        assert d.list(one, "")?.len() == 40
+        assert [f.path.clone() for f in d.list(two, "", "", 100)?] == want
+        assert d.list(one, "", "", 100)?.len() == 40
+        assert [f.path.clone() for f in d.list(two, "", names[17], 3)?] == [names[18].clone(), names[19].clone(), names[39].clone()]
+        assert d.list(two, "", names[39], 3)?.is_empty()
         assert d.changed(two, names[25], 5)? == [2u64, 1]
     }
 }

@@ -27,19 +27,97 @@ priv fn chain_changes(log: std.os.Fd, s: State, c: Chain) -> Vec<Vec<Change>> ne
     out
 }
 
+/// The derived tree a read at main position `base` starts from, and the changes of the main
+/// positions after that tree's root up to `base`, oldest first: from `pending` past the last
+/// root, from the log before it.
+priv fn base_layers(log: std.os.Fd, mut s: State, base: u64) -> (u64, Vec<Vec<Change>>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires base <= s.index.main.len() {
+    let every = s.tree.every()
+    let last = s.tree.len() * every
+    let j = std.num.min(base / every, s.tree.len())
+    let out: Vec<Vec<Change>> = []
+    for pos in j * every + 1..base + 1 {
+        if pos > last { out.push(s.pending[pos - last - 1].clone()) } else { out.push(read_set(log, s.index.main[pos - 1])?.changes.clone()) }
+    }
+    (s.tree.root(j)?.top, out)
+}
+
+/// The tree revision `rev` starts from, and the changes on top of it that make the revision,
+/// oldest first: main positions after the tree's root, then the revision's drafts.
+priv fn rev_layers(log: std.os.Fd, mut s: State, rev: str) -> (u64, Vec<Vec<Change>>) needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+    let c = s.index.chain(rev)?
+    let (top, layers) = base_layers(log, mut s, c.base)?
+    layers.append_move(chain_changes(log, s, c)?)
+    (top, layers)
+}
+
+/// `path` on main at position `base`. Up to the last root it is read from the root at or after
+/// `base`, stepping back over newer versions, so no changeset is read from the log; after it,
+/// from `pending` over the last root.
+priv fn main_file(mut s: State, base: u64, path: str) -> Option<File> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires base <= s.index.main.len() {
+    let every = s.tree.every()
+    let last = s.tree.len() * every
+    if base <= last {
+        let top = s.tree.root((base + every - 1) / every)?.top
+        return s.tree.file_at(top, path, base)?
+    }
+    let pos = base
+    while pos > last {
+        for ch in s.pending[pos - last - 1] {
+            if ch.path == path {
+                if ch.blob.is_empty() { return .None }
+                return .Some(File { path: path.clone(), blob: ch.blob.clone(), exec: ch.exec })
+            }
+        }
+        pos -= 1
+    }
+    let top = s.tree.root(s.tree.len())?.top
+    s.tree.file(top, path)?
+}
+
 pub fn Repo.file_at(r: Repo, rev: str, path: str) -> File needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
     r.state.with { mut s =>
         let c = s.index.chain(rev)?
-        let changes = chain_changes(r.log, s, c)?
-        s.index.file_at(c, changes, path)?
+        let layers = chain_changes(r.log, s, c)?
+        let i = layers.len()
+        let found: Option<Change> = .None
+        while i > 0 && found.is_none() {
+            i -= 1
+            for ch in layers[i] { if ch.path == path { found = .Some(ch.clone()) } }
+        }
+        if found is .Some(ch) {
+            if ch.blob.is_empty() { fail Missing { kind: .File, name: path.clone() } }
+            return File { path: path.clone(), blob: ch.blob.clone(), exec: ch.exec }
+        }
+        main_file(mut s, c.base, path)? ?? fail Missing { kind: .File, name: path.clone() }
     }
 }
 
+/// Every file of revision `rev` under `prefix`, as [[Repo.list_page]] pages them.
 pub fn Repo.list(r: Repo, rev: str, prefix: str) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+    r.list_page(rev, prefix, "", std.u64.MAX)?
+}
+
+/// The first `limit` files of revision `rev` that are `prefix` or lie under it as a directory,
+/// and sort after `after` ("" for from the first), in path order. Reads only that part of the
+/// tree, plus the changes on top of it.
+pub fn Repo.list_page(r: Repo, rev: str, prefix: str, after: str, limit: u64) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
     r.state.with { mut s =>
-        let c = s.index.chain(rev)?
-        let changes = chain_changes(r.log, s, c)?
-        s.index.list(c, changes, prefix)
+        let (top, layers) = rev_layers(r.log, mut s, rev)?
+        let over: std.SecureMap<str, Change> = std.SecureMap.with_key(s.index.key)
+        for set in layers {
+            for ch in set { if under(ch.path, prefix) && ch.path > after { over.insert(ch.path.clone(), ch.clone()) } }
+        }
+        let want = if limit > std.u64.MAX - over.len() { std.u64.MAX } else { limit + over.len() }
+        let out: Vec<File> = []
+        for f in move s.tree.list(top, prefix, after, want)? { if !over.contains(f.path) { out.push(f) } }
+        for path in over.keys_view() {
+            if over.get_view(path) is .Some(ch) {
+                if !ch.blob.is_empty() { out.push(File { path: path.clone(), blob: ch.blob.clone(), exec: ch.exec }) }
+            }
+        }
+        out.sort_by { a, b => a.path.cmp(b.path) }
+        out.truncate(std.num.min(limit, out.len()))
+        out
     }
 }
 
