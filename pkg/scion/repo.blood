@@ -62,15 +62,9 @@ priv fn replay(log: [u8], key: std.crypto.SipKey) -> (Index, u64, u64) fails { B
 }
 
 /// Copies a dropped log tail to `log.torn.<offset>` before cutting it, in case the disk went bad after a sync.
-pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen } {
+/// Refuses a repository in a newer format ([[check_format]]) before changing anything in it.
+pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
     std.sys.Fs.make_dir_all(std.path.join(dir, "blobs"))?
-    for kept in ["spool", "uploads"] {
-        let path = std.path.join(dir, kept)
-        if std.sys.Fs.exists(path)? { std.sys.Fs.remove_tree(path)? }
-        std.sys.Fs.make_dir_all(path)?
-    }
-    let stale = std.path.join(dir, REPACK_FILE)
-    if std.sys.Fs.exists(stale)? { std.sys.Fs.remove(stale)? }
     let path = std.path.join(dir, "log")
     let log = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move log)
@@ -78,6 +72,14 @@ pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore 
         std.sys.IoError { kind: .WouldBlock, .. } => fail AlreadyOpen { dir: dir.clone() },
         _ => ?,
     }
+    check_format(dir)?
+    for kept in ["spool", "uploads"] {
+        let scratch = std.path.join(dir, kept)
+        if std.sys.Fs.exists(scratch)? { std.sys.Fs.remove_tree(scratch)? }
+        std.sys.Fs.make_dir_all(scratch)?
+    }
+    let stale = std.path.join(dir, REPACK_FILE)
+    if std.sys.Fs.exists(stale)? { std.sys.Fs.remove(stale)? }
     let bytes = std.sys.Fs.read(path)?
     let key = std.crypto.SipKey.random()?
     let (index, end, count) = replay(bytes, key)?

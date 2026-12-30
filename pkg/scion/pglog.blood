@@ -6,9 +6,9 @@ namespace scion
 /// connection fails the call it broke as `Broken`; the next call connects again.
 pub layer LogStore.Pg(url: str, repo: str): LogStore
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
-    fails { Broken }
+    fails { Broken, Unsupported }
 {
-    let idle: Mutex<Vec<pg.Conn>> = pg_first(url)?
+    let idle: Mutex<Vec<pg.Conn>> = pg_first(url, repo)?
     defer pg_close_all(move idle)
 
     fn read_from(from: u64) -> Vec<Entry> fails { Broken } {
@@ -34,13 +34,14 @@ pub layer LogStore.Pg(url: str, repo: str): LogStore
     }
 }
 
-/// Connects once at start, so a wrong URL stops the server instead of failing its first write.
-priv fn pg_first(url: str) -> Mutex<Vec<pg.Conn>>
+/// Connects once at start, so a wrong URL stops the server instead of failing its first write,
+/// and a repository another server wrote in a newer format is refused before it is read.
+priv fn pg_first(url: str, repo: str) -> Mutex<Vec<pg.Conn>>
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
-    fails { Broken }
+    fails { Broken, Unsupported }
 {
     let c = pg_connect(url)?
-    let _ = pg_create_table(mut c) catch {
+    let _ = pg_prepare(mut c, repo) catch {
         e => {
             pg.Conn.close(move c)
             fail e
@@ -62,6 +63,23 @@ priv fn pg_create_table(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } fail
         let _ = pg_query(mut t, "SELECT pg_advisory_xact_lock(7239164183104655619)", [])?
         let _ = pg_exec(mut t, "CREATE TABLE IF NOT EXISTS scion_log (repo text NOT NULL, pos bigint NOT NULL, body text NOT NULL, PRIMARY KEY (repo, pos))", [])?
     }) catch { Broken { kind, at, detail } => fail Broken { kind, at, detail }, e => fail Broken { kind: .StoreFailed, detail: "postgres create table: ${std.text.show(e)}" } }
+}
+
+/// The table exists and `repo` is in a format this build reads.
+priv fn pg_prepare(mut c: pg.Conn, repo: str) needs { std.sys.Net, std.sys.Poll } fails { Broken, Unsupported } {
+    pg_create_table(mut c)?
+    pg_check_format(mut c, repo)?
+}
+
+/// Each format a server has used on `repo` is a row at position minus the format, so marking one
+/// needs only INSERT and the newest is the lowest position. Records sit at 0 and above.
+priv fn pg_check_format(mut c: pg.Conn, repo: str) needs { std.sys.Net, std.sys.Poll } fails { Broken, Unsupported } {
+    let _ = pg_exec(mut c, "INSERT INTO scion_log (repo, pos, body) VALUES ($$1, $$2::bigint, $$3) ON CONFLICT DO NOTHING", [pg.Param.text(repo), pg.Param.text("-$FORMAT"), pg.Param.text(format_line(FORMAT))])?
+    let rows = pg_query(mut c, "SELECT body FROM scion_log WHERE repo = $$1 AND pos < 0 ORDER BY pos LIMIT 1", [pg.Param.text(repo)])?
+    let cell: Option<Vec<u8>> = if rows.len() == 1 { rows[0][0].clone() } else { .None }
+    let text = std.bytes.to_str(cell ?? []) ?? ""
+    let found = parse_format(text)
+    if found == 0 || found > FORMAT { fail Unsupported { found: text.trim(), supported: FORMAT } }
 }
 
 /// How long one statement may run before PostgreSQL cancels it, so a lock held elsewhere cannot

@@ -1,0 +1,83 @@
+namespace scion
+
+/// What opening `dir` is refused with, or "" when it opens.
+priv fn refused_with(dir: str) -> str needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Broken } {
+    try {
+        Repo.close(move Repo.open(dir)?)
+        ""
+    } catch {
+        Unsupported { found, supported } => "unsupported:$found:$supported",
+        AlreadyOpen { dir: holder } => "open:$holder",
+        _ => ?,
+    }
+}
+
+test "a new repository is marked with the format this build writes" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        Repo.close(move Repo.open("/r")?)
+        assert std.bytes.to_str(std.sys.Fs.read("/r/format")?)? == "scion repository format 1\n"
+        assert !std.sys.Fs.exists("/r/format.new")?
+        assert refused_with("/r")? == ""
+    }
+}
+
+test "a repository from before formats were named opens with its history and is marked" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let head = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let v1 = r.land(edit(r, "", "f", "1")?)?
+            r.land(edit(r, v1, "f", "2")?)?
+        }
+        std.sys.Fs.remove("/r/format")?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.head() == head
+        assert text_at(r, "main", "f")? == "2"
+        assert parse_format(std.bytes.to_str(std.sys.Fs.read("/r/format")?)?) == FORMAT
+    }
+}
+
+test "a repository in a newer or unknown format is refused before anything in it changes" {
+    let cases: Vec<(str, str)> = [
+        ("scion repository format 2\n", "unsupported:scion repository format 2:1"),
+        ("scion repository format 0\n", "unsupported:scion repository format 0:1"),
+        ("something else\n", "unsupported:something else:1"),
+        ("", "unsupported::1"),
+    ]
+    for (line, want) in cases {
+        provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            {
+                let r = Repo.open("/r")?
+                defer Repo.close(move r)
+                let _ = r.land(edit(r, "", "f", "1")?)?
+            }
+            let log = std.sys.Fs.read("/r/log")?
+            log.push(200)
+            std.sys.Fs.write("/r/log", log)?
+            std.sys.Fs.write("/r/uploads/kept", [1])?
+            std.sys.Fs.write("/r/format", std.bytes.of_str(line))?
+            let pack = std.sys.Fs.read("/r/blobs.pack")?
+            assert refused_with("/r")? == want
+            assert std.sys.Fs.read("/r/log")? == log
+            assert std.sys.Fs.read("/r/blobs.pack")? == pack
+            assert torn_tails("/r")?.is_empty()
+            assert std.sys.Fs.exists("/r/uploads/kept")?
+        }
+    }
+}
+
+test "a second opener leaves the uploads of the process holding the repository alone" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        std.sys.Fs.write("/r/uploads/part", [7])?
+        assert refused_with("/r")? == "open:/r"
+        assert std.sys.Fs.read("/r/uploads/part")? == [7]
+    }
+}
+
+test "the format line reads back as its number" {
+    for n in [1u64, 2, 17] { assert parse_format(format_line(n)) == n }
+    assert parse_format("scion repository format x") == 0
+}

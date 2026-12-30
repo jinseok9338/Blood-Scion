@@ -119,26 +119,26 @@ priv layer RepackSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Rando
             defer Repo.close(move r)
             land_versions(r, 5, true)?
         } catch {
-            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | std.os.Errno { .. } =>
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } =>
                 fail std.sys.IoError { kind: .Invalid, path: "refused" },
             _ => ?,
         }
     }
     fn run() fails { std.sys.IoError } {
         let _ = repack("/r") catch {
-            Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
             _ => ?,
         }
     }
     fn verify() -> bool fails { std.sys.IoError } {
         every_version_reads() catch {
-            Invalid { .. } | Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | std.os.Errno { .. } => false,
+            Invalid { .. } | Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => false,
             _ => ?,
         }
     }
 }
 
-priv fn every_version_reads() -> bool needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Damaged, Broken, AlreadyOpen } {
+priv fn every_version_reads() -> bool needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported } {
     let r = Repo.open("/r")?
     defer Repo.close(move r)
     let lines = r.log("f", 10)?

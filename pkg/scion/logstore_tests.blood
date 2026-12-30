@@ -1,6 +1,6 @@
 namespace scion
 
-priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, std.Malformed } {
+priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported, std.Malformed } {
     let (head, history) = {
         let r = Repo.open(dir)?
         defer Repo.close(move r)
@@ -20,7 +20,7 @@ priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobS
     assert !std.sys.Fs.read(std.path.join(dir, "log"))?.is_empty()
 }
 
-priv fn two_servers_one_order(a_dir: str, b_dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, std.Malformed } {
+priv fn two_servers_one_order(a_dir: str, b_dir: str) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported, std.Malformed } {
     let a = Repo.open(a_dir)?
     defer Repo.close(move a)
     let b = Repo.open(b_dir)?
@@ -137,5 +137,28 @@ test "a log entry that would be refused on the way in stops the replay as a corr
         let x = Index.new(std.crypto.SipKey.random()?)
         let bad = Changeset { parent: "", author: "t", message: "", time: 0, changes: [Change { path: "../x" }] }
         assert try { x.apply(Entry { main: true, sets: [bad] }, 0)?; false } catch { Broken { kind, .. } => kind == .CorruptLog }
+    }
+}
+
+priv fn mark_format(repo: str, n: u64) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+    let c = pg.connect(pg.Config.from_url(TEST_PG)?)?
+    defer pg.Conn.close(move c)
+    c.exec("INSERT INTO scion_log (repo, pos, body) VALUES ($$1, $$2::bigint, $$3)", [pg.Param.text(repo), pg.Param.text("-$n"), pg.Param.text(format_line(n))], 0, pg.PrepareMode.None)?
+}
+
+test "a log in PostgreSQL keeps working beside its format mark, and is refused once a newer server marks it" {
+    provide { std.sys.Host } {
+        let repo = "t${std.sys.Clock.wall().ns}-format"
+        provide { LogStore.Pg(TEST_PG, repo) } {
+            provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } { lost_disk_comes_back("/r")? }
+        }
+        let _ = mark_format(repo, 2)?
+        let why = try {
+            provide { LogStore.Pg(TEST_PG, repo) } { "" }
+        } catch {
+            Unsupported { found, supported } => "$found:$supported",
+            _ => ?,
+        }
+        assert why == "scion repository format 2:1"
     }
 }

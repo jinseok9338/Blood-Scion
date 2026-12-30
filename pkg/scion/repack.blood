@@ -32,7 +32,7 @@ priv struct Rewrite {
 /// its records as first written.
 pub fn repack(dir: str) -> Repacked
     needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore }
-    fails { std.sys.IoError, std.os.Errno, Damaged, Broken, AlreadyOpen }
+    fails { std.sys.IoError, std.os.Errno, Damaged, Broken, AlreadyOpen, Unsupported }
 {
     let r = Repo.open(dir)?
     defer Repo.close(move r)
