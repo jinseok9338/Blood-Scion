@@ -5,7 +5,9 @@ For each changed line it makes small mutants (drop a call statement such as a sy
 make an if condition false, flip a comparison, swap && and ||, move a bound by one, flip a
 boolean). On a fn line only its requires/ensures clauses are mutated, and only to be stricter.
 Each runs in its own copy of the tree, several at once, through blood check,
-scripts/check-contracts.sh, then the file's own tests (`blood test <file>`: its *_tests.blood and
+scripts/check-contracts.sh, then the few tests that reach the line and whose names share the most
+words with it and its function (test names say what they check, so these are the likeliest to
+catch it, and they run in seconds), then the file's own tests (`blood test <file>`: its *_tests.blood and
 its direct callers' tests), then every test that reaches the function the line is in (every test
 that reaches the file when the line is outside a function). A mutant any of them refuses is killed.
 A mutant that passes them all survived. So did one that no step refuses within the time a mutant
@@ -178,10 +180,40 @@ def copy_tree(dest):
             shutil.copy2(os.path.join(ROOT, f), os.path.join(dest, f))
 
 
+FOCUS = 6
+COMMON = {"self", "true", "false", "fail", "return", "catch", "with", "move", "else", "some", "none", "main", "clone", "push", "scion", "from", "that", "this", "each"}
+
+
+def words(text):
+    """The first four letters of each word of four or more letters in `text`, identifiers split at _ . and case."""
+    split = re.sub(r"[_.]", " ", re.sub(r"([a-z])([A-Z])", r"\1 \2", text)).lower()
+    return {w[:4] for w in re.findall(r"[a-z]{4,}", split)} - {c[:4] for c in COMMON}
+
+
+def focused(m, listing):
+    """From a `blood test --list` of the tests that reach `m`, the FOCUS whose names share the most
+    words with the mutated line and its function's name, nearest first on a tie."""
+    key = words(m["old"] + " " + (m["fn"] or "").split(".")[-1])
+    rows = []
+    for l in listing.splitlines():
+        hit = re.match(r"^(\S.*) \(depth (\d+),", l)
+        if hit and key & words(hit.group(1)):
+            rows.append((-len(key & words(hit.group(1))), int(hit.group(2)), hit.group(1)))
+    return [name for _, _, name in sorted(rows)[:FOCUS]]
+
+
 def judge(m, tree, took, each):
     """Why the mutant `m` is killed in `tree`, or None when nothing refused it within `each` seconds.
     Appends each step's seconds to `took`."""
     end = time.time() + each
+
+    def listed(cmd):
+        t = time.time()
+        code, out = run(cmd, tree, end - t)
+        took.append(f"list {time.time() - t:.0f}s")
+        if code is None:
+            raise TimeoutError
+        return out
 
     def step(name, cmd):
         t = time.time()
@@ -201,9 +233,12 @@ def judge(m, tree, took, each):
             return "killed by blood check"
         if step("contracts", ["./scripts/check-contracts.sh"]):
             return "killed by check-contracts"
+        target = [m["fn"]] if m["fn"] else ["--all-reaching", m["path"]]
+        near = focused(m, listed(["blood", "test", "--list", *target]))
+        if near and step("focused tests", ["blood", "test", "-x", *near]):
+            return "killed by the focused tests"
         if step("file tests", ["blood", "test", "-x", m["path"]]):
             return "killed by the file's tests"
-        target = [m["fn"]] if m["fn"] else ["--all-reaching", m["path"]]
         if step("reaching tests", ["blood", "test", "-x", *target]):
             return "killed by the tests that reach it"
         return None
