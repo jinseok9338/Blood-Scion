@@ -19,7 +19,7 @@ priv fn case_path(p: u64) -> str requires p < MODEL_PATHS {
 /// What main shows from outside: how many changesets it holds, and for each of [[case_path]]
 /// its blob (0 for none, else the text it was put as) and the last position that changed it.
 @derive(Eq, Hash, Show)
-priv struct Shown {
+priv struct Observed {
     priv len: u64
     priv blobs: Vec<u8>
     priv last: Vec<u64>
@@ -67,18 +67,18 @@ priv fn clashes(blobs: [u8]) -> bool {
     false
 }
 
-impl verify.Model<Shown, Act> for MainModel {
-    fn init(_m: Self, mut out: Vec<Shown>) {
-        out.push(Shown { len: 0, blobs: [0u8 for _ in 0..MODEL_PATHS], last: [0u64 for _ in 0..MODEL_PATHS] })
+impl verify.Model<Observed, Act> for MainModel {
+    fn init(_m: Self, mut out: Vec<Observed>) {
+        out.push(Observed { len: 0, blobs: [0u8 for _ in 0..MODEL_PATHS], last: [0u64 for _ in 0..MODEL_PATHS] })
     }
-    fn actions(_m: Self, _s: Shown, mut out: Vec<Act>) {
+    fn actions(_m: Self, _s: Observed, mut out: Vec<Act>) {
         out.push(Act { restart: true, back: 0, changes: [] })
         for c in 0u8..9 {
             for back in 0u64..2 { out.push(Act { restart: false, back, changes: [c] }) }
         }
         out.push(Act { restart: false, back: 0, changes: [1u8, 4] })
     }
-    fn step(_m: Self, s: Shown, a: Act) -> Option<Shown> {
+    fn step(_m: Self, s: Observed, a: Act) -> Option<Observed> {
         if a.restart { return .Some(s.clone()) }
         if a.back > s.len || s.len == MODEL_MAIN { return .None }
         let base = s.len - a.back
@@ -111,16 +111,16 @@ impl verify.Named<Act> for MainModel {
 /// that replay showed for `observe`.
 priv struct MainSut {
     priv acts: Vec<Act>
-    priv seen: Shown
+    priv seen: Observed
 }
 
 /// What no repository shows: answers for a step that failed in a way the model has no word for.
-priv fn broken_shown() -> Shown { Shown { len: std.u64.MAX, blobs: [], last: [] } }
+priv fn broken_observed() -> Observed { Observed { len: std.u64.MAX, blobs: [], last: [] } }
 
-impl verify.Sut<Shown, Act> for MainSut {
+impl verify.Sut<Observed, Act> for MainSut {
     fn reset(mut sut: Self) {
         sut.acts = []
-        sut.seen = run_acts([]) ?? broken_shown()
+        sut.seen = run_acts([]) ?? broken_observed()
     }
     fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
         let trial = sut.acts.clone()
@@ -129,15 +129,15 @@ impl verify.Sut<Shown, Act> for MainSut {
         sut.acts = trial
         sut.seen = seen
     }
-    fn observe(sut: Self) -> Shown { sut.seen.clone() }
+    fn observe(sut: Self) -> Observed { sut.seen.clone() }
 }
 
 /// Main after `acts` on a fresh repository with a root every two positions; `.None` when the
 /// last action is refused.
-priv fn run_acts(acts: [Act]) -> Option<Shown> {
+priv fn run_acts(acts: [Act]) -> Option<Observed> {
     provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Squeeze.Here } {
-        let got: Option<Option<Shown>> = try { sessions(acts)? }
-        got ?? .Some(broken_shown())
+        let got: Option<Option<Observed>> = try { sessions(acts)? }
+        got ?? .Some(broken_observed())
     }
 }
 
@@ -149,13 +149,13 @@ priv layer Squeeze.Here: Squeeze {
     fn write(_fd: std.os.Fd, _at: u64, _base: [Stored], _bytes: [u8]) -> u64 fails { std.sys.IoError, Damaged, Broken } { fail Broken { kind: .WriteFailed } }
 }
 
-priv fn sessions(acts: [Act]) -> Option<Shown> needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported, Invalid, Missing, Damaged } {
+priv fn sessions(acts: [Act]) -> Option<Observed> needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported, Invalid, Missing, Damaged } {
     let from: u64 = 0
     loop {
         let r = Repo.open_with("/r", 2)?
         defer Repo.close(move r)
         while from < acts.len() && !acts[from].restart {
-            if !land_act(r, acts[from], from)? { return if from + 1 == acts.len() { .None } else { .Some(broken_shown()) } }
+            if !land_act(r, acts[from], from)? { return if from + 1 == acts.len() { .None } else { .Some(broken_observed()) } }
             from += 1
         }
         if from == acts.len() { return .Some(shown(r)?) }
@@ -179,10 +179,10 @@ priv fn land_act(r: Repo, a: Act, n: u64) -> bool needs { Squeeze, std.sys.Fs, B
 
 /// What `r` shows of main: its length, and for each path its blob from the listing (checked
 /// against `file_at`) and the last position its log names.
-priv fn shown(r: Repo) -> Shown needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+priv fn shown(r: Repo) -> Observed needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
     let ids = [l.id.clone() for l in r.log("", 1000)?]
     let listed = r.list("main", "")?
-    let out = Shown { len: ids.len(), blobs: [], last: [] }
+    let out = Observed { len: ids.len(), blobs: [], last: [] }
     for p in 0..MODEL_PATHS {
         let path = case_path(p)
         let blob: u8 = 0
@@ -190,7 +190,7 @@ priv fn shown(r: Repo) -> Shown needs { std.sys.Fs } fails { std.sys.IoError, Mi
             if f.path == path { blob = if f.blob == hex_id(std.bytes.of_str("1")) { 1 } else { 2 } }
         }
         let read: Option<File> = try r.file_at("main", path)
-        if (blob != 0) != read.is_some() { return broken_shown() }
+        if (blob != 0) != read.is_some() { return broken_observed() }
         out.blobs.push(blob)
         let log = r.log(path, 1)?
         let back = 0
@@ -201,9 +201,9 @@ priv fn shown(r: Repo) -> Shown needs { std.sys.Fs } fails { std.sys.IoError, Mi
 }
 
 test "main conforms to its model across landings, refusals and restarts, every reachable step" {
-    let sp = verify.spec<MainModel, Shown, Act>(MainModel {})
+    let sp = verify.spec<MainModel, Observed, Act>(MainModel {})
     let found = sp.try_explore(.{ name: "main" })
     found.verdict.assert_proved()
-    let sut = MainSut { acts: [], seen: run_acts([]) ?? broken_shown() }
+    let sut = MainSut { acts: [], seen: run_acts([]) ?? broken_observed() }
     sp.try_conform(found.space, mut sut, .{ name: "main" }).assert_ok()
 }

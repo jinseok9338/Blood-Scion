@@ -100,11 +100,11 @@ pub struct Landed {
     pub landed: Vec<Landing>
 }
 
-/// Oldest first. Landed parents count too, so a repeated land answers the same.
-pub fn Index.landings(x: Index, id: str) -> Vec<Landing> fails { Missing } {
+/// Oldest first, as `v` sees them. Landed parents count too, so a repeated land answers the same.
+pub fn Index.landings(x: Index, id: str, v: Shown) -> Vec<Landing> fails { Missing } {
     let out: Vec<Landing> = []
-    for d in x.chain(id)?.drafts {
-        if x.landed_at(d) is .Some(pos) { out.push(Landing { draft: d.clone(), id: x.main_ids.id(pos) }) }
+    for d in x.chain_in(id, v)?.drafts {
+        if x.landed_at(d) is .Some(pos) && pos <= v.main { out.push(Landing { draft: d.clone(), id: x.main_ids.id(pos) }) }
     }
     out
 }

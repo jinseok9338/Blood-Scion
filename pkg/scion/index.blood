@@ -85,7 +85,10 @@ pub struct Chain {
     priv drafts: Vec<str>
 }
 
-pub fn Index.chain(x: Index, rev: str) -> Chain fails { Missing } {
+pub fn Index.chain(x: Index, rev: str) -> Chain fails { Missing } { x.chain_in(rev, x.whole())? }
+
+/// [[Index.chain]] as `v` sees it: main up to `v.main`, and drafts whose record starts before `v.end`.
+pub fn Index.chain_in(x: Index, rev: str, v: Shown) -> Chain fails { Missing } {
     let drafts: Vec<str> = []
     let at = rev.clone()
     loop {
@@ -95,15 +98,20 @@ pub fn Index.chain(x: Index, rev: str) -> Chain fails { Missing } {
         }
         if at == "main" {
             drafts.reverse()
-            return Chain { base: x.main.len(), drafts }
+            return Chain { base: v.main, drafts }
         }
-        if x.main_ids.find(at) is .Some(pos) {
+        if x.main_ids.find(at) is .Some(pos) && pos <= v.main {
             drafts.reverse()
             return Chain { base: pos, drafts }
         }
         let .Some(d) = x.drafts.get_view(at) else {
             fail Missing { kind: .Revision, name: rev.clone() }
         }
+        let written = match d {
+            .Open { place, .. } => place.at,
+            .Landed { pos, .. } => x.main[pos - 1].at,
+        }
+        if written >= v.end { fail Missing { kind: .Revision, name: rev.clone() } }
         let up = match d {
             .Open { c, .. } => c.parent.clone(),
             .Landed { up: .Draft { id }, .. } => id.clone(),
