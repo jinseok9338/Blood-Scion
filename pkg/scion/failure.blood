@@ -8,7 +8,7 @@ pub struct Invalid {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds }
+pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles }
 
 /// The revision or file named does not exist. Answers 404.
 pub struct Missing {
@@ -79,6 +79,7 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
         .LongMessage => "message is over $MAX_MESSAGE bytes",
         .TooManyUploads => "$MAX_UPLOADS uploads are open, finish one or try again after a restart",
         .TooManyIds => "more than $BATCH_IDS ids in one request",
+        .TooManyFiles => "more than $LIST_PAGE files, ask for them in pages with limit and after",
         .WrongOffset => "the part does not start where the upload ends; GET /uploads/{id} gives its size",
     }
     Problem { error: "invalid", why, paths: e.paths.clone() }

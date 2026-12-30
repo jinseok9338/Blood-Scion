@@ -14,8 +14,28 @@ pub fn clone(api: scion.Api.Http.Client, dir: str) needs { http.Call, std.sys.Fs
 /// The files of revision `rev`, refused when the server names a path that could leave the
 /// working copy or a blob that is not an id: what the server says is checked here, once.
 pub fn listed(api: scion.Api.Http.Client, rev: str) -> Vec<scion.File> needs { http.Call } fails { http.ClientError, Refused } {
-    let files = api.list(rev, .None)?
-    check_listed(files)?
+    listed_by(api, rev, scion.LIST_PAGE)?
+}
+
+/// `listed`, asking for at most `per_page` files at a time. Pages must go on in path order, so
+/// every request moves forward.
+pub fn listed_by(api: scion.Api.Http.Client, rev: str, per_page: u64) -> Vec<scion.File>
+    needs { http.Call }
+    fails { http.ClientError, Refused }
+    requires per_page >= 1 && per_page <= scion.LIST_PAGE
+{
+    let files: Vec<scion.File> = []
+    let last = ""
+    while true {
+        let page = api.list(rev, .None, if last.is_empty() { .None } else { .Some(last.clone()) }, .Some(per_page))?
+        check_listed(page)?
+        for f in page {
+            if f.path <= last { fail Refused { kind: .BadListing, name: f.path.clone() } }
+            last = f.path.clone()
+            files.push(f.clone())
+        }
+        if page.len() < per_page { break }
+    }
     files
 }
 

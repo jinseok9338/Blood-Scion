@@ -53,7 +53,7 @@ test "a deletion is committed as a change with no blob" {
         clone(api, "/w")?
         std.sys.Fs.remove("/w/a.txt")?
         let draft = commit("/w", "drop a", "ada", 1)?
-        assert [f.path.clone() for f in api.list(draft, .None)?] == ["b.txt"]
+        assert [f.path.clone() for f in api.list(draft, .None, .None, .None)?] == ["b.txt"]
     }
 }
 
