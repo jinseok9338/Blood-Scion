@@ -36,6 +36,18 @@
 - 계약은 일반 함수와 `T.f` 메서드에만 붙고 service·layer 연산에는 못 붙는다. 그래서 layer 는 얇게 둔다: 일은 계약이 붙는 함수(`Repo`, `Index`)가 하고, layer 연산(`scion.server.Live`)은 실패를 응답으로 바꾸기만 한다. 그 변환은 `fails` 가 컴파일 시점에, 경계 전체는 API 테스트가 지킨다.
 - 여러 단계에 걸친 불변식은 `pkg/verify` 모델로 지킨다. land·commit·재시작의 명세는 `core_model_tests.blood` 의 `CoreModel` 이다: 인덱스는 `conform` 으로 모든 상태와 간선을, 디스크의 `Repo` 는 모든 상태에 이르는 경로와 긴 무작위 실행을 모델과 맞춰 본다(`core_repo_tests.blood`). land 규칙을 바꾸는 PR 은 모델을 먼저 고친다.
 
+### Entry values in ensures (until Blood has old())
+
+- Blood 0.0.26 의 `ensures` 에는 `old(e)` 가 없다(Blood 에 기능 요청 예정, 올리면 링크를 단다). 그래서 "뒤로 가지 않는다"·"정확히 n 만큼 는다" 는 들어올 때의 값을 인자 `start` 로 받는 `priv` 일꾼 `<이름>_from` 에 적는다. `requires start == <필드>` 가 그 값이 들어올 때의 값임을, `ensures` 가 나갈 때의 값을 지킨다. 공개 함수는 시그니처를 그대로 두고 값을 읽어 일꾼을 부르기만 한다.
+
+  ```blood
+  pub fn Log.append(mut l: Log, n: u64) { let start = l.end; l.append_from(n, start) }
+  priv fn Log.append_from(mut l: Log, n: u64, start: u64) requires start == l.end ensures { _ => l.end == start + n } { l.end = l.end + n }
+  ```
+
+- 새 단조 갱신(끝·위치·개수가 늘기만 하는 필드)은 이 모양으로 쓴다. 이미 `priv` 인 함수는 일꾼 없이 `start` 인자와 `ensures` 만 더한다. 일꾼의 몸통에서 갱신을 바꾼 변이(`+= 0`, `push` 지우기)가 그 계약으로 잡히는 것을 PR 본문에 보인다.
+- 지금 있는 것(`feat/entry-value-contracts`): `repo.blood` `append_from`(로그 끝·레코드 수), `index.blood` `Index.apply_from`(main 위치), `derived.blood` `Derived.push_root_from`(루트 수), `pack.blood` `Repo.note_packed`(pack 끝). Blood 가 `old()` 를 내면 일꾼을 공개 함수로 다시 합치고 `start` 를 `old(..)` 로 바꾼다.
+
 ## 파일과 폴더
 
 - `.blood` 파일 하나는 300줄 이하(`scripts/check-size.sh`, CI 가 검사). 넘기 전에 코드가 이미 나뉘는 자리에서 자른다. 예: 판정(`land.blood`)과 인덱스 유지(`index.blood`). `priv` 메서드는 파일 밖에서 못 부르므로, 그것을 쓰는 함수와 같이 옮긴다.
