@@ -119,16 +119,30 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
         }
     }
 
-    fn list(rev: str, prefix: Option<str>) -> Vec<scion.File> fails { http.Answered } {
+    fn list(rev: str, prefix: Option<str>, after: Option<str>, limit: Option<u64>) -> Vec<scion.File> fails { http.Answered } {
         fresh(repo, "list")?
-        repo.list(rev, prefix ?? "") catch {
+        let files = repo.list(rev, prefix ?? "") catch {
             scion.Missing { kind, name } => fail answer("list", 404, scion.Missing { kind, name }.problem()),
             scion.Broken { kind, at, detail } => fail answer_broken("list", kind, at, detail),
             std.sys.IoError { kind, path } => fail internal("list", "${std.text.show(kind)} $path"),
         }
+        if after.is_none() && limit.is_none() && files.len() > scion.LIST_PAGE {
+            fail answer("list", 400, scion.Invalid { kind: .TooManyFiles }.problem())
+        }
+        page(files, after ?? "", std.num.max(1, std.num.min(limit ?? scion.LIST_PAGE, scion.LIST_PAGE)))
     }
 
     fn llms() -> http.Response { http.Response.text(200, llms_txt()) }
+}
+
+/// The first `limit` of `files`, sorted by path, whose path sorts after `after`.
+priv fn page(files: [scion.File], after: str, limit: u64) -> Vec<scion.File>
+    requires limit >= 1 && limit <= scion.LIST_PAGE
+    ensures { r => r.len() <= limit }
+{
+    let from: u64 = 0
+    while from < files.len() && files[from].path <= after { from += 1 }
+    files[from..std.num.min(from + limit, files.len())].to_vec()
 }
 
 /// A refusal (4xx) or failure (5xx) answered to the client, also recorded in the [[Audit]] log.

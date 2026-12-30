@@ -50,7 +50,7 @@ priv layer HttpSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random 
             provide { scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
                 let api = scion.Api.Http.Client { base: "http://local" }
                 let n = api.log(.None, .None)?.len()
-                let files = api.list("main", .None)?
+                let files = api.list("main", .None, .None, .None)?
                 let fine = files.len() == (if n == 3 { 2 } else { std.num.min(n, 1) })
                 for f in files {
                     let want = if f.path == "f" && n == 1 { "1" } else { "2" }

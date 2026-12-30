@@ -128,3 +128,16 @@ test "a listing naming a path outside the working copy or a blob that is not an 
 test "ids from the server are shortened to 12 characters only when they are longer" {
     for (id, want) in [(std.text.repeat("a", 64), std.text.repeat("a", 12)), ("abc", "abc"), ("", "")] { assert short(id) == want }
 }
+
+test "a listing asked for in pages of any size is the whole listing" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        for i in 0..t.pick(12) + 1 {
+            let dir = t.pick(3)
+            scn.seed(api, "d$dir/f$i", "$i")?
+        }
+        let head = api.head()?
+        let whole = api.list(head, .None, .None, .None)?
+        assert listed_by(api, head, t.pick(whole.len() + 2) + 1)? == whole
+    }
+}

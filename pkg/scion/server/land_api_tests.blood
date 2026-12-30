@@ -63,8 +63,8 @@ test "files and listings read any revision over HTTP, and unknown ones are 404" 
         let draft = draft_over_http(api, v1, "src/b.txt", "two")?
         let f = api.file("main", "src/a.txt")?
         assert api.get_blob(f.blob)? == std.bytes.of_str("one")
-        assert [x.path.clone() for x in api.list(draft, .Some("src"))?] == ["src/a.txt", "src/b.txt"]
-        assert api.list("main", .None)?.len() == 1
+        assert [x.path.clone() for x in api.list(draft, .Some("src"), .None, .None)?] == ["src/a.txt", "src/b.txt"]
+        assert api.list("main", .None, .None, .None)?.len() == 1
         assert http.call(.Get, "/files/main/src/b.txt").status == 404
         assert http.call(.Get, "/files/nope/src/a.txt").status == 404
         assert http.call(.Get, "/list/nope").status == 404
