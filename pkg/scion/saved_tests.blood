@@ -17,7 +17,7 @@ test "a log synced as dirty keeps its bytes through a crash, and the proof names
             defer std.sys.Fs.close_quiet(move log)
             names_durable()?
             let _ = std.sys.Fs.write_at(log, 0, [7u8, 7, 7])?
-            let p = scion.saved.log_synced(scion.durable.sync(log, Shown { main: 5, end: 0 })?)
+            let p = scion.saved.sync_log(log, 5)?
             assert p.main() == 5
             scion.saved.unused(move p)
         }
@@ -39,7 +39,7 @@ test "after ordered saves a crash keeps no roots without their nodes, and no lat
             defer std.sys.Fs.close_quiet(move roots)
             names_durable()?
             let _ = std.sys.Fs.write_at(pack, 0, [1u8, 2, 3, 4])?
-            let nodes = scion.saved.order_nodes(pack, 4, scion.saved.log_synced(scion.durable.sync(log, Shown { main: 1, end: 0 })?))?
+            let nodes = scion.saved.order_nodes(pack, 4, scion.saved.sync_log(log, 1)?)?
             defer scion.saved.written(move nodes)
             assert nodes.end() == 4
             scion.saved.put_roots(roots, 0, [9u8, 9], 4, nodes)?

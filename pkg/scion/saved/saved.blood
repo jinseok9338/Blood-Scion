@@ -1,17 +1,19 @@
-/// Proofs of what is on disk before derived data that depends on it is saved. Only this file
-/// builds them, and they are linear, so each is spent once and the order of saves is the order
-/// of the calls that need them.
+/// Proofs of what is on disk before derived data that depends on it is saved. Only this package
+/// builds them (Blood seals a struct to its package and namespace, not its file), and they are
+/// linear, so each is spent once and the order of saves is the order of the calls that need them.
 namespace scion.saved
 
-/// The log is on disk through its first `main` positions on main. Only [[log_synced]] makes one.
+/// The log is on disk through its first `main` positions on main. Only [[sync_log]] makes one.
 pub linear struct LogSynced {
     priv main: u64
 }
 
-/// That main's positions up to where `synced` was taken are on disk: only
-/// [[scion.durable.sync]] builds a `Synced` with anything in it, after the sync returned.
-pub fn log_synced(synced: scion.durable.Synced) -> LogSynced {
-    LogSynced { main: synced.upto().main }
+/// Syncs `log` and only then answers that main's first `main` positions are on disk. The
+/// repository calls it through [[scion.durable.sync]], so one sync proves the log to reads and to
+/// derived saves.
+pub fn sync_log(log: std.os.Fd, main: u64) -> LogSynced needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.sync(log, std.os.SyncMode.Stable)?
+    LogSynced { main }
 }
 
 /// Main positions the log holds on disk.

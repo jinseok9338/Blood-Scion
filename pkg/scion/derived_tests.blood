@@ -5,7 +5,7 @@ priv fn logged(main: u64) -> scion.saved.LogSynced needs { std.sys.Fs } fails { 
     std.sys.Fs.make_dir_all("/proof")?
     let log = std.sys.Fs.open("/proof/log", std.sys.OpenHow.ReadWriteCreate)?
     defer std.sys.Fs.close_quiet(move log)
-    scion.saved.log_synced(scion.durable.sync(log, Shown { main: main, end: 0 })?)
+    scion.saved.sync_log(log, main)?
 }
 
 /// The proof that `dir` is held, as a repository open on it would have it. The test's own file
