@@ -25,7 +25,6 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
         }
     }
 
-    // shortcut: a blob sent here is held whole in memory, so clients send blobs over UPLOAD_PART through /uploads; cap this route at UPLOAD_PART once every client does.
     fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered } {
         repo.put_blob(data, base ?? "") catch {
             scion.Invalid { kind, paths } => fail answer("put_blob", 400, scion.Invalid { kind, paths }.problem()),

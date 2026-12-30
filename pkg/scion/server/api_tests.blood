@@ -86,9 +86,11 @@ test "a malformed blob id is a 400 with the reason and an unknown one is a 404" 
     }
 }
 
-test "the upload limit on the route is the repository's blob limit" {
-    let ep = scion.Api.Http.contract().find("put_blob") ?? fail std.NotFound {}
-    assert ep.max_body == .Some(scion.MAX_BLOB)
+test "PUT /blobs and an upload part each take at most one part, the size send_blob splits at" {
+    for op in ["put_blob", "upload_part"] {
+        let ep = scion.Api.Http.contract().find(op) ?? fail std.NotFound {}
+        assert ep.max_body == .Some(scion.UPLOAD_PART)
+    }
 }
 
 test "a blob corrupted on disk is a server error, not the caller's" {
@@ -119,6 +121,16 @@ test "a blob over one part goes up in parts over HTTP and is stored under the ha
         let bytes: Vec<u8> = [(i % 253).to_u8() for i in 0..scion.UPLOAD_PART + 1]
         let blob = scion.send_blob(api, bytes, .None)?
         assert blob == scion.hex_id(bytes)
+    }
+}
+
+test "a blob over 8 MiB sent in one PUT /blobs is refused before the server reads it" {
+    provide { std.sys.MemFs, std.sys.Random.Live, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let api = scion.Api.Http.Client { base: "http://local" }
+        let big: Vec<u8> = [0u8 for _ in 0..scion.UPLOAD_PART + 1]
+        assert try { let _ = api.put_blob(big, .None)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? } == 413
+        let whole: Vec<u8> = [0u8 for _ in 0..scion.UPLOAD_PART]
+        assert api.put_blob(whole, .None)? == scion.hex_id(whole)
     }
 }
 
