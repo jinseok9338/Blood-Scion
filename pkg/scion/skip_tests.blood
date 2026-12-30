@@ -47,7 +47,7 @@ test "a thousand versions of one file each read back through at most log2 deltas
         put_versions(r, mut ids, 0, 1000)?
         let deepest = r.state.with { mut s => {
             let most: u64 = 0
-            for id in ids { most = std.num.max(most, (s.packed.get_cloned(id) ?? PackEntry { offset: 0, len: 0, base: "", depth: 99 }).depth) }
+            for id in ids { most = std.num.max(most, (packed_entry(s, id)? ?? PackEntry { offset: 0, len: 0, base: "", depth: 99 }).depth) }
             most
         } }
         assert deepest <= 9

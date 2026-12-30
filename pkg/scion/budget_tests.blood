@@ -1,6 +1,6 @@
 namespace scion
 
-/// Measured at 20 allocations on the repository below.
+/// Measured at 21 allocations on the repository below, with its blob table on disk.
 @budget(max_heap_allocs: 25)
 priv fn put_blob_in_budget(r: Repo, bytes: [u8]) -> str needs { Squeeze, std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
     r.put_blob(bytes, "")?

@@ -101,12 +101,12 @@ test "a blob stored as a delta reads back whole, before and after a restart, and
             before = std.sys.Fs.read("/r/blobs.pack")?.len()
             for n in 1..30 { ids.push(r.put_blob(version(n), ids[ids.len() - 1])?) }
             for n in 0..30 { assert r.get_blob(ids[n])? == version(n) }
-            assert r.state.with { mut s => s.packed.get_cloned(ids[1]) }.is_some()
+            assert r.state.with { mut s => packed_entry(s, ids[1])? }.is_some()
         }
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         for n in 0..30 { assert r.get_blob(ids[n])? == version(n) }
-        let depths = r.state.with { mut s => [(s.packed.get_cloned(id) ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }).depth for id in ids] }
+        let depths = r.state.with { mut s => [(packed_entry(s, id)? ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }).depth for id in ids] }
         for n in 0..30 { assert depths[n] == ones(n) }
         let grown = std.sys.Fs.read("/r/blobs.pack")?.len() - before
         assert grown < 29 * before / 4
@@ -217,7 +217,7 @@ test "a blob over one compression piece whose delta is no smaller is stored whol
         let a = r.put_blob(unrelated("a", CHUNK + 4096), "")?
         let bytes = unrelated("b", CHUNK + 4096)
         let b = r.put_blob(bytes, a)?
-        let entry = r.state.with { mut s => s.packed.get_cloned(b) } ?? PackEntry { offset: 0, len: 0, base: "missing", depth: 99 }
+        let entry = r.state.with { mut s => packed_entry(s, b)? } ?? PackEntry { offset: 0, len: 0, base: "missing", depth: 99 }
         assert entry.base == "" && entry.depth == 0
         assert r.get_blob(b)? == bytes
     }

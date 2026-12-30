@@ -68,15 +68,15 @@ pub fn read_pack_header(head: [u8]) -> Option<RecordHead> {
 /// bit cleared, which lies on the delta chain of version `n - 1`, so a read undoes at most
 /// log2(n) deltas. `hint` is version `n - 1`. Answers `n` and the blob to delta from, read only
 /// from what the pack records: the same pack and hint give the same answer after any restart.
-priv fn skip_base(s: State, hint: str) -> (u64, str) {
-    let .Some(h) = s.packed.get_cloned(hint) else { return (0, "") }
+priv fn skip_base(s: State, hint: str) -> (u64, str) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires is_id(hint) {
+    let .Some(h) = packed_entry(s, hint)? else { return (0, "") }
     let seq = h.seq + 1
     let want = seq & (seq - 1)
     let cur = hint.clone()
     let at = h
     for _ in 0..64 {
         if at.seq <= want || at.base.is_empty() { break }
-        let .Some(up) = s.packed.get_cloned(at.base) else { break }
+        let .Some(up) = packed_entry(s, at.base)? else { break }
         cur = at.base.clone()
         at = up
     }

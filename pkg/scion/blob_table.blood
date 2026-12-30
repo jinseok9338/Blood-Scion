@@ -1,0 +1,76 @@
+/// Where each packed blob's record is, kept on disk beside the pack instead of in memory.
+namespace scion
+
+/// The id table of the blobs in `blobs.pack`, derived from it.
+pub const BLOBS_TABLE: str = "blobs.table"
+
+/// Bytes of one entry: the offset, stored length, version and delta depth as 8 bytes little-endian
+/// each, then the base's 32 bytes, zeros for a whole blob.
+priv const BLOB_WIDTH: u64 = 64
+
+priv fn all_zero(b: [u8]) -> bool {
+    for x in b { if x != 0 { return false } }
+    true
+}
+
+priv fn raw_id(id: str) -> std.bytes.Bytes requires is_id(id) ensures { r => r.len() == 32 } {
+    let out = std.bytes.Bytes.with_capacity(32)
+    push_raw_id(mut out, id)
+    out
+}
+
+priv fn entry_bytes(e: PackEntry) -> std.bytes.Bytes requires e.base.is_empty() || is_id(e.base) ensures { v => v.len() == BLOB_WIDTH } {
+    let b = std.bytes.Bytes.with_capacity(BLOB_WIDTH)
+    b.push_u64_le(e.offset)
+    b.push_u64_le(e.len)
+    b.push_u64_le(e.seq)
+    b.push_u64_le(e.depth)
+    if e.base.is_empty() { for _ in 0..32 { b.push_byte(0) } } else { push_raw_id(mut b, e.base) }
+    b
+}
+
+priv fn entry_of(v: [u8]) -> PackEntry requires v.len() == BLOB_WIDTH {
+    let base = if all_zero(v[32..64]) { "" } else { Id.from_raw(v[32..64]).hex() }
+    PackEntry { offset: std.bytes.load_u64_le(v, 0), len: std.bytes.load_u64_le(v, 8), seq: std.bytes.load_u64_le(v, 16), depth: std.bytes.load_u64_le(v, 24), base }
+}
+
+/// The entry `t` keeps for blob `id`, if any.
+priv fn blob_entry(t: scion.table.IdTable, id: str) -> Option<PackEntry> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires is_id(id) {
+    let got = t.get(raw_id(id).view_of()) catch { scion.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? }
+    let .Some(v) = got else { return .None }
+    .Some(entry_of(v))
+}
+
+priv fn keep_entry(mut t: scion.table.IdTable, id: str, e: PackEntry) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires is_id(id) && (e.base.is_empty() || is_id(e.base)) {
+    t.put(raw_id(id).view_of(), entry_bytes(e).view_of()) catch { scion.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? }
+}
+
+/// The pack entry of blob `id`, if the pack holds it.
+priv fn packed_entry(s: State, id: str) -> Option<PackEntry> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires is_id(id) {
+    blob_entry(s.blobs, id)?
+}
+
+/// A new blob table of `pack` in the held repository, holding each whole record of it, and where
+/// the whole records end. A torn tail is set aside and cut off.
+priv fn open_blobs(held: scion.held.Writable, pack: std.os.Fd) -> (scion.table.IdTable, u64) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } {
+    let t = scion.table.IdTable.make(held, BLOBS_TABLE, BLOB_WIDTH) catch { scion.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? }
+    errdefer scion.table.IdTable.close(move t)
+    let end = scan_pack(pack, mut t)?
+    held.cut_tail(pack, "blobs.pack", end)?
+    (t, end)
+}
+
+/// Reads record headers from the start of the pack until one is missing, malformed or cut short,
+/// and keeps each in `t`. Returns where the last whole record ends.
+priv fn scan_pack(pack: std.os.Fd, mut t: scion.table.IdTable) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let size = std.sys.Fs.size(pack)?
+    let at: u64 = 0
+    while size - at >= PACK_HEADER {
+        let .Some(h) = read_pack_header(std.sys.Fs.read_exact_at(pack, at, std.num.min(PACK_HEADER_V1, size - at))?) else { break }
+        if size - at - h.size < h.len { break }
+        let depth = if h.base.is_empty() { 0 } else { ((blob_entry(t, h.base)?) ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }).depth + 1 }
+        keep_entry(mut t, h.id, PackEntry { offset: at + h.size, len: h.len, base: h.base.clone(), depth, seq: h.seq })?
+        at = at + h.size + h.len
+    }
+    at
+}

@@ -17,8 +17,8 @@ priv fn land_versions(r: Repo, n: u64, hinted: bool) -> Vec<str>
     ids
 }
 
-priv fn depth_of(r: Repo, id: str) -> u64 {
-    r.state.with { mut s => (s.packed.get_cloned(id) ?? PackEntry { offset: 0, len: 0, base: "", depth: 999 }).depth }
+priv fn depth_of(r: Repo, id: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    r.state.with { mut s => (packed_entry(s, id)? ?? PackEntry { offset: 0, len: 0, base: "", depth: 999 }).depth }
 }
 
 test "after a repack main's version is whole, older ones are deltas from newer ones, and every blob reads back" {
@@ -37,10 +37,10 @@ test "after a repack main's version is whole, older ones are deltas from newer o
         defer Repo.close(move r)
         for n in 0..30 {
             assert r.get_blob(ids[n])? == version(n)
-            assert depth_of(r, ids[n]) == 29 - n
+            assert depth_of(r, ids[n])? == 29 - n
         }
         assert r.get_blob(side)? == version(500)
-        assert depth_of(r, side) == depth_of(r, ids[28]) + 1
+        assert depth_of(r, side)? == depth_of(r, ids[28])? + 1
         assert r.get_blob(loose)? == std.bytes.of_str("not on main")
     }
 }
@@ -70,8 +70,8 @@ test "a repack starts a new whole blob once a chain is as deep as a read may go"
         let _ = repack("/r")?
         let r = Repo.open("/r")?
         defer Repo.close(move r)
-        assert depth_of(r, ids[59 - MAX_READ_DEPTH]) == MAX_READ_DEPTH
-        assert depth_of(r, ids[58 - MAX_READ_DEPTH]) == 0
+        assert depth_of(r, ids[59 - MAX_READ_DEPTH])? == MAX_READ_DEPTH
+        assert depth_of(r, ids[58 - MAX_READ_DEPTH])? == 0
         for n in [0u64, 8, 9, 59] { assert r.get_blob(ids[n])? == version(n) }
     }
 }
@@ -90,8 +90,8 @@ test "blobs put after a repack read back and are deltas no deeper than a new cha
         put_versions(r, mut more, 30, 100)?
         for n in [0u64, 29, 30, 31, 64, 99] { assert r.get_blob(more[n])? == version(n) }
         for n in 30..100 {
-            assert depth_of(r, more[n]) >= 1
-            assert depth_of(r, more[n]) <= MAX_DELTA_DEPTH
+            assert depth_of(r, more[n])? >= 1
+            assert depth_of(r, more[n])? <= MAX_DELTA_DEPTH
         }
     }
 }
@@ -182,7 +182,7 @@ test "a repack whose deltas do not decode back stores every blob whole, and ever
         provide { Squeeze.BadDeltas } { let _ = repack("/r")? }
         let r = Repo.open("/r")?
         defer Repo.close(move r)
-        for n in 0..5 { assert r.get_blob(ids[n])? == version(n) && depth_of(r, ids[n]) == 0 }
+        for n in 0..5 { assert r.get_blob(ids[n])? == version(n) && depth_of(r, ids[n])? == 0 }
     }
 }
 
@@ -203,7 +203,7 @@ test "a deletion between versions of a path is skipped: the version before it is
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         for n in 0..4 { assert r.get_blob(ids[n])? == version(n) }
-        assert depth_of(r, ids[3]) == 0 && depth_of(r, ids[2]) == 1 && depth_of(r, ids[0]) == 3
+        assert depth_of(r, ids[3])? == 0 && depth_of(r, ids[2])? == 1 && depth_of(r, ids[0])? == 3
     }
 }
 
@@ -262,7 +262,7 @@ priv fn put_after_repack(n: u64, at: u64) -> (u64, u64, bool)
     let r = Repo.open("/r")?
     defer Repo.close(move r)
     let id = r.put_blob(version(100), ids[at])?
-    (depth_of(r, ids[at]), depth_of(r, id), r.get_blob(id)? == version(100))
+    (depth_of(r, ids[at])?, depth_of(r, id)?, r.get_blob(id)? == version(100))
 }
 
 test "a put hinted at a repacked blob as deep as a put may build on is stored whole, and one level up is a delta that deep" {

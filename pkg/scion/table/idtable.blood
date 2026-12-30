@@ -46,15 +46,7 @@ pub fn IdTable.open(held: scion.held.Writable, name: str, width: u64) -> IdTable
     let path = std.path.join(held.dir(), name)
     let stale = "$path.grow"
     if std.sys.Fs.exists(stale)? { std.sys.Fs.remove(stale)? }
-    if !std.sys.Fs.exists(path)? {
-        let seed = std.sys.Random.bytes(16)?
-        {
-            let fd = fresh(held, stale, width, ID_MIN_SLOTS, 0, seed)?
-            defer std.sys.Fs.close_quiet(move fd)
-            std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
-        }
-        held.replace_table(stale, name)?
-    }
+    if !std.sys.Fs.exists(path)? { renew(held, name, width)? }
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
     errdefer std.sys.Fs.close_quiet(move fd)
     let size = std.sys.Fs.size(fd)?
@@ -65,6 +57,25 @@ pub fn IdTable.open(held: scion.held.Writable, name: str, width: u64) -> IdTable
     let fits = slots >= ID_MIN_SLOTS && slots & (slots - 1) == 0 && count * 2 <= slots && size == ID_HEAD + slots * slot_size(width)
     if h[0..8] != std.bytes.of_str(ID_MAGIC).view_of() || std.bytes.load_u64_le(h, 8) != width || !fits { fail Corrupt { name: name.clone(), at: 0 } }
     IdTable { held: held.again(), fd: move fd, name: name.clone(), width, slots, count, key: sip(h[32..48]) }
+}
+
+/// An empty id table `name` in the held repository, in place of any table there. It is made
+/// beside its name and renamed in, so a cut leaves the old table or the empty one.
+pub fn IdTable.make(held: scion.held.Writable, name: str, width: u64) -> IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Corrupt } requires width >= 1 && width <= 64 ensures { t => t.len() == 0 && t.width() == width } {
+    renew(held, name, width)?
+    IdTable.open(held, name, width)?
+}
+
+/// Writes an empty table beside `name`, synced, and renames it over `name`.
+priv fn renew(held: scion.held.Writable, name: str, width: u64) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let stale = "${std.path.join(held.dir(), name)}.grow"
+    let seed = std.sys.Random.bytes(16)?
+    {
+        let fd = fresh(held, stale, width, ID_MIN_SLOTS, 0, seed)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+    }
+    held.replace_table(stale, name)?
 }
 
 /// How many keys the table holds.

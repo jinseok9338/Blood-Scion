@@ -8,13 +8,13 @@ test "blobs and their delta bases read back from the store after the local pack 
             defer Repo.close(move r)
             ids.push(r.put_blob(version(0), "")?)
             for n in 1..5 { ids.push(r.put_blob(version(n), ids[ids.len() - 1])?) }
-            let fourth = r.state.with { mut s => s.packed.get_cloned(ids[4]) } ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }
+            let fourth = r.state.with { mut s => packed_entry(s, ids[4])? } ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }
             assert fourth.seq == 4 && fourth.depth == 1 && fourth.base == ids[0]
         }
         std.sys.Fs.remove("/r/blobs.pack")?
         let r = Repo.open("/r")?
         defer Repo.close(move r)
-        assert r.state.with { mut s => s.packed.len() } == 0
+        assert r.state.with { mut s => s.blobs.len() } == 0
         for n in 0..5 {
             assert r.has_blob(ids[n])?
             assert r.get_blob(ids[n])? == version(n)
@@ -102,7 +102,7 @@ test "a blob the store kept but whose copy to the pack failed leaves the reposit
             std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 1 << 40 })
             let stored: Option<str> = try r.put_blob(std.bytes.of_str("x"), "")
             std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
-            let packed = r.state.with { mut s => s.packed.contains(id) }
+            let packed = r.state.with { mut s => packed_entry(s, id)?.is_some() }
             if stored.is_none() && BlobStore.has(id)? && !packed {
                 hit += 1
                 assert try { let _ = r.put_blob(std.bytes.of_str("y"), "")?; false } catch {
@@ -113,4 +113,24 @@ test "a blob the store kept but whose copy to the pack failed leaves the reposit
         }
     }
     assert hit > 0
+}
+
+test "open keeps a last record that stores no bytes, and sets aside one whose bytes are cut short" {
+    let empty = pack_record(hex_id([]), "", 0, []).view_of().to_vec()
+    let whole = pack_record(hex_id(std.bytes.of_str("cut short")), "", 0, std.bytes.of_str("cut short")).view_of().to_vec()
+    let short = whole[0..whole.len() - 3].to_vec()
+    for torn in [false, true] {
+        provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+            std.sys.Fs.make_dir_all("/r")?
+            let pack = empty.clone()
+            if torn { pack.append_copy(short) }
+            std.sys.Fs.write("/r/blobs.pack", pack)?
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            assert r.get_blob(hex_id([]))?.is_empty()
+            assert !r.has_blob(hex_id(std.bytes.of_str("cut short")))?
+            assert torn_tails("/r")? == (if torn { ["/r/blobs.pack.torn.$PACK_HEADER"] } else { [] })
+            assert std.sys.Fs.read("/r/blobs.pack")?.len() == PACK_HEADER
+        }
+    }
 }
