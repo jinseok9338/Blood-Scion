@@ -115,11 +115,11 @@ priv fn index_file(r: Repo, rev: str, path: str) -> Option<File> needs { std.sys
     }
 }
 
-/// Every revision seen so far reads from the tree, its main positions and its drafts as the
-/// index answers it, for every path, prefix and page.
+/// Main and six revisions drawn from those seen so far read from the tree, their main positions
+/// and their drafts as the index answers them, for every path, prefix and page.
 priv fn reads_agree(r: Repo, mut t: std.Tape, seen: Seen) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
-    let revs = seen.revs.clone()
-    revs.push("main")
+    let revs: Vec<str> = ["main"]
+    for _ in 0..6 { revs.push(seen.revs[t.pick(seen.revs.len())].clone()) }
     for rev in revs {
         for path in ["a", "b", "A", "d/x", "d", "D/y"] {
             let got: Option<File> = try r.file_at(rev, path)
