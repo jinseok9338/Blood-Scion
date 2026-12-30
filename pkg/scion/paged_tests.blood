@@ -41,3 +41,19 @@ test "a log record changed on disk after it was read in is a corrupt log, not ot
         assert try { let _ = r.file_at(draft, "f")?; false } catch { Broken { kind, .. } => kind == .CorruptLog, _ => ? }
     }
 }
+
+test "newest_first holds only for main positions that fall strictly" {
+    assert newest_first([]) && newest_first([3]) && newest_first([9, 4, 1])
+    assert !newest_first([0]) && !newest_first([5, 0]) && !newest_first([2, 2]) && !newest_first([1, 2])
+}
+
+test "a path's log filled from the changes after the last root asks the tree for nothing more" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open_with("/r", 3)?
+        defer Repo.close(move r)
+        let at = ""
+        for i in 0..5u64 { at = r.land(edits(r, at, [("f", "v$i")])?)? }
+        assert [l.id.clone() for l in r.log("f", 1)?] == [at]
+        assert r.log("f", 2)?.len() == 2 && r.log("f", 3)?.len() == 3 && r.log("f", 9)?.len() == 5
+    }
+}

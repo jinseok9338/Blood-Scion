@@ -155,7 +155,7 @@ pub fn Derived.file_at(mut d: Derived, top: u64, path: str, pos: u64) -> Option<
 
 /// The main positions that changed `path`, deletions included, newest first: at most `limit`
 /// of them, up to the tree at `top`.
-pub fn Derived.changed(mut d: Derived, top: u64, path: str, limit: u64) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+pub fn Derived.changed(mut d: Derived, top: u64, path: str, limit: u64) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires limit >= 1 {
     let out: Vec<u64> = []
     let next = d.find(top, path)?
     while out.len() < limit && next is .Some(v) {
