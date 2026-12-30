@@ -236,3 +236,13 @@ test "a case-only rename lands, and a name freed by deletion can be reused in an
         assert text_at(r, "main", "GONE")? == "2"
     }
 }
+
+test "a directory becomes a file of the same name in one changeset" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let base = r.land(edits(r, "", [("d/x", "1")])?)?
+        let _ = r.land(edits(r, base, [("d/x", ""), ("d", "2")])?)?
+        assert text_at(r, "main", "d")? == "2"
+    }
+}

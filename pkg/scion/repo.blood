@@ -220,9 +220,9 @@ pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails {
             if s.index.landed_at(id) is .Some(pos) {
                 landed = s.index.main_ids.id(pos)
             } else {
-                let sets = s.index.plan_land(id)?
-                let tip = sets[sets.len() - 1].id()
-                if record(r.log, mut s, Entry { main: true, lands: [c.origin.clone() for c in sets] })? { landed = tip } else { catch_up(r.log, mut s)? }
+                let plan = plan_landing(mut s, id)?
+                let tip = plan.tip()
+                if record(r.log, mut s, scion.order.landing(move plan, s.index.main.len()))? { landed = tip } else { catch_up(r.log, mut s)? }
             }
         }
         sync_log(r.log, mut s)?

@@ -50,3 +50,39 @@ test "a version with unknown flags or a varint past 64 bits is not a node" {
     assert Node.decode([3u8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2, 2, 0]) == .None
     assert Node.decode([3u8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1, 2, 0]) == .Some(Node.Version { v: Version { pos: std.u64.MAX, blob: Id.none(), exec: false, gone: true, prev: 0 } })
 }
+
+/// Up to [[NODE_FANOUT]] distinct paths in byte order, sharing prefixes often, some not ASCII.
+priv fn drawn_keys(mut t: std.Tape) -> Vec<str> {
+    let parts = ["a", "b/", "src/", "é", "z9", "a/b"]
+    let keys: Vec<str> = []
+    for _ in 0..t.pick(NODE_FANOUT + 1) {
+        let k = ""
+        for _ in 0..t.pick(4) + 1 { k.push(parts[t.pick(parts.len())]) }
+        if !keys.contains(k) { keys.push(k) }
+    }
+    keys.sort()
+    keys
+}
+
+priv fn drawn_node(mut t: std.Tape) -> Node {
+    let keys = drawn_keys(mut t)
+    match t.pick(3) {
+        0 => Node.Leaf { vals: [t.pick_any() for _ in keys], keys },
+        1 => {
+            let ks: Vec<str> = if keys.is_empty() { ["a"] } else { keys }
+            Node.Inner { kids: [t.pick_any() for _ in ks], lives: [t.pick_any() for _ in ks], keys: ks }
+        },
+        _ => {
+            let gone = t.bool()
+            let blob = if gone { Id.none() } else { Id.parse(hex_id(std.bytes.of_str("${t.pick_any()}"))) }
+            Node.Version { v: Version { pos: t.pick_any(), blob, exec: t.bool(), gone, prev: t.pick_any() } }
+        },
+    }
+}
+
+test "every node a tape draws decodes back to itself, and holds no more than the fanout" {
+    verify.property(.{ seed: 123, trials: 2000 }) { mut t =>
+        let n = drawn_node(mut t)
+        fits(n) && Node.decode(n.encode().view_of()) == .Some(n)
+    }
+}
