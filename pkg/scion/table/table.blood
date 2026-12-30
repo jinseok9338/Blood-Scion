@@ -1,0 +1,28 @@
+/// Tables a repository keeps on disk instead of in memory, derived from its log, such as an id
+/// table ([[IdTable]]). They are written as the log is, and
+/// only the part a saved root names is trusted after a restart: the rest is derived again from
+/// the log. This package does not depend on `scion`, so `scion` and the save-order proofs of
+/// `scion.saved` can both use it.
+namespace scion.table
+
+/// A table file holds what no table writes: a bad head, a width other than the one it is opened
+/// with, or a probe that never ends.
+pub struct Corrupt {
+    pub name: str
+    pub at: u64
+}
+
+/// Writes all of `bytes` at `at` in `fd`.
+priv fn put_at(fd: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < bytes.len() { done += std.sys.Fs.write_at(fd, at + done, bytes[done..bytes.len()])? }
+}
+
+/// A head: an eight-byte magic and the numbers after it, little-endian.
+priv fn head_bytes(magic: str, nums: [u64], tail: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(8 + nums.len() * 8 + tail.len())
+    b.push_str(magic)
+    for n in nums { b.push_u64_le(n) }
+    b.push_bytes(tail)
+    b
+}
