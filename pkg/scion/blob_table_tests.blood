@@ -187,7 +187,7 @@ test "ordering the tables that fails at any disk operation breaks the repository
             let (got, broken) = r.state.with { mut s =>
                 let on_disk = scion.saved.sync_log(r.log, s.index.main_ids.len())?
                 std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 0 })
-                let got = try { scion.saved.unused(order_tables(mut s, move on_disk)?); "ordered" } catch {
+                let got = try { scion.saved.unused(order_tables(mut s, move on_disk, [])?); "ordered" } catch {
                     std.sys.IoError { .. } | Broken { .. } => "failed",
                 }
                 std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })

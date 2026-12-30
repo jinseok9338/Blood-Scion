@@ -13,7 +13,7 @@ pub linear struct MainIds {
     priv last: str
 }
 
-priv const MAIN_IDS: str = "main.ids"
+pub const MAIN_IDS: str = "main.ids"
 priv const MAIN_PLACES: str = "main.places"
 priv const MAIN_SLOTS: str = "main.slots"
 

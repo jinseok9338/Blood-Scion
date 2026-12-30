@@ -73,3 +73,32 @@ test "the save proofs carry each ordered table's length to the roots" {
         assert n.end() == 0 && n.table("rows") == .Some(2) && n.table("ids").is_none()
     }
 }
+
+test "a checkpoint names only tables ordered at its lengths, and a crash keeps no later write without it" (seed: u64) {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, ordered_volatile: true })
+        std.sys.Fs.make_dir_all("/s")?
+        {
+            let ids = scion.table.Rows.open(writable("/s")?, "ids", 1)?
+            defer scion.table.Rows.close(move ids)
+            ids.push([1u8])?
+            let log = rw("log")?
+            defer std.sys.Fs.close_quiet(move log)
+            let pack = rw("pack")?
+            defer std.sys.Fs.close_quiet(move pack)
+            let check = rw("check")?
+            defer std.sys.Fs.close_quiet(move check)
+            names_durable()?
+            let nodes = scion.saved.order_nodes(pack, 0, scion.saved.tables_ordered(scion.saved.sync_log(log, 1)?, [ids.order()?]))?
+            defer scion.saved.written(move nodes)
+            assert scion.saved.orders(nodes, "ids", 1) && !scion.saved.orders(nodes, "ids", 0) && !scion.saved.orders(nodes, "drafts", 0)
+            scion.saved.put_checkpoint(check, 0, [9u8, 9], "ids", 1, "ids", 1, nodes)?
+            let _ = std.sys.Fs.write_at(log, 0, [5u8])?
+            std.sys.Fs.sync(log, std.os.SyncMode.Ordered)?
+        }
+        std.sim.Disk.crash(seed)
+        let kept = if std.sys.Fs.exists("/s/check")? { std.sys.Fs.read("/s/check")? } else { [] }
+        let after = if std.sys.Fs.exists("/s/log")? { std.sys.Fs.read("/s/log")? } else { [] }
+        assert after.is_empty() || kept == [9u8, 9]
+    }
+}
