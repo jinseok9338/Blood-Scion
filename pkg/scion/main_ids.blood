@@ -20,12 +20,17 @@ pub fn MainIds.len(m: MainIds) -> u64 { m.ids.len() }
 pub fn MainIds.id(m: MainIds, pos: u64) -> str requires pos >= 1 && pos <= m.ids.len() { m.ids[pos - 1].hex() }
 
 /// The id at the top of main, or "" for an empty main.
-pub fn MainIds.last(m: MainIds) -> str {
+pub fn MainIds.last(m: MainIds) -> str ensures { r => r.is_empty() == m.ids.is_empty() && (r.is_empty() || is_id(r)) } {
     if m.ids.is_empty() { "" } else { m.ids[m.ids.len() - 1].hex() }
 }
 
+/// Whether `id` is the id at the top of main, or main is empty and `id` is "".
+pub fn MainIds.is_last(m: MainIds, id: str) -> bool {
+    if m.ids.is_empty() { id.is_empty() } else { m.ids[m.ids.len() - 1].spells(id) }
+}
+
 /// The main position of changeset `id`, if it is on main. Anything but an id is on main nowhere.
-pub fn MainIds.find(m: MainIds, id: str) -> Option<u64> ensures { r => r is .None || (r ?? 0) >= 1 } {
+pub fn MainIds.find(m: MainIds, id: str) -> Option<u64> ensures { r => (r ?? 1) >= 1 && (r ?? 0) <= m.ids.len() } {
     if !is_id(id) { return .None }
     let want = Id.parse(id)
     let mask = m.slots.len() - 1

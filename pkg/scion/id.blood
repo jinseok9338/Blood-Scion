@@ -12,7 +12,7 @@ pub struct Id {
 }
 
 /// The id the 64 hex digits of `s` spell.
-pub fn Id.parse(s: str) -> Id requires is_id(s) {
+pub fn Id.parse(s: str) -> Id requires is_id(s) ensures { r => r.spells(s) } {
     let raw = std.bytes.Bytes.with_capacity(32)
     push_raw_id(mut raw, s)
     Id.from_raw(raw.view_of())
@@ -30,6 +30,19 @@ pub fn Id.push_raw(x: Id, mut out: std.bytes.Bytes) {
     out.push_u64_le(x.w2)
     out.push_u64_le(x.w3)
 }
+
+/// Whether `s` is the 64 lowercase hex digits of `x`, as [[Id.hex]] writes them.
+pub fn Id.spells(x: Id, s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..32u64 {
+        let w = if i < 8 { x.w0 } else if i < 16 { x.w1 } else if i < 24 { x.w2 } else { x.w3 }
+        let b = (w >> (8 * (i % 8))) & 255
+        if s.byte(2 * i).to_u64() != hex_digit(b >> 4) || s.byte(2 * i + 1).to_u64() != hex_digit(b & 15) { return false }
+    }
+    true
+}
+
+priv fn hex_digit(n: u64) -> u64 { if n < 10 { 48 + n } else { 87 + n } }
 
 /// The id's first 8 bytes: enough to tell ids apart where a collision costs only a rebuild.
 pub fn Id.tag(x: Id) -> u64 { x.w0 }

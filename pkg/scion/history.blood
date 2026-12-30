@@ -2,7 +2,7 @@
 namespace scion
 
 /// Newest first. An empty `path` lists all of main.
-pub fn Index.log(x: Index, path: str, limit: u64) -> Vec<Logged> {
+pub fn Index.log(x: Index, path: str, limit: u64) -> Vec<Logged> ensures { r => r.len() <= limit } {
     let out: Vec<Logged> = []
     if path.is_empty() {
         let p = x.main.len()
