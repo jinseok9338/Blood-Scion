@@ -96,3 +96,12 @@ test "an author must be 1 to 256 bytes without control characters, and a message
         assert got == valid
     }
 }
+
+test "a log record with no one known is written as before who wrote it was kept, and one with someone reads back with them" {
+    let plain = Entry { main: true, lands: ["x"] }
+    assert plain.encode() == "{\"main\":true,\"sets\":[],\"lands\":[\"x\"]}"
+    assert std.json.decode<Entry>(plain.encode())?.by == .None
+    let who = Provenance { actor: "alice", on_behalf_of: "bob", token_id: "t", ip: "10.0.0.1", request_id: "r1" }
+    let signed = Entry { main: false, by: .Some(who.clone()) }
+    assert std.json.decode<Entry>(signed.encode())?.by == .Some(who)
+}

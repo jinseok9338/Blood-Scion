@@ -14,7 +14,7 @@ pub fn land(dir: str) -> (scion.Landed, Pulled)
 {
     let s = load_state(dir)?
     if s.drafts.is_empty() { fail Refused { kind: .NothingToLand, name: dir.clone() } }
-    let landed = scion.Api.Http.Client { base: s.server.clone() }.land(s.drafts[s.drafts.len() - 1])?
+    let landed = scion.Api.Http.Client { base: s.server.clone() }.land(s.drafts[s.drafts.len() - 1], .None)?
     s.drafts = []
     s.save(dir)?
     (landed, pull(dir)?)

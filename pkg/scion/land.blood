@@ -87,8 +87,8 @@ pub fn stacked(sets: [Changeset], main: MainIds) -> bool {
 }
 
 /// The record that lands planned changesets `sets`: each names the draft it was rebased from.
-priv fn landing_entry(sets: [Changeset]) -> Entry requires !sets.is_empty() {
-    Entry { main: true, lands: [c.origin.clone() for c in sets] }
+priv fn landing_entry(sets: [Changeset], by: Option<Provenance>) -> Entry requires !sets.is_empty() {
+    Entry { main: true, lands: [c.origin.clone() for c in sets], by: by.clone() }
 }
 
 /// Whether plan `p` is a stack on top of `main`, as [[stacked]] says.

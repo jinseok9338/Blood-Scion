@@ -12,7 +12,7 @@ test "health answers main while the stores answer, and 503 when one does not" {
         provide { std.sys.Threads.Live, scion.Squeeze.Lane, scion.BlobStore.Mem, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
             let api = scion.Api.Http.Client { base: "http://local" }
             let blob = api.put_blob(std.bytes.of_str("x"), .None)?
-            let head = api.land(api.commit(scion.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [scion.Change { path: "x", blob }] }, .None)?)?.head
+            let head = api.land(api.commit(scion.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [scion.Change { path: "x", blob }] }, .None)?, .None)?.head
             assert api.health()? == head
         }
         provide { std.sys.Threads.Live, scion.Squeeze.Lane, DownBlobs, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {

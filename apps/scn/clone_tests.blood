@@ -5,7 +5,7 @@ priv fn seed(api: scion.Api.Http.Client, path: str, text: str) needs { http.Call
     let draft = api.commit(scion.Changeset {
         parent: api.head()?, author: "t", message: "add $path", time: 1, changes: [scion.Change { path: path.clone(), blob }],
     }, .None)?
-    let _ = api.land(draft)?
+    let _ = api.land(draft, .None)?
 }
 
 test "the command line names the subcommand and its arguments" {

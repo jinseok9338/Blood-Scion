@@ -175,16 +175,24 @@ pub shareable service Identity {
     /// The name of the token in `authorization`, or `.None` when the server takes no tokens and
     /// a commit keeps the author it was sent with.
     fn of(authorization: Option<str>) -> Option<str>
+    /// Who a record the request writes names, or `.None` when the server takes no tokens.
+    fn who(authorization: Option<str>) -> Option<scion.Provenance>
 }
 
 /// No tokens: authors are what clients send.
 pub layer Identity.Anyone: Identity {
     fn of(_authorization: Option<str>) -> Option<str> { .None }
+    fn who(_authorization: Option<str>) -> Option<scion.Provenance> { .None }
 }
 
 /// Authors are the names of the tokens the [[Gate]] let through.
 pub layer Identity.FromTokens(t: Tokens): Identity {
     fn of(authorization: Option<str>) -> Option<str> { bearer_name(t, authorization) }
+    fn who(authorization: Option<str>) -> Option<scion.Provenance> {
+        let .Some(name) = bearer_name(t, authorization) else { return .None }
+        let token = ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim()
+        .Some(scion.Provenance { actor: name.clone(), token_id: token_hash(token) })
+    }
 }
 
 /// The name of the token an `Authorization: Bearer` header carries, if the server knows it.

@@ -14,11 +14,11 @@ test "a stack committed over HTTP lands in order and landing it again answers th
         let api = scion.Api.Http.Client { base: "http://local" }
         let one = draft_over_http(api, "", "f", "1")?
         let two = draft_over_http(api, one, "g", "2")?
-        let landed = api.land(two)?
+        let landed = api.land(two, .None)?
         assert [l.draft.clone() for l in landed.landed] == [one.clone(), two.clone()]
         assert landed.head == landed.landed[1].id
         assert api.head()? == landed.head
-        assert api.land(two)? == landed
+        assert api.land(two, .None)? == landed
     }
 }
 
@@ -27,7 +27,7 @@ test "a conflicting land answers 409 with the paths and leaves main alone" {
         let api = scion.Api.Http.Client { base: "http://local" }
         let mine = draft_over_http(api, "", "f", "mine")?
         let theirs = draft_over_http(api, "", "f", "theirs")?
-        let head = api.land(theirs)?.head
+        let head = api.land(theirs, .None)?.head
         let res = http.call(.Post, "/land/$mine")
         assert res.status == 409
         assert problem_of(res)? == scion.Problem { error: "conflict", why: "main changed these paths", paths: ["f"] }
@@ -38,7 +38,7 @@ test "a conflicting land answers 409 with the paths and leaves main alone" {
 test "bad drafts, unknown revisions and landing a main id are refused with their own status" {
     provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
-        let on_main = api.land(draft_over_http(api, "", "f", "1")?)?.head
+        let on_main = api.land(draft_over_http(api, "", "f", "1")?, .None)?.head
         let blob = api.put_blob(std.bytes.of_str("x"), .None)?
         let unknown = std.text.repeat("0", 64)
         for (body, status, error) in [
@@ -59,7 +59,7 @@ test "bad drafts, unknown revisions and landing a main id are refused with their
 test "files and listings read any revision over HTTP, and unknown ones are 404" {
     provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
-        let v1 = api.land(draft_over_http(api, "", "src/a.txt", "one")?)?.head
+        let v1 = api.land(draft_over_http(api, "", "src/a.txt", "one")?, .None)?.head
         let draft = draft_over_http(api, v1, "src/b.txt", "two")?
         let f = api.file("main", "src/a.txt")?
         assert api.get_blob(f.blob)? == std.bytes.of_str("one")

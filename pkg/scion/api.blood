@@ -64,9 +64,11 @@ pub shareable service Api {
     @http.headers(authorization: "Authorization")
     fn commit(c: Changeset, authorization: Option<str>) -> str fails { http.Answered }
 
-    /// Puts draft `id` and its unlanded parent drafts on main, all or nothing.
+    /// Puts draft `id` and its unlanded parent drafts on main, all or nothing. A server that takes
+    /// tokens records the token as who landed it.
     @http.post(path: "/land/{id}", max_body: 0, body_plan: .Worker)
-    fn land(id: str) -> Landed fails { http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn land(id: str, authorization: Option<str>) -> Landed fails { http.Answered }
 
     /// The file at `path` in revision `rev` (`main`, a main id or a draft id). Its bytes are at `/blobs/{blob}`.
     @http.get(path: "/files/{rev}/*path", max_body: 0)

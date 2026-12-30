@@ -37,7 +37,7 @@ test "a refused request and a store failure are recorded, the cause only in the 
         let body = provide { std.sys.Threads.Live, scion.Squeeze.Lane, Identity.Anyone, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
             let api = scion.Api.Http.Client { base: "http://local" }
             let blob = api.put_blob(std.bytes.of_str("x"), .None)?
-            let missing = try { let _ = api.land("nope")?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
+            let missing = try { let _ = api.land("nope", .None)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
             assert missing == 404
             try { let _ = api.commit(scion.Changeset { parent: "", author: "a", message: "m", time: 1, changes: [scion.Change { path: "x", blob }] }, .None)?; "" } catch {
                 http.ClientError.Response { status, body, .. } => { assert status == 503; std.bytes.to_str(body) ?? "" },
