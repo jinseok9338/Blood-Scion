@@ -23,7 +23,7 @@ priv fn put_positions(mut d: Derived, from: u64, to: u64) needs { std.sys.Fs } f
     for pos in from..to + 1 {
         let v = d.put(version_at(pos))?
         let top = d.put(Node.Leaf { keys: ["p$pos"], vals: [2 * v + 1] })?
-        d.push_root(top, pos)
+        d.push_root(top, 0, pos)
         if pos % 3 == 0 { d.save(pos)? }
     }
 }

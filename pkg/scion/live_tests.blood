@@ -1,0 +1,71 @@
+namespace scion
+
+/// The paths of the live-count tests: enough for three levels of nodes.
+priv fn live_names() -> Vec<str> { ["f${1000 + i}" for i in 0u64..600] }
+
+/// A tree of [[live_names]] with every name `gone` picks deleted, saved as root 1.
+priv fn live_tree(mut d: Derived, gone: [bool]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let names = live_names()
+    let one = d.grow(0, [Edit { pos: 1, change: Change { path: n.clone(), blob: hex_id(std.bytes.of_str(n)) } } for n in names])?
+    let dead: Vec<Edit> = []
+    for i in 0..names.len() { if gone[i] { dead.push(Edit { pos: 2, change: Change { path: names[i].clone() } }) } }
+    let top = if dead.is_empty() { one } else { d.grow(one, dead)? }
+    d.push_root(top, 0, 7)
+    d.save(1)?
+    top
+}
+
+test "live_in counts the live keys of any range as a scan of them does" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        let d = Derived.open(writable("/d")?, 1)?
+        defer Derived.close(move d)
+        let names = live_names()
+        let gone: Vec<bool> = [t.pick(3) == 0 for _ in 0..names.len()]
+        let top = live_tree(mut d, gone)?
+        for _ in 0..40 {
+            let a = names[t.pick(names.len())].clone()
+            let b = names[t.pick(names.len())].clone()
+            if t.pick(2) == 0 { a.push("0") }
+            let (lo, hi) = if a < b { (a, b) } else { (b, a) }
+            let want: u64 = 0
+            for i in 0..names.len() { if !gone[i] && names[i] >= lo && names[i] < hi { want += 1 } }
+            assert d.live_in(top, lo, hi)? == want
+        }
+    }
+}
+
+test "live_in refuses a version where a tree node should be" {
+    provide { std.sys.MemFs } {
+        let d = Derived.open(writable("/d")?, 1)?
+        defer Derived.close(move d)
+        let v = d.put(version_at(3))?
+        let got = try { d.live_in(v, "a", "b")? } catch { Broken { .. } => 99, _ => ? }
+        assert got == 99
+    }
+}
+
+/// The most allocations a cold count of 594 of 600 keys may make. Measured at 153; reading every
+/// subtree inside the range instead of counting it from its parent took 1,094.
+priv const LIVE_WIDE_ALLOCS: u64 = 300
+
+/// The most allocations a cold count of 10 of 600 keys may make. Measured at 70; reading every
+/// child outside the range as well took 1,094.
+priv const LIVE_NARROW_ALLOCS: u64 = 150
+
+test "live_in reads only the two edges of a range, from a cold cache" {
+    provide { std.sys.MemFs } {
+        let d = Derived.open(writable("/d")?, 1)?
+        defer Derived.close(move d)
+        let top = live_tree(mut d, [false for _ in 0..600])?
+        d.keep(1, 7)?
+        let before = std.perf.heap_allocs()
+        assert d.live_in(top, "f1003", "f1597")? == 594
+        let spent = std.perf.heap_allocs() - before
+        assert spent <= LIVE_WIDE_ALLOCS
+        d.keep(1, 7)?
+        let before_narrow = std.perf.heap_allocs()
+        assert d.live_in(top, "f1300", "f1310")? == 10
+        let narrow = std.perf.heap_allocs() - before_narrow
+        assert narrow <= LIVE_NARROW_ALLOCS
+    }
+}

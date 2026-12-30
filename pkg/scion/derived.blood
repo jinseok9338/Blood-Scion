@@ -4,27 +4,29 @@
 namespace scion
 
 /// Raise it whenever nodes or roots are written differently: files of another version start over.
-pub const DERIVED_VERSION: u64 = 1
+pub const DERIVED_VERSION: u64 = 2
 /// Bytes before the first record of either file: its magic, [[DERIVED_VERSION]] and `every`.
 pub const DERIVED_HEAD: u64 = 20
 priv const NODES_MAGIC: str = "SDNP"
 priv const ROOTS_MAGIC: str = "SDNR"
 /// Bytes before a node's body: its length and the CRC-32C of the body.
 pub const NODE_HEADER: u64 = 8
-/// One root on disk: top, end and tag as 8 bytes little-endian each, then a CRC-32C of the
-/// position and those three.
-pub const ROOT_SIZE: u64 = 28
+/// One root on disk: top, fold, end and tag as 8 bytes little-endian each, then a CRC-32C of
+/// the position and those four.
+pub const ROOT_SIZE: u64 = 36
 /// The most roots one save writes before a sync: a cut can only leave the last this many unsynced.
 pub const SAVE_BATCH: u64 = 65_536
 priv const CACHE_SLOTS: u64 = 4093
 priv const CACHE_MAX_BODY: u64 = 16_384
 
-/// Root `j`, the tree after main position `j * every`: its top node (0 for an empty tree), where
-/// the pack ended once it was written, and the [[Id.tag]] of the changeset at that position, so a
-/// log that no longer holds that changeset there is noticed.
+/// Root `j`, the trees after main position `j * every`: the top node of the path tree and of the
+/// folded tree (0 for an empty tree), where the pack ended once they were written, and the
+/// [[Id.tag]] of the changeset at that position, so a log that no longer holds that changeset
+/// there is noticed.
 @derive(Copy, Eq, Show)
 pub struct Root {
     pub top: u64
+    pub fold: u64
     pub end: u64
     pub tag: u64
 }
@@ -121,9 +123,10 @@ priv fn empty_file(held: scion.held.Writable, fd: std.os.Fd, magic: str, every: 
 priv fn root_bytes(mut out: std.bytes.Bytes, pos: u64, r: Root) {
     let at = out.len()
     out.push_u64_le(r.top)
+    out.push_u64_le(r.fold)
     out.push_u64_le(r.end)
     out.push_u64_le(r.tag)
-    let check = std.bytes.Bytes.with_capacity(32)
+    let check = std.bytes.Bytes.with_capacity(40)
     check.push_u64_le(pos)
     check.push_bytes(out.view_range(at, out.len()))
     out.push_u32_le(std.hash.crc32c(check.view_of()))
@@ -132,10 +135,10 @@ priv fn root_bytes(mut out: std.bytes.Bytes, pos: u64, r: Root) {
 /// The root saved for `pos`, or `.None` when its bytes are not one [[root_bytes]] wrote for `pos`.
 priv fn read_root(roots: std.os.Fd, pos: u64) -> Option<Root> needs { std.sys.Fs } fails { std.sys.IoError } requires pos >= 1 {
     let b = std.sys.Fs.read_exact_at(roots, DERIVED_HEAD + (pos - 1) * ROOT_SIZE, ROOT_SIZE)?
-    let r = Root { top: std.bytes.load_u64_le(b, 0), end: std.bytes.load_u64_le(b, 8), tag: std.bytes.load_u64_le(b, 16) }
+    let r = Root { top: std.bytes.load_u64_le(b, 0), fold: std.bytes.load_u64_le(b, 8), end: std.bytes.load_u64_le(b, 16), tag: std.bytes.load_u64_le(b, 24) }
     let again = std.bytes.Bytes.with_capacity(ROOT_SIZE)
     root_bytes(mut again, pos, r)
-    if again.view_of().to_vec() != b || r.end < DERIVED_HEAD || r.top >= r.end { return .None }
+    if again.view_of().to_vec() != b || r.end < DERIVED_HEAD || r.top >= r.end || r.fold >= r.end { return .None }
     .Some(r)
 }
 
@@ -151,14 +154,15 @@ pub fn Derived.unsaved(d: Derived) -> u64 { d.fresh.len() }
 /// Where the next node goes.
 pub fn Derived.end(d: Derived) -> u64 { d.end }
 
-/// Adds the next root: the tree at `top`, made of nodes written so far.
-pub fn Derived.push_root(mut d: Derived, top: u64, tag: u64) requires top < d.end {
-    d.fresh.push(Root { top, end: d.end, tag })
+/// Adds the next root: the path tree at `top` and the folded tree at `fold`, made of nodes
+/// written so far.
+pub fn Derived.push_root(mut d: Derived, top: u64, fold: u64, tag: u64) requires top < d.end && fold < d.end {
+    d.fresh.push(Root { top, fold, end: d.end, tag })
 }
 
 /// Root `j`; root 0 is the empty tree.
-pub fn Derived.root(d: Derived, j: u64) -> Root needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires j <= d.len() {
-    if j == 0 { return Root { top: 0, end: DERIVED_HEAD, tag: 0 } }
+pub fn Derived.root(d: Derived, j: u64) -> Root needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires j <= d.len() ensures { r => r.top < r.end && r.fold < r.end && r.end <= d.end } {
+    if j == 0 { return Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 } }
     if j > d.saved { return d.fresh[j - d.saved - 1] }
     read_root(d.roots, j)? ?? fail Broken { kind: .CorruptDerived, at: DERIVED_HEAD + (j - 1) * ROOT_SIZE }
 }
@@ -183,8 +187,17 @@ pub fn Derived.reset(mut d: Derived) needs { std.sys.Fs } fails { std.sys.IoErro
     d.cache = [.None for _ in 0..CACHE_SLOTS]
 }
 
+/// Whether `n` holds at most [[NODE_FANOUT]] entries, each with its values.
+pub fn fits(n: Node) -> bool {
+    match n {
+        .Leaf { keys, vals } => keys.len() <= NODE_FANOUT && keys.len() == vals.len(),
+        .Inner { keys, kids, lives } => keys.len() >= 1 && keys.len() <= NODE_FANOUT && keys.len() == kids.len() && keys.len() == lives.len(),
+        .Version { .. } => true,
+    }
+}
+
 /// Appends `n` to the pack and returns its offset. It reaches the disk with the next [[Derived.save]].
-pub fn Derived.put(mut d: Derived, move n: Node) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Derived.put(mut d: Derived, move n: Node) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } requires fits(n) ensures { r => r >= DERIVED_HEAD && r < d.end } {
     let body = n.encode()
     let rec = std.bytes.Bytes.with_capacity(NODE_HEADER + body.len())
     rec.push_u32_le(body.len().to_u32())
