@@ -88,6 +88,25 @@ pub fn put_roots(roots: std.os.Fd, at: u64, bytes: [u8], reach: u64, p: NodesOrd
     std.sys.Fs.sync(roots, std.os.SyncMode.Ordered)?
 }
 
+/// Writes `bytes`, a restart point that names main's first `main` positions, in table `ids`, and
+/// the first `drafts` rows of table `drafts_at`, once those tables and the roots before it are
+/// ordered on disk, and orders it after them.
+pub fn put_checkpoint(fd: std.os.Fd, at: u64, bytes: [u8], ids: str, main: u64, drafts_at: str, drafts: u64, p: NodesOrdered) needs { std.sys.Fs } fails { std.sys.IoError } requires orders(p, ids, main) && orders(p, drafts_at, drafts) {
+    let done: u64 = 0
+    while done < bytes.len() {
+        done += std.sys.Fs.write_at(fd, at + done, bytes[done..bytes.len()])?
+    }
+    std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
+}
+
+/// Whether `p` orders table `name` through exactly its first `len` entries.
+pub fn orders(p: NodesOrdered, name: str, len: u64) -> bool {
+    match p.table(name) {
+        .Some(n) => n == len,
+        .None => false,
+    }
+}
+
 /// Lets go of the proof once the roots it covers are written.
 pub fn written(move p: NodesOrdered) {
     let NodesOrdered { .. } = move p

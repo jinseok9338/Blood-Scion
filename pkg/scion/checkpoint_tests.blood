@@ -1,0 +1,94 @@
+namespace scion
+
+test "a checkpoint is read from the newer of its slots, and a missing, torn or misplaced one is passed over" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c")?
+        assert read_checkpoint("/c")?.is_none()
+        let two = Checkpoint { gen: 2, log_end: 10, count: 3, main: 2, drafts: 1 }
+        let three = Checkpoint { gen: 3, log_end: 20, count: 5, main: 3, drafts: 0 }
+        let both: Vec<u8> = check_bytes(two)
+        for b in check_bytes(three) { both.push(b) }
+        std.sys.Fs.write("/c/$CHECK_FILE", both)?
+        assert read_checkpoint("/c")? == .Some(three)
+        let torn = both.clone()
+        torn[CHECK_SIZE + 9] = torn[CHECK_SIZE + 9] ^ 1
+        std.sys.Fs.write("/c/$CHECK_FILE", torn)?
+        assert read_checkpoint("/c")? == .Some(two)
+        std.sys.Fs.write("/c/$CHECK_FILE", check_bytes(three))?
+        assert read_checkpoint("/c")?.is_none()
+        std.sys.Fs.write("/c/$CHECK_FILE", both[0..CHECK_SIZE + 10].to_vec())?
+        assert read_checkpoint("/c")? == .Some(two)
+        assert check_from(check_bytes(Checkpoint { gen: 0, log_end: 0, count: 0, main: 0, drafts: 0 })).is_none()
+    }
+}
+
+test "each save of a root, and no other sync, writes a checkpoint of main, the log and the drafts open then, in the slot of its gen" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        let _ = edit(r, "", "kept", "1")?
+        assert read_checkpoint("/r")?.is_none() && !std.sys.Fs.exists("/r/${drafts_file(1)}")?
+        for n in 1u64..4 {
+            let _ = r.land(edit(r, "", "f$n", "1")?)?
+            let (end, count) = r.state.with { mut s => (s.end, s.count) }
+            assert read_checkpoint("/r")? == .Some(Checkpoint { gen: n, log_end: end, count, main: n, drafts: 1 })
+        }
+        let slots = std.sys.Fs.read("/r/$CHECK_FILE")?
+        assert slots.len() == 2 * CHECK_SIZE && check_from(slots[0..CHECK_SIZE]) is .Some(_)
+    }
+}
+
+/// Lands three changesets with a root at every landing, a draft open across them.
+priv fn saves() needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported } {
+    let r = Repo.open_with("/r", 1)?
+    defer Repo.close(move r)
+    let _ = edit(r, "", "kept", "1")?
+    for n in 0..3u64 { let _ = r.land(edit(r, "", "f$n", "1")?)? }
+}
+
+test "with ordered writes lost to a power cut, the checkpoint left names no more than the log holds" (seed: u64) {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, ordered_volatile: true })
+        std.sys.Fs.make_dir_all("/r")?
+        saves()?
+        std.sim.Disk.crash(seed)
+        let .Some(c) = read_checkpoint("/r")? else { return }
+        assert c.log_end <= std.sys.Fs.read("/r/log")?.len()
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        let (end, count, main) = r.state.with { mut s => (s.end, s.count, s.index.main_ids.len()) }
+        assert c.log_end <= end && c.count <= count && c.main <= main
+    }
+}
+
+test "a save whose log grew while its sync ran writes no checkpoint nor its drafts, and the next save writes one" {
+    let armed = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move armed)
+    let entered = std.sync.Shared.new(std.sync.Barrier.new(2))
+    defer std.sync.Shared.release(move entered)
+    let release = std.sync.Shared.new(std.sync.Barrier.new(2))
+    defer std.sync.Shared.release(move release)
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.tasks.Tasks = std.tasks.PoolTasks, SyncGate(armed, entered, release), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        std.sys.Fs.make_dir_all("/r")?
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        let _ = r.land(edit(r, "", "f", "1")?)?
+        let .Some(before) = read_checkpoint("/r")? else { fail Broken { kind: .CorruptDerived, at: 0 } }
+        let d = edit(r, "", "g", "1")?
+        armed.with { a => a.store(true, .SeqCst) }
+        let _ = std.tasks.par_map([0u64, 1], { i => {
+            if i == 0 {
+                let landed: Option<str> = try r.land(d)
+                return landed.is_some()
+            }
+            let _ = entered.with { b => b.wait() }
+            defer { let _ = release.with { b => b.wait() } }
+            let wrote: Option<bool> = r.state.with { mut s => try record(r.log, mut s, Entry { main: false, sets: [draft_of("", "late")] }) }
+            wrote ?? false
+        } })
+        assert read_checkpoint("/r")? == .Some(before) && !std.sys.Fs.exists("/r/${drafts_file(before.gen + 1)}")?
+        let _ = r.land(edit(r, "", "h", "1")?)?
+        let (end, count) = r.state.with { mut s => (s.end, s.count) }
+        assert read_checkpoint("/r")? == .Some(Checkpoint { gen: before.gen + 1, log_end: end, count, main: 3, drafts: 1 })
+    }
+}

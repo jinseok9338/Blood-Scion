@@ -25,8 +25,10 @@ priv linear struct State {
     priv broken: bool
     /// What reads see: only what is on disk, so nothing a read saw can vanish in a power cut.
     priv shown: durable.Synced
-    /// The top of main as reads see it ([[shown]]): main.s top when the sync that moved it began.
+    /// The top of main as reads see it ([[shown]]): main's top when the sync that moved it began.
     priv shown_head: str
+    /// The `gen` of the newest [[Checkpoint]] written, 0 for none.
+    priv gen: u64
 }
 
 /// Shared by the thread that serves reads and the worker threads that serve writes. `state` covers
@@ -96,7 +98,7 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
             fail e
         },
     }
-    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, last, marked, spooled: 0, shown: durable.Synced.nothing(), shown_head: "" }
+    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, last, marked, spooled: 0, gen: 0, shown: durable.Synced.nothing(), shown_head: "" }
     errdefer close_state(move state)
     open_tree(log, mut state)?
     catch_up(log, mut state)?
@@ -189,9 +191,7 @@ priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys
             r.state.with { mut s => {
                 s.shown = proof
                 s.shown_head = head
-                let on_disk = order_tables(mut s, move on_disk)?
-                if s.tree.unsaved() == 0 { return scion.saved.unused(move on_disk) }
-                s.tree.save(std.num.min(s.tree.len(), upto.main / s.tree.every()), move on_disk) catch { e => { s.broken = true; fail e } }
+                save_derived(mut s, move on_disk, upto)?
             } }
             done = upto.end
         }
