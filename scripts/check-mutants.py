@@ -185,11 +185,12 @@ def judge(m, tree, took, each):
 
     def step(name, cmd):
         t = time.time()
-        code = run(cmd, tree, end - t)[0]
+        code, out = run(cmd, tree, end - t)
         took.append(f"{name} {time.time() - t:.0f}s" + (" (stopped: out of time)" if code is None else ""))
         if code is None:
             raise TimeoutError
-        return code != 0
+        # blood test exits 2 when no test matches: nothing ran, so nothing refused the mutant.
+        return code != 0 and not (code == 2 and "no matching tests" in out)
     full = os.path.join(tree, m["path"])
     orig = open(full).read()
     lines = orig.split("\n")
