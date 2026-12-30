@@ -71,10 +71,10 @@ pub enum Command {
 }
 
 pub fn run(cmd: Command)
-    needs { scion.Squeeze, http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals }
+    needs { scion.Squeeze, http.Call, http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks }
     fails {
         http.ClientError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, Refused,
-        scion.Broken, scion.Damaged, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict, scion.server.BadConfig, scion.server.BadTokens, scion.server.Insecure,
+        scion.Broken, scion.Damaged, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict, http.WorkerLimitExceeded, scion.server.BadConfig, scion.server.BadTokens, scion.server.Insecure,
     }
 {
     match cmd {
@@ -138,7 +138,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         let cmd = cli.parse<Command>(std.os.args())?
         let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
         let token = std.sys.Env.var_non_empty("SCN_TOKEN") ?? ""
-        provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), std.sys.Threads.Live, scion.Squeeze.Lane } {
+        provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch), std.sys.Threads.Live, scion.Squeeze.Lane } {
             if token.is_empty() {
                 provide { http.Call.FromClient } { run(cmd)? }
             } else {
@@ -163,6 +163,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         scion.server.BadTokens { line } => { std.sys.Stdio.eprintln("scn: SCION_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name> <expires, unix seconds>`"); 1 },
         scion.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("scn: $setting $why"); 1 },
         scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("scn: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
+        http.WorkerLimitExceeded { requested, limit } => { std.sys.Stdio.eprintln("scn: $requested worker threads asked, this machine allows $limit"); 1 },
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
             | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. }
             | http.RouteConflict.BacktrackLimitExceeded { .. } => {

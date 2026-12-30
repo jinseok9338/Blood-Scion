@@ -115,32 +115,37 @@ test "the start-up notice names torn log tails and says nothing when there are n
     }
 }
 
+/// The server's own body limit, which writes and uploads (worker routes) are held to besides
+/// their route's; `http.Call.Loopback` applies the default 1 MiB instead.
+priv const SERVER_LIMITS: http.Config = http.Config { max_body: scion.MAX_BLOB }
+
 test "a blob over one part goes up in parts over HTTP and is stored under the hash of all its bytes" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-        let api = scion.Api.Http.Client { base: "http://local" }
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App } {
         let bytes: Vec<u8> = [(i % 253).to_u8() for i in 0..scion.UPLOAD_PART + 1]
-        let blob = scion.send_blob(api, bytes, .None)?
-        assert blob == scion.hex_id(bytes)
+        let id = http.call_req(http.TestReq.post("/uploads"), SERVER_LIMITS).body_text()?
+        assert http.call_req(http.TestReq.put("/uploads/$id?offset=0").body_bytes(bytes[0..scion.UPLOAD_PART]), SERVER_LIMITS).status == 200
+        assert http.call_req(http.TestReq.put("/uploads/$id?offset=${scion.UPLOAD_PART}").body_bytes(bytes[scion.UPLOAD_PART..bytes.len()]), SERVER_LIMITS).status == 200
+        let done = http.call_req(http.TestReq.post("/uploads/$id/blob"), SERVER_LIMITS)
+        assert done.status == 200 && done.body_text()? == scion.hex_id(bytes)
     }
 }
 
 test "a blob over 8 MiB sent in one PUT /blobs is refused before the server reads it" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-        let api = scion.Api.Http.Client { base: "http://local" }
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App } {
         let big: Vec<u8> = [0u8 for _ in 0..scion.UPLOAD_PART + 1]
-        assert try { let _ = api.put_blob(big, .None)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? } == 413
+        assert http.call_req(http.TestReq.put("/blobs").body_bytes(big), SERVER_LIMITS).status == 413
         let whole: Vec<u8> = [0u8 for _ in 0..scion.UPLOAD_PART]
-        assert api.put_blob(whole, .None)? == scion.hex_id(whole)
+        let res = http.call_req(http.TestReq.put("/blobs").body_bytes(whole), SERVER_LIMITS)
+        assert res.status == 200 && res.body_text()? == scion.hex_id(whole)
     }
 }
 
 test "an upload part over 8 MiB is refused before the server reads it" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-        let api = scion.Api.Http.Client { base: "http://local" }
-        let id = api.start_upload()?
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App } {
+        let id = http.call_req(http.TestReq.post("/uploads"), SERVER_LIMITS).body_text()?
         let big: Vec<u8> = [0u8 for _ in 0..scion.UPLOAD_PART + 1]
-        assert try { let _ = api.upload_part(id, big, 0)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? } == 413
-        assert api.upload_size(id)? == 0
+        assert http.call_req(http.TestReq.put("/uploads/$id?offset=0").body_bytes(big), SERVER_LIMITS).status == 413
+        assert http.call_req(http.TestReq.get("/uploads/$id"), SERVER_LIMITS).body_text()? == "0"
     }
 }
 

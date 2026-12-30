@@ -81,7 +81,8 @@ test "secrets can come from files named by SCION_*_FILE, but not from both place
 
 test "a store that answers a PUT with 404 is refused, not counted as stored" {
     let nowhere = scion.S3Config { endpoint: "http://local", bucket: "no-such-route", zone: "us-east-1", access: "scion", secret: "scion-secret" }
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/srv"), scion.Api.Http.App, http.Call.Loopback } {
+    let answers = http.ClientStubConfig { default_reply: .Some(http.StubReply.Ok { status: 404 }) }
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, scion.LogStore.None, http.Client.Stub(move answers) } {
         provide { scion.BlobStore.S3(nowhere) } {
             let r = scion.Repo.open("/r")?
             defer scion.Repo.close(move r)

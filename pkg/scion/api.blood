@@ -6,7 +6,7 @@ namespace scion
 pub const LIST_PAGE: u64 = 1000
 
 @derive(http.Api)
-pub service Api {
+pub shareable service Api {
     /// The id of the newest changeset on main, or "" when main is empty. Like every read of main
     /// here, it includes what any server sharing this repository's log store has landed.
     @http.get(path: "/head", max_body: 0)
@@ -20,7 +20,7 @@ pub service Api {
     /// `base` may name the blob these bytes grew from, such as the previous version of the same
     /// path; the server then keeps only the difference when that is smaller. At most 8 MiB, like
     /// an upload part: a larger blob goes up through `/uploads`, so no request is held whole.
-    @http.put(path: "/blobs", max_body: 8388608)
+    @http.put(path: "/blobs", max_body: 8388608, body_plan: .Worker)
     @http.raw_body(data)
     @http.query_params(base: "base")
     fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered }
@@ -33,7 +33,7 @@ pub service Api {
 
     /// Appends the raw body, at most 8 MiB, to upload `id`. `offset` must be how many bytes the
     /// upload holds, so a part sent twice is refused (400) instead of written twice. Returns the new size.
-    @http.put(path: "/uploads/{id}", max_body: 8388608)
+    @http.put(path: "/uploads/{id}", max_body: 8388608, body_plan: .Worker)
     @http.raw_body(data)
     @http.query_params(offset: "offset")
     fn upload_part(id: str, data: [u8], offset: u64) -> u64 fails { http.Answered }
@@ -43,7 +43,7 @@ pub service Api {
     fn upload_size(id: str) -> u64 fails { http.Answered }
 
     /// Stores the bytes of upload `id` as a blob, as `PUT /blobs` would, and closes the upload.
-    @http.post(path: "/uploads/{id}/blob", max_body: 0)
+    @http.post(path: "/uploads/{id}/blob", max_body: 0, body_plan: .Worker)
     @http.query_params(base: "base")
     fn finish_upload(id: str, base: Option<str>) -> str fails { http.Answered }
 
@@ -59,13 +59,13 @@ pub service Api {
 
     /// Stores a draft changeset, sent as JSON, and returns its id. Nothing on main moves. A server
     /// that takes tokens records the token's name as `author`, whatever was sent.
-    @http.post(path: "/changesets", status: 201, max_body: 67108864)
+    @http.post(path: "/changesets", status: 201, max_body: 67108864, body_plan: .Worker)
     @http.body(c)
     @http.headers(authorization: "Authorization")
     fn commit(c: Changeset, authorization: Option<str>) -> str fails { http.Answered }
 
     /// Puts draft `id` and its unlanded parent drafts on main, all or nothing.
-    @http.post(path: "/land/{id}", max_body: 0)
+    @http.post(path: "/land/{id}", max_body: 0, body_plan: .Worker)
     fn land(id: str) -> Landed fails { http.Answered }
 
     /// The file at `path` in revision `rev` (`main`, a main id or a draft id). Its bytes are at `/blobs/{blob}`.

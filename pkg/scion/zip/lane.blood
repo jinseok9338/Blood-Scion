@@ -11,7 +11,8 @@ pub service Compress {
 
 priv layer Compress.OnLane: Compress {
     fn encoder(dict: [u8], len: u64) -> std.compress.zstd.Encoder {
-        std.compress.zstd.Encoder.with_dict(scion.zstd_options(len + dict.len()), std.compress.zstd.Dict.raw_content(dict))
+        let d = scion.dict_of(dict)
+        std.compress.zstd.Encoder.with_dict(scion.zstd_options(len + d.len()), std.compress.zstd.Dict.raw_content(d))
     }
 }
 
@@ -93,7 +94,7 @@ priv fn serve_lane(feed: std.sync.Channel<Feed>, back: std.sync.Sink<Back>) need
                 .Err(scion.Damaged { id, at }) => Back.Bad { id, at },
             },
             .Piece { bytes } => { let out: Vec<u8> = []; e.push(bytes, mut out); Back.Bytes { bytes: out } },
-            .End => { let out: Vec<u8> = []; let _ = finish(mut e, mut out); Back.Bytes { bytes: out } },
+            .End => { let out: Vec<u8> = []; let _ = finish(mut e, mut out); e = Compress.encoder([], 0); Back.Bytes { bytes: out } },
         }
         if back.send(move answer) is .Err(_) { return }
     }

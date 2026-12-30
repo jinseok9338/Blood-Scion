@@ -31,6 +31,8 @@ report "a repository file removed or renamed outside scion.held: take a scion.he
     "$(grep -nE 'Fs\.(remove_tree|rename)\(' $(find pkg/scion -name '*.blood' -not -name '*_tests.blood' -not -path "pkg/scion/held/*"))"
 report "a repository file cut outside scion.held: take a scion.held.Writable and cut it with Writable.cut or cut_tail." \
     "$(grep -nE 'Fs\.truncate\(' $(find pkg/scion -name '*.blood' -not -name '*_tests.blood' -not -path "pkg/scion/held/*"))"
+report "a blob compressed outside a lane: only scion.zip.Compress.OnLane builds encoders, on a lane's own thread." \
+    "$(grep -nE 'zstd\.(Encoder\.|compress)' $(find pkg/scion -name '*.blood' -not -name '*_tests.blood' -not -path '*/zip/lane.blood'))"
 report "access decided by a token name: add an Access variant instead." \
     "$(grep -nE 'name *(==|!=) *"' pkg/scion/server/auth.blood)"
 

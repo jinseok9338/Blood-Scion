@@ -14,8 +14,8 @@ pub fn torn_notice(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 /// blobs in `store` and the log in `log` too when they are given. Once the log is replayed, says
 /// whether earlier power cuts left torn tails behind.
 pub fn serve(dir: str, port: u16, store: Option<scion.S3Config>, log: Option<PgConfig>, access: Option<AccessConfig>)
-    needs { scion.Squeeze, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.TlsRoots, std.sys.Signals, http.Call }
-    fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, http.Client }
+    fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
 {
     if store is .Some(c) {
         std.sys.Stdio.eprintln("blobs: kept in ${c.endpoint}/${c.bucket} and on the local disk")
@@ -27,8 +27,8 @@ pub fn serve(dir: str, port: u16, store: Option<scion.S3Config>, log: Option<PgC
 }
 
 priv fn with_log(dir: str, port: u16, log: Option<PgConfig>, access: Option<AccessConfig>)
-    needs { scion.Squeeze, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.TlsRoots, std.sys.Signals, scion.BlobStore }
-    fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, scion.BlobStore }
+    fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
 {
     if log is .Some(p) {
         std.sys.Stdio.eprintln("log: kept in PostgreSQL as `${p.repo}` and on the local disk")
@@ -40,8 +40,8 @@ priv fn with_log(dir: str, port: u16, log: Option<PgConfig>, access: Option<Acce
 }
 
 priv fn listen(dir: str, port: u16, access: Option<AccessConfig>)
-    needs { scion.Squeeze, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, scion.BlobStore, scion.LogStore }
-    fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, scion.BlobStore, scion.LogStore }
+    fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
 {
     let notice = torn_notice(dir)?
     if !notice.is_empty() { std.sys.Stdio.eprintln(notice) }
@@ -49,8 +49,15 @@ priv fn listen(dir: str, port: u16, access: Option<AccessConfig>)
 }
 
 priv fn gated(dir: str, port: u16, access: Option<AccessConfig>)
-    needs { scion.Squeeze, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, scion.BlobStore, scion.LogStore, Audit }
-    fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, scion.BlobStore, scion.LogStore, Audit }
+    fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
+{
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane } { open_to(dir, port, access)? }
+}
+
+priv fn open_to(dir: str, port: u16, access: Option<AccessConfig>)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, scion.BlobStore, scion.LogStore, Audit, scion.Squeeze }
+    fails { std.sys.IoError, std.os.Errno, scion.Broken, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
 {
     if access is .Some(a) {
         std.sys.Stdio.eprintln("auth: ${a.tokens.len()} token(s) accepted, ${a.rate} requests a second each; listening on every address")
@@ -70,9 +77,7 @@ priv layer Open: http.HeadGate {
 /// every answer, refusals included, carries headers that keep caches and browsers from storing,
 /// sniffing or framing it. Every request it answers is counted for `GET /metrics`, which it serves
 /// itself, and written to the [[Audit]] log as one `request` line.
-priv layer Hardened: http.Exchange needs { http.App, http.HeadGate, Identity, Audit, std.sys.Clock } {
-    let counts: Mutex<Counts> = Mutex.new(Counts.empty())
-
+priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, Identity, Audit, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         b.add(http.Method.Get, "/metrics", METRICS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
@@ -84,9 +89,7 @@ priv layer Hardened: http.Exchange needs { http.App, http.HeadGate, Identity, Au
             http.HeadVerdict.Proceed => http.ExchangeHeadVerdict.ProceedNoContinue,
             http.HeadVerdict.ContinueThenProceed => http.ExchangeHeadVerdict.Proceed,
             http.HeadVerdict.Reply(answer) => {
-                let e = request_event(req, answer.status, start)
-                counts.with { mut c => c.add(e.route, e.status, e.took_us * 1000) }
-                Audit.record(e)
+                tally(counts, req, answer.status, start)
                 http.ExchangeHeadVerdict.Reply(move answer)
             },
         }
@@ -94,10 +97,9 @@ priv layer Hardened: http.Exchange needs { http.App, http.HeadGate, Identity, Au
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
-        let answer = if req.route_id() == METRICS_ROUTE { http.Response.text(200, counts.with { mut c => c.text() }) } else { http.App.handle(mut req) }
-        let e = request_event(req, answer.status, start)
-        counts.with { mut c => c.add(e.route, e.status, e.took_us * 1000) }
-        Audit.record(e)
+        let answer = if req.route_id() == METRICS_ROUTE { http.Response.text(200, std.sync.Shared.with_mutex(counts, { mut c => c.text() })) } else { http.App.handle(mut req) }
+        tally(counts, req, answer.status, start)
+        let _ = std.mem.trim_heap()
         http.Outcome.Reply(move answer)
     }
 
@@ -112,6 +114,14 @@ priv layer Hardened: http.Exchange needs { http.App, http.HeadGate, Identity, Au
 
 /// The route id of `GET /metrics`, past the ids the [[scion.Api]] routes take.
 priv const METRICS_ROUTE: u32 = 1_000_000
+
+/// Counts `req`, answered with `status` after the server began on it at `start`, for `GET /metrics`
+/// and writes its `request` line to the [[Audit]] log.
+priv fn tally(counts: std.sync.Shared<Mutex<Counts>>, req: http.Request, status: u16, start: u64) needs { Identity, Audit, std.sys.Clock } {
+    let e = request_event(req, status, start)
+    std.sync.Shared.with_mutex(counts, { mut c => c.add(e.route, e.status, e.took_us * 1000) })
+    Audit.record(e)
+}
 
 /// The `request` line for `req`, answered with `status`, that the server began on at `start`.
 priv fn request_event(req: http.Request, status: u16, start: u64) -> Event needs { Identity, std.sys.Clock } {
@@ -135,12 +145,47 @@ pub const SECURITY_HEADERS: [(str, str); 4] = [
     ("referrer-policy", "no-referrer"),
 ]
 
-/// Serves until SIGTERM or SIGINT, then gives requests in flight [[DRAIN_MS]] to finish.
+/// How many writes and uploads may run or wait for a worker at once. One more is answered 503
+/// with `Retry-After`, so a flood of writes is refused instead of queued without end.
+pub const WRITE_QUEUE: u64 = 64
+
+/// How many worker threads answer writes. Writers mostly wait on disk syncs and the pack's lock,
+/// and each worker's malloc arena keeps the most it ever held (0.4 to 1.1 MB on Linux), so two.
+pub const WORKERS: u64 = 2
+
+/// Serves until SIGTERM or SIGINT, then gives requests in flight [[DRAIN_MS]] to finish. Reads are
+/// answered on this thread; writes and uploads on a pool of worker threads, so no read waits
+/// behind a large blob.
 priv fn run(addr: u32, port: u16)
-    needs { std.sys.Fs, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
-    fails { std.sys.IoError, http.RouteConflict }
+    needs { std.sys.Fs, scion.Api, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
-    provide { Hardened, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { run_exchange(addr, port)? }
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { Writes(counts), http.SseHub.None } {
+        let pool = http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: WRITE_QUEUE, retry_after_secs: .Some(1) } })?
+        defer pool.release()
+        scope {
+            let workers = fork { pool.run() }
+            defer std.tasks.Task.join_ok(move workers)
+            defer pool.close()
+            provide { Hardened(counts), http.Ticker.None, http.WorkerLane.FromPool(pool), http.PipeLane.None } { run_exchange(addr, port)? }
+        }
+    }
+}
+
+/// Answers the routes the API marks `body_plan: .Worker` on a worker thread, counted and logged
+/// like the rest; the time counted starts when a worker takes the request. Then it hands the
+/// process's freed heap back to the system: glibc keeps each thread's arena at the most it ever
+/// held, so without this every worker and the compression lane keep their peak.
+priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { scion.Api, Identity, Audit, std.sys.Clock } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let start = std.sys.Clock.now()
+        let answer = provide { scion.Api.Http.App } { http.App.handle(mut req) }
+        tally(counts, req, answer.status, start)
+        let _ = std.mem.trim_heap()
+        http.Outcome.Reply(move answer)
+    }
 }
 
 priv fn run_exchange(addr: u32, port: u16)
@@ -160,6 +205,11 @@ priv fn run_exchange(addr: u32, port: u16)
     let options = http.ServeOptions { config: http.Config { max_body: scion.MAX_BLOB }, max_conns: conns, drain_ms: DRAIN_MS }
     let (cycle, reactor, transport) = http.SignalCycle.open(listener, signals, options)?
     defer { cycle.close(mut reactor); reactor.close_sockets(transport) }
+    let rid = reactor.id()
+    if !http.WorkerLane.claim_reactor(rid, http.OffloadWake.from_waker(reactor.waker()?)) {
+        fail std.sys.io(std.sys.IoKind.Invalid, "the worker pool is already bound to another reactor")
+    }
+    defer http.WorkerLane.release_reactor(rid)
     while !reactor.is_drained() && !std.tasks.scope_cancelled() {
         let now = cycle.begin(mut reactor, mut transport, signals)?
         reactor.dispatch_exchange_sockets(transport, router, session, now)?

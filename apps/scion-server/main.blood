@@ -8,9 +8,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.os.Errno, h
         std.sys.Stdio.eprintln("usage: scion <repo dir> [port]")
         return 2
     }
+    provide { Malloc } { let _ = Malloc.cap_arenas(1) }
     try {
         let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-        provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient, std.sys.Threads.Live, scion.Squeeze.Lane } {
+        provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch) } {
             let vars = scion.server.with_secret_files(std.sys.Env.vars())?
             let store = scion.server.s3_from_env(vars)?
             let log = scion.server.pg_from_env(vars)?
@@ -26,7 +27,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.os.Errno, h
         scion.server.BadTokens { line } => { std.sys.Stdio.eprintln("scion: SCION_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name> <expires, unix seconds>`"); 1 },
         scion.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("scion: $setting $why"); 1 },
         scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("scion: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
+        http.WorkerLimitExceeded { requested, limit } => { std.sys.Stdio.eprintln("scion: $requested worker threads asked, this machine allows $limit"); 1 },
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("scion: $path: $kind"); 1 },
         _ => ?,
     }
+}
+
+/// glibc gives each thread that allocates its own malloc arena, and an arena keeps the most it
+/// ever held, so the reactor, the compression lane and every write worker would each keep their
+/// own peak. Capped at one before any thread starts, they share the main arena, which the trim
+/// after each request hands back. Off glibc it does nothing.
+extern service Malloc {
+    fn cap_arenas(n: i32) -> i32 = "scion_cap_arenas"
 }
