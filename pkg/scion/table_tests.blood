@@ -269,3 +269,26 @@ test "a rows file with no rows opens again, keeping them all is allowed, and one
         assert rows_open("/t")? == "refused"
     }
 }
+
+test "a rows file whose head a cut left short or unwritten starts over, and one with another head is refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/t")?
+        for (head, got) in [([1u8, 2, 3].to_vec(), "empty"), ([0u8; 16].to_vec(), "empty"), ([0u8; 40].to_vec(), "empty"), (std.bytes.of_str("SCNROWS1").view_of().to_vec(), "empty"), (std.bytes.of_str("SCNROWS2xxxxxxxx").view_of().to_vec(), "refused")] {
+            std.sys.Fs.write("/t/rows", head)?
+            let what = try {
+                {
+                    let r = scion.table.Rows.open(writable("/t")?, "rows", 8)?
+                    defer scion.table.Rows.close(move r)
+                    r.push(tval(5))?
+                }
+                let r = scion.table.Rows.open(writable("/t")?, "rows", 8)?
+                defer scion.table.Rows.close(move r)
+                if r.len() == 1 && r.get(0)? == tval(5) { "empty" } else { "kept" }
+            } catch {
+                scion.table.Corrupt { .. } => "refused",
+                _ => ?,
+            }
+            assert what == got
+        }
+    }
+}
