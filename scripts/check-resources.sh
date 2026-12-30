@@ -1,5 +1,5 @@
 #!/bin/sh
-# Lands a fixed generated history through scn, then fails if the pack, the log or the server's
+# Lands a fixed generated history through scn, then fails if the pack, the log, the derived tree or the server's
 # memory grew past scripts/resources.txt. Memory is checked on Linux only (/proc): peak_kb is the
 # server's peak while landing the history, index_kb what a restart on it holds beyond an empty one.
 # Usage: scripts/check-resources.sh [--update]  (--update rewrites the baseline from this run)
@@ -54,9 +54,11 @@ index=$(($(mem VmRSS) - empty))
 stop
 pack=$(wc -c < "$tmp/repo/blobs.pack" | tr -d ' ')
 log=$(wc -c < "$tmp/repo/log" | tr -d ' ')
+derived=$(wc -c < "$tmp/repo/derived.pack" | tr -d ' ')
+roots=$(wc -c < "$tmp/repo/derived.roots" | tr -d ' ')
 
 if [ "${1:-}" = "--update" ]; then
-  printf 'pack_bytes %s\nlog_bytes %s\npeak_kb %s\nindex_kb %s\n' "$pack" "$log" "$peak" "$index" > "$baseline"
+  printf 'pack_bytes %s\nlog_bytes %s\nderived_bytes %s\nroots_bytes %s\npeak_kb %s\nindex_kb %s\n' "$pack" "$log" "$derived" "$roots" "$peak" "$index" > "$baseline"
   cat "$baseline"
   exit 0
 fi
@@ -72,6 +74,8 @@ check() {
 }
 check pack_bytes "$pack" 2
 check log_bytes "$log" 2
+check derived_bytes "$derived" 2
+check roots_bytes "$roots" 2
 if [ -r /proc/self/status ]; then
   check peak_kb "$peak" 20
   check index_kb "$index" 15

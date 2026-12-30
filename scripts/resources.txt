@@ -1,4 +1,6 @@
 pack_bytes 523831
 log_bytes 699013
+derived_bytes 113036
+roots_bytes 104
 peak_kb 10096
 index_kb 1640
