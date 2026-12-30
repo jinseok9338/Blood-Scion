@@ -183,7 +183,8 @@ priv fn catch_up(log: std.os.Fd, mut s: State) needs { std.sys.Fs, LogStore } fa
 /// so what it folded in from the [[LogStore]] is not hidden until the next write. Writers waiting here share a
 /// sync: the one that gets the lock first syncs everything written so far, which may cover the
 /// others. A failed sync leaves the disk unknown, and reads go on seeing main as it was before.
-/// Derived tree roots are saved only up to the synced main, so none names a landing a cut can lose.
+/// Derived tree roots are saved only up to the synced main, so none names a landing a cut can lose,
+/// and with the proof of that sync ([[scion.saved.log_synced]]), so their writes are ordered after it.
 priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     r.synced.with { mut done =>
         if done < end {
@@ -194,7 +195,7 @@ priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys
             let proof = durable.sync(r.log, upto) catch { e => { r.state.with { mut s => s.broken = true }; fail e } }
             r.state.with { mut s => {
                 s.shown = proof
-                s.tree.save(std.num.min(s.tree.len(), upto.main / s.tree.every())) catch { e => { s.broken = true; fail e } }
+                s.tree.save(std.num.min(s.tree.len(), upto.main / s.tree.every()), scion.saved.log_synced(proof)) catch { e => { s.broken = true; fail e } }
             } }
             done = upto.end
         }

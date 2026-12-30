@@ -1,5 +1,13 @@
 namespace scion
 
+/// The proof that main's first `main` positions are on disk, from a log of the test's own.
+priv fn logged(main: u64) -> scion.saved.LogSynced needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/proof")?
+    let log = std.sys.Fs.open("/proof/log", std.sys.OpenHow.ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move log)
+    scion.saved.log_synced(scion.durable.sync(log, Shown { main: main, end: 0 })?)
+}
+
 /// The proof that `dir` is held, as a repository open on it would have it. The test's own file
 /// system holds no other lock and no other format, so neither refusal can happen here.
 priv fn writable(dir: str) -> scion.held.Writable needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -24,7 +32,7 @@ priv fn put_positions(mut d: Derived, from: u64, to: u64) needs { std.sys.Fs } f
         let v = d.put(version_at(pos))?
         let top = d.put(Node.Leaf { keys: ["p$pos"], vals: [2 * v + 1] })?
         d.push_root(top, 0, pos)
-        if pos % 3 == 0 { d.save(pos)? }
+        if pos % 3 == 0 { d.save(pos, logged(pos)?)? }
     }
 }
 
@@ -224,8 +232,9 @@ test "a power cut at any disk operation leaves every saved root readable" {
     }
 }
 
-test "roots whose save returned survive a power cut" (seed: u64) {
+test "after ordered saves a power cut keeps whole roots only, and every kept root reads back" (seed: u64) {
     provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, ordered_volatile: true })
         std.sys.Fs.make_dir_all("/d")?
         {
             let d = Derived.open(writable("/d")?, 1)?
@@ -235,7 +244,7 @@ test "roots whose save returned survive a power cut" (seed: u64) {
         }
         let d = Derived.open(writable("/d")?, 1)?
         defer Derived.close(move d)
-        assert d.len() >= 6
+        assert d.len() <= 7
         assert all_read_back(mut d)?
     }
 }

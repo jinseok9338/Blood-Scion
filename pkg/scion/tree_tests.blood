@@ -69,7 +69,7 @@ test "the derived tree reads the same as the index at every root, across reopens
                 sets.push(changes.clone())
                 x.apply(Entry { main: true, sets: [Changeset { parent: x.head(), author: "t", message: "m", time: session, changes }] }, x.main.len())?
                 derive_rest(mut d, x, sets)?
-                if t.pick(5) == 0 { d.save(d.len())? }
+                if t.pick(5) == 0 { d.save(d.len(), logged(d.len() * d.every())?)? }
             }
             let r = Ref { sets: sets.clone() }
             for _ in 0..4 { assert same_answers(mut d, r, t.pick(d.len() + 1), paths)? }
