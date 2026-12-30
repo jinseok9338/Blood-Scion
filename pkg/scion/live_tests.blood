@@ -11,7 +11,7 @@ priv fn live_tree(mut d: Derived, gone: [bool]) -> u64 needs { std.sys.Fs } fail
     for i in 0..names.len() { if gone[i] { dead.push(Edit { pos: 2, change: Change { path: names[i].clone() } }) } }
     let top = if dead.is_empty() { one } else { d.grow(one, dead)? }
     d.push_root(top, 0, 7)
-    d.save(1)?
+    d.save(1, logged(1)?)?
     top
 }
 

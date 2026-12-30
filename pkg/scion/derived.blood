@@ -240,19 +240,22 @@ priv fn read_node(pack: std.os.Fd, at: u64, end: u64) -> Option<(Node, u64)> nee
     .Some((Node.decode(body)?, len))
 }
 
-/// Puts the nodes and the first `upto` roots on disk: the pack is synced first, so a
-/// saved root never names a node a cut can lose, then the roots, [[SAVE_BATCH]] to a sync.
-pub fn Derived.save(mut d: Derived, upto: u64) needs { std.sys.Fs } fails { std.sys.IoError } requires upto <= d.len() {
-    if upto <= d.saved { return }
-    std.sys.Fs.sync(d.pack, std.os.SyncMode.Stable)?
+/// Writes the nodes and the first `upto` roots in order, once `log` shows the positions they
+/// were derived from are on disk: the pack's writes are ordered first, so a root that survives a
+/// cut never names a node that did not, then the roots, [[SAVE_BATCH]] to an ordering. A root
+/// lost to a cut is derived again from the log at the next open.
+pub fn Derived.save(mut d: Derived, upto: u64, move log: scion.saved.LogSynced) needs { std.sys.Fs } fails { std.sys.IoError } requires upto <= d.len() && upto * d.every <= log.main() {
+    if upto <= d.saved { return scion.saved.unused(move log) }
+    let nodes = scion.saved.order_nodes(d.pack, d.end, move log)?
+    errdefer scion.saved.written(move nodes)
     let from = d.saved
     while d.saved < upto {
         let n = std.num.min(SAVE_BATCH, upto - d.saved)
         let out = std.bytes.Bytes.with_capacity(n * ROOT_SIZE)
         for pos in d.saved + 1..d.saved + n + 1 { root_bytes(mut out, pos, d.fresh[pos - from - 1]) }
-        let _ = write_all_at(d.roots, DERIVED_HEAD + d.saved * ROOT_SIZE, out.view_of())?
-        std.sys.Fs.sync(d.roots, std.os.SyncMode.Stable)?
+        scion.saved.put_roots(d.roots, DERIVED_HEAD + d.saved * ROOT_SIZE, out.view_of(), d.fresh[d.saved + n - from - 1].end, nodes)?
         d.saved += n
     }
+    scion.saved.written(move nodes)
     d.fresh = d.fresh.view_of()[upto - from..].to_vec()
 }
