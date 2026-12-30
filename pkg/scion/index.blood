@@ -25,6 +25,13 @@ pub struct LogLine {
     pub changes: Vec<Change>
 }
 
+/// A draft as the log recorded it. Once it lands its changes are kept once, on main at `pos`, and
+/// the draft keeps only the parent it was written on, so reads of the draft id still see that base.
+priv enum Draft {
+    Open { c: Changeset },
+    Landed { parent: str, pos: u64 },
+}
+
 // shortcut: every changeset stays in memory, page `main` from the log when the repo outgrows RAM.
 /// Position `n` on main is `main[n - 1]`. Position 0 is the empty root. Maps keyed by client
 /// paths and ids hash with `key`, a per-process secret, so crafted keys cannot flood a bucket.
@@ -33,7 +40,7 @@ pub struct Index {
     priv main: Vec<Changeset>
     priv main_ids: Vec<str>
     priv main_pos: std.SecureMap<str, u64>
-    priv drafts: std.SecureMap<str, Changeset>
+    priv drafts: std.SecureMap<str, Draft>
     priv landed: std.SecureMap<str, u64>
     priv history: std.SecureMap<str, Vec<Touch>>
     priv dirs: std.SecureMap<str, u64>
@@ -111,7 +118,7 @@ pub fn Index.chain(x: Index, rev: str) -> Chain fails { Missing } {
         let .Some(d) = x.drafts.get_view(at) else {
             fail Missing { kind: .Revision, name: rev.clone() }
         }
-        let up = d.parent.clone()
+        let up = match d { .Open { c } => c.parent.clone(), .Landed { parent, .. } => parent.clone() }
         drafts.push(at.clone())
         at = up
     }
@@ -121,9 +128,12 @@ pub fn Index.chain(x: Index, rev: str) -> Chain fails { Missing } {
 priv fn Index.overlay(x: Index, c: Chain) -> std.SecureMap<str, Change> {
     let over: std.SecureMap<str, Change> = std.SecureMap.with_key(x.key)
     for id in c.drafts {
-        if x.drafts.get_view(id) is .Some(d) {
-            for ch in d.changes { over.insert(ch.path.clone(), ch.clone()) }
+        let changes = match x.drafts.get_view(id) {
+            .Some(.Open { c: d }) => d.changes.clone(),
+            .Some(.Landed { pos, .. }) => x.main[pos - 1].changes.clone(),
+            .None => [],
         }
+        for ch in changes { over.insert(ch.path.clone(), ch.clone()) }
     }
     over
 }
@@ -206,7 +216,7 @@ pub fn Index.apply(mut x: Index, move e: Entry) fails { Broken } {
     for c in e.sets {
         c.check() catch { Invalid { .. } => fail Broken { kind: .CorruptLog } }
         if !e.main {
-            x.drafts.insert(c.id(), c.clone())
+            x.drafts.insert(c.id(), Draft.Open { c: c.clone() })
             continue
         }
         if c.parent != x.head() { fail Broken { kind: .WrongParent } }
@@ -214,8 +224,10 @@ pub fn Index.apply(mut x: Index, move e: Entry) fails { Broken } {
     }
     for origin in e.lands {
         if x.landed.contains(origin) { fail Broken { kind: .CorruptLog } }
-        let .Some(draft) = x.drafts.get_cloned(origin) else { fail Broken { kind: .CorruptLog } }
+        let .Some(.Open { c: draft }) = x.drafts.get_cloned(origin) else { fail Broken { kind: .CorruptLog } }
+        let parent = draft.parent.clone()
         x.put_on_main(Changeset { parent: x.head(), origin: origin.clone(), ..draft })
+        x.drafts.insert(origin.clone(), Draft.Landed { parent, pos: x.main.len() })
     }
 }
 

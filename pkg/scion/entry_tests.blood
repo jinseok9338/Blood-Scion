@@ -39,3 +39,21 @@ test "a landing of a draft the log does not hold, or holds landed already, is a 
         assert x.main_ids.len() == 1
     }
 }
+
+test "a landed draft still reads as it was written, and committing it again changes nothing" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let v1 = r.land(edit(r, "", "f", "1")?)?
+        let g = edit(r, v1, "g", "g")?
+        let _ = r.land(edit(r, v1, "f", "2")?)?
+        let _ = r.land(g)?
+        assert text_at(r, g, "f")? == "1"
+        assert text_at(r, g, "g")? == "g"
+        assert text_at(r, "main", "f")? == "2"
+        let lines = r.log("", 10).len()
+        assert edit(r, v1, "g", "g")? == g
+        assert r.land(g)? == r.head()
+        assert r.log("", 10).len() == lines
+    }
+}

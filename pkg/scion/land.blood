@@ -24,7 +24,7 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Inv
     let parent = x.head()
     for d in c.drafts {
         if x.landed.contains(d) { continue }
-        let .Some(draft) = x.drafts.get_view(d) else { fail Missing { kind: .Revision, name: d.clone() } }
+        let .Some(.Open { c: draft }) = x.drafts.get_view(d) else { fail Missing { kind: .Revision, name: d.clone() } }
         for ch in draft.changes {
             let last = x.touched(ch.path)
             let live = over.get_cloned(ch.path) ?? x.at(ch.path, x.main.len()).is_some()
@@ -59,7 +59,7 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Inv
             }
             if blocked && !clash.contains(ch.path) { clash.push(ch.path.clone()) }
         }
-        let next = Changeset { parent: parent.clone(), origin: d.clone(), ..draft.to_owned() }
+        let next = Changeset { parent: parent.clone(), origin: d.clone(), ..draft.clone() }
         parent = next.id()
         sets.push(next)
     }
