@@ -141,3 +141,24 @@ test "a one-line change to a large file is stored as a tiny delta and reads back
         assert r.get_blob(b)? == new
     }
 }
+
+test "the zstd window is the smallest that covers base and blob together, never over 8 MiB" {
+    for (span, want) in [(0u64, 10u64), (1024, 10), (1025, 11), (12_000, 14), (8_388_608, 23), (268_435_456, 23)] {
+        assert zstd_options(span).window_log == want
+    }
+}
+
+test "a blob stored with the fixed 8 MiB window older packs used still reads back" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let bytes = version(1)
+        let id = hex_id(bytes)
+        let old = std.compress.zstd.compress_with_dict_options(bytes, std.compress.zstd.Dict.raw_content([]), std.compress.zstd.EncodeOptions { window_log: 23, checksum: false })
+        std.sys.Fs.make_dir_all("/r")?
+        std.sys.Fs.write("/r/blobs.pack", pack_record(id, "", 0, old).view_of().to_vec())?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.get_blob(id)? == bytes
+        let next = r.put_blob(version(2), id)?
+        assert r.get_blob(next)? == version(2)
+    }
+}

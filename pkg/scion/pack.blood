@@ -105,14 +105,14 @@ pub fn Repo.put_blob(r: Repo, bytes: [u8], base: str) -> str needs { std.sys.Fs,
 /// How much input a compression step takes at once.
 pub const CHUNK: u64 = 1_048_576
 
-/// An encoder against `dict`; an empty one gives the same output as [[pack_blob]].
-priv fn encoder(dict: [u8]) -> std.compress.zstd.Encoder {
-    std.compress.zstd.Encoder.with_dict(zstd_options(), std.compress.zstd.Dict.raw_content(dict))
+/// An encoder for `len` bytes against `dict`; an empty one gives the same output as [[pack_blob]].
+priv fn encoder(dict: [u8], len: u64) -> std.compress.zstd.Encoder {
+    std.compress.zstd.Encoder.with_dict(zstd_options(len + dict.len()), std.compress.zstd.Dict.raw_content(dict))
 }
 
 /// The compressed size of `bytes` against `dict`, keeping at most one chunk of output.
 priv fn compressed_len(bytes: [u8], dict: [u8]) -> u64 {
-    let e = encoder(dict)
+    let e = encoder(dict, bytes.len())
     let out: Vec<u8> = []
     let total: u64 = 0
     let at: u64 = 0
@@ -136,7 +136,7 @@ priv fn finish(move e: std.compress.zstd.Encoder, mut out: Vec<u8>) -> bool ensu
 /// Compresses `bytes` into `fd` after `at + PACK_HEADER`, then writes the record header at `at`:
 /// the header goes last so a cut write leaves no header naming missing bytes. Returns the body length.
 priv fn write_record(fd: std.os.Fd, at: u64, id: str, slot: Slot, bytes: [u8], dict: [u8]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    let e = encoder(dict)
+    let e = encoder(dict, bytes.len())
     let out: Vec<u8> = []
     let body = at + PACK_HEADER
     let written: u64 = 0
@@ -225,13 +225,18 @@ priv fn undelta(stored: [u8], base: [u8], id: str) -> Option<Vec<u8>> {
 
 /// How a blob is kept on disk: zstd-compressed. Its id stays the hash of the original bytes.
 pub fn pack_blob(bytes: [u8]) -> Vec<u8> {
-    std.compress.zstd.compress_with_dict_options(bytes, std.compress.zstd.Dict.raw_content([]), zstd_options())
+    std.compress.zstd.compress_with_dict_options(bytes, std.compress.zstd.Dict.raw_content([]), zstd_options(bytes.len()))
 }
 
-/// An 8 MiB window, so a delta can reach anywhere in a base of that size; the default 128 KiB made
-/// deltas of larger files almost as big as the files (measured: 19.7 MB against 5.6 MB). No zstd
-/// checksum: every read already checks the bytes against their id.
-pub fn zstd_options() -> std.compress.zstd.EncodeOptions { std.compress.zstd.EncodeOptions { window_log: 23, checksum: false } }
+/// The smallest window that covers `span` bytes, a base and the blob together, up to 8 MiB, so a
+/// delta can reach anywhere in its base; a fixed 128 KiB made deltas of larger files almost as big
+/// as the files (measured: 19.7 MB against 5.6 MB). The encoder's buffers grow with the window, so a
+/// small blob gets a small one. No zstd checksum: every read already checks the bytes against their id.
+pub fn zstd_options(span: u64) -> std.compress.zstd.EncodeOptions {
+    let wl: u64 = 10
+    while wl < 23 && (1u64 << wl) < span { wl += 1 }
+    std.compress.zstd.EncodeOptions { window_log: wl, checksum: false }
+}
 
 /// The original bytes of a stored blob, checked against `id`. Blobs written before compression are
 /// stored as they are, so a body that does not decompress to `id` is tried as is. `.None` means
