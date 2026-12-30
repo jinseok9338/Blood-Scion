@@ -23,6 +23,17 @@ jobs:
       - run: ./scripts/check-resources.sh
       - run: ./scripts/check-restore.sh
 
+  emails:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: ./scripts/check-emails.sh "$BASE" "$HEAD"
+
   pr-title:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
