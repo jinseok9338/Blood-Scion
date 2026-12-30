@@ -32,3 +32,43 @@ test "after a landing fails on the disk, the next write is refused, wherever it 
     }
     assert refused > 0
 }
+
+/// Lands a draft with a root saved at every landing, on a disk that fails its `k`th operation
+/// from here on. Answers "ok" when nothing failed; when the landing failed, what the next write
+/// is told and how many landings main holds after a reopen.
+priv fn land_on_failing_disk(k: u64) -> (str, u64) needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore, std.sim.Disk } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported, Conflict } {
+    let next = {
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        let first = edit(r, "", "a", "1")?
+        let second = edit(r, "", "b", "2")?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 0 })
+        let failed = try { let _ = r.land(first)?; false } catch {
+            std.sys.IoError { .. } => true,
+            _ => ?,
+        }
+        if !failed { return ("ok", 0) }
+        try { let _ = r.land(second)?; "written after a failure" } catch {
+            Broken { kind, .. } => if kind == .WriteFailed { "refused" } else { "broken another way" },
+            std.sys.IoError { .. } => "the disk failed again",
+            _ => ?,
+        }
+    }
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+    let r = Repo.open_with("/r", 1)?
+    defer Repo.close(move r)
+    (next, r.log("", 10)?.len())
+}
+
+test "a landing whose log sync or derived save fails refuses every write after it, and a reopen shows at most that landing" {
+    let refused: u64 = 0
+    for k in 1u64..80 {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            let (next, landed) = land_on_failing_disk(k)?
+            assert next == "ok" || next == "refused"
+            assert landed <= 1
+            if next == "refused" { refused += 1 }
+        }
+    }
+    assert refused > 2
+}
