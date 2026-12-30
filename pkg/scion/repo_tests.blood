@@ -26,6 +26,30 @@ priv fn text_at(r: Repo, rev: str, path: str) -> str
     std.bytes.to_str(r.get_blob(f.blob)?)?
 }
 
+test "a landing whose log sync or derived save fails leaves every later write refused" {
+    let k: u64 = 0
+    let refused: u64 = 0
+    let past = false
+    while !past {
+        k += 1
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            std.sys.Fs.make_dir_all("/r")?
+            let r = Repo.open_with("/r", 1)?
+            defer Repo.close(move r)
+            let first = edit(r, "", "a", "1")?
+            let second = edit(r, "", "b", "2")?
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 0 })
+            let landed: Option<str> = try r.land(first)
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            if landed.is_none() {
+                refused += 1
+                assert try { let _ = r.land(second)?; false } catch { Broken { kind, .. } => kind == .WriteFailed, std.sys.IoError { .. } | Invalid { .. } | Missing { .. } | Conflict { .. } => false }
+            }
+            past = landed.is_some() && refused > 0
+        }
+    }
+}
+
 test "a landed change is readable on main" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         let r = Repo.open("/r")?
