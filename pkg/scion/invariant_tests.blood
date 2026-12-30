@@ -91,6 +91,39 @@ test "random commits, landings and restarts derive a tree that reads as the inde
                 if t.bool() { random_commit(r, mut t, mut seen)? } else { random_land(r, mut t, mut seen)? }
             }
             assert tree_agrees(r)?
+            assert reads_agree(r, mut t, seen)?
         }
     }
+}
+
+/// `path` in revision `rev` as the index answers it.
+priv fn index_file(r: Repo, rev: str, path: str) -> Option<File> needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+    r.state.with { mut s =>
+        let c = s.index.chain(rev)?
+        let changes = chain_changes(r.log, s, c)?
+        let f: Option<File> = try s.index.file_at(c, changes, path)
+        f
+    }
+}
+
+/// Every revision seen so far reads from the tree, its main positions and its drafts as the
+/// index answers it, for every path, prefix and page.
+priv fn reads_agree(r: Repo, mut t: std.Tape, seen: Seen) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+    let revs = seen.revs.clone()
+    revs.push("main")
+    for rev in revs {
+        for path in ["a", "b", "A", "d/x", "d", "D/y"] {
+            let got: Option<File> = try r.file_at(rev, path)
+            if got != index_file(r, rev, path)? { return false }
+        }
+        for prefix in ["", "a", "d", "D", "d/x"] {
+            let all = r.state.with { mut s => let c = s.index.chain(rev)?; s.index.list(c, chain_changes(r.log, s, c)?, prefix) }
+            let after = ["", "a", "b", "d"][t.pick(4)]
+            let limit = t.pick(4) + 1
+            let want = [f.clone() for f in all if (f.path > after)]
+            want.truncate(std.num.min(limit, want.len()))
+            if r.list(rev, prefix)? != all || r.list_page(rev, prefix, after, limit)? != want { return false }
+        }
+    }
+    true
 }

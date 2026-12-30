@@ -138,7 +138,17 @@ pub fn Derived.find(mut d: Derived, top: u64, path: str) -> Option<Version> need
 
 /// `path` in the tree at `top`, unless it is deleted or was never there.
 pub fn Derived.file(mut d: Derived, top: u64, path: str) -> Option<File> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let .Some(v) = d.find(top, path)? else { return .None }
+    d.file_at(top, path, std.u64.MAX)?
+}
+
+/// `path` as main position `pos` left it, read from the tree at `top`, made at `pos` or later:
+/// the path's versions newer than `pos` are stepped back over.
+pub fn Derived.file_at(mut d: Derived, top: u64, path: str, pos: u64) -> Option<File> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let next = d.find(top, path)?
+    while next is .Some(v) && v.pos > pos {
+        next = if v.prev == 0 { .None } else { .Some(d.version(v.prev)?) }
+    }
+    let .Some(v) = next else { return .None }
     if v.gone { return .None }
     .Some(File { path: path.clone(), blob: v.blob.hex(), exec: v.exec })
 }
@@ -155,16 +165,21 @@ pub fn Derived.changed(mut d: Derived, top: u64, path: str, limit: u64) -> Vec<u
     out
 }
 
-/// The files in the tree at `top` that are `prefix` or lie under it as a directory, in path
-/// order. Only subtrees that hold files in that range are read.
-pub fn Derived.list(mut d: Derived, top: u64, prefix: str) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+/// The first `limit` files in the tree at `top` that are `prefix` or lie under it as a
+/// directory, and sort after `after` ("" for from the first), in path order. Only subtrees that
+/// hold files in that range are read, and the walk stops once it has `limit`.
+pub fn Derived.list(mut d: Derived, top: u64, prefix: str, after: str, limit: u64) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let out: Vec<File> = []
+    let from = if after.is_empty() { "" } else { "$after\u{0}" }
     if prefix.is_empty() {
-        d.collect(top, "", .None, mut out)?
+        d.collect(top, from, .None, limit, mut out)?
         return out
     }
-    if d.file(top, prefix)? is .Some(f) { out.push(f) }
-    d.collect(top, "$prefix/", .Some("${prefix}0"), mut out)?
+    if limit > 0 && prefix > after {
+        if d.file(top, prefix)? is .Some(f) { out.push(f) }
+    }
+    let lo = "$prefix/"
+    d.collect(top, if from > lo { from } else { lo }, .Some("${prefix}0"), limit, mut out)?
     out
 }
 
@@ -175,13 +190,14 @@ priv fn below(key: str, hi: Option<str>) -> bool {
     }
 }
 
-/// Appends the files with paths from `lo` up to, not including, `hi` under node `at`.
-priv fn Derived.collect(mut d: Derived, at: u64, lo: str, hi: Option<str>, mut out: Vec<File>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    if at == 0 { return }
+/// Appends the files with paths from `lo` up to, not including, `hi` under node `at`, until
+/// `out` holds `limit`.
+priv fn Derived.collect(mut d: Derived, at: u64, lo: str, hi: Option<str>, limit: u64, mut out: Vec<File>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if at == 0 || out.len() >= limit { return }
     match d.get(at)? {
         .Leaf { keys, vals } => {
             for i in 0..keys.len() {
-                if vals[i] % 2 == 1 && keys[i] >= lo && below(keys[i], hi) {
+                if out.len() < limit && vals[i] % 2 == 1 && keys[i] >= lo && below(keys[i], hi) {
                     let v = d.version(vals[i] / 2)?
                     out.push(File { path: keys[i].clone(), blob: v.blob.hex(), exec: v.exec })
                 }
@@ -190,7 +206,7 @@ priv fn Derived.collect(mut d: Derived, at: u64, lo: str, hi: Option<str>, mut o
         .Inner { keys, kids, lives } => {
             for i in 0..keys.len() {
                 let after_lo = i + 1 == keys.len() || keys[i + 1] > lo
-                if lives[i] > 0 && after_lo && below(keys[i], hi) { d.collect(kids[i], lo, hi, mut out)? }
+                if lives[i] > 0 && after_lo && below(keys[i], hi) { d.collect(kids[i], lo, hi, limit, mut out)? }
             }
         },
         .Version { .. } => fail Broken { kind: .CorruptDerived, at },
