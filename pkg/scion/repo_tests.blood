@@ -273,7 +273,10 @@ test "a directory becomes a file of the same name in one changeset" {
 
 test "after a failed blob write health answers Broken, though nothing is left to sync" {
     let hit: u64 = 0
-    for k in 1..40 {
+    let k: u64 = 0
+    let past = false
+    while !past {
+        k += 1
         provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
             std.sys.Fs.make_dir_all("/r")?
             let r = Repo.open("/r")?
@@ -289,6 +292,7 @@ test "after a failed blob write health answers Broken, though nothing is left to
                 hit += 1
                 assert try { let _ = r.health()?; false } catch { Broken { .. } => true, std.sys.IoError { .. } => false }
             }
+            past = stored.is_some() && hit > 0
         }
     }
     assert hit > 0

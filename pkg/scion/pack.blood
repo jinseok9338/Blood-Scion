@@ -53,6 +53,8 @@ priv fn Repo.stream_pack(r: Repo, at: u64, id: str, slot: Slot, bytes: [u8], hel
 priv fn Repo.note_packed(r: Repo, mut end: u64, start: u64, id: str, slot: Slot, len: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires start == end && is_id(id) && (slot.base.is_empty() || is_id(slot.base)) ensures { _ => end == start + len } {
     r.state.with { mut s =>
         keep_entry(mut s.blobs, id, PackEntry { offset: end + PACK_HEADER, len: len - PACK_HEADER, base: slot.base.clone(), depth: slot.depth, seq: slot.seq }) catch { e => { s.broken = true; fail e } }
+        s.last = start
+        s.named = start + len
     }
     end += len
 }

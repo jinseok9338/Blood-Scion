@@ -33,9 +33,9 @@ test "after a landing fails on the disk, the next write is refused, wherever it 
     assert refused > 0
 }
 
-/// Lands a draft with a root saved at every landing, on a disk that fails its `k`th operation
-/// from here on. Answers "ok" when nothing failed; when the landing failed, what the next write
-/// is told and how many landings main holds after a reopen.
+/// Lands a draft with a root saved at every landing, on a disk that fails its `k`th operation,
+/// counted from the disk's start, so a `k` before the landing fails nothing. Answers "ok" when
+/// nothing failed; when the landing failed, what the next write is told and how many landings main holds after a reopen.
 priv fn land_on_failing_disk(k: u64) -> (str, u64) needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore, std.sim.Disk } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported, Conflict } {
     let next = {
         let r = Repo.open_with("/r", 1)?
@@ -62,12 +62,16 @@ priv fn land_on_failing_disk(k: u64) -> (str, u64) needs { Squeeze, std.sys.Fs, 
 
 test "a landing whose log sync or derived save fails refuses every write after it, and a reopen shows at most that landing" {
     let refused: u64 = 0
-    for k in 1u64..80 {
+    let k: u64 = 0
+    let past = false
+    while !past {
+        k += 1
         provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
             let (next, landed) = land_on_failing_disk(k)?
             assert next == "ok" || next == "refused"
             assert landed <= 1
             if next == "refused" { refused += 1 }
+            past = next == "ok" && refused > 0
         }
     }
     assert refused > 2

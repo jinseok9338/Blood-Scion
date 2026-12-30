@@ -54,6 +54,7 @@ pub fn repack(dir: str) -> Repacked
         }
     }
     std.sys.Fs.sync(out, std.os.SyncMode.Stable)?
+    r.state.with { mut s => unmark_blobs(mut s.blobs)? }
     r.held.replace_pack(path)?
     Repacked { blobs: held.len(), before, after: w.at }
 }
