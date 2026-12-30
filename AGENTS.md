@@ -75,7 +75,7 @@ blood test
 ./scripts/check-size.sh
 ```
 
-다섯 다 통과해야 한다. `check-contracts.sh` 는 `blood lint` 를 돌리고 advice(`unused_fails` 등)도 실패로 친 뒤, 위 규칙 중 grep 으로 잡히는 것(`?? ()`, 버려진 `try`, 값으로 삼키는 `catch { _ => .. }`, `IoError.path` 의 문장, 토큰 이름 비교)을 막는다. grep 이 못 잡는 것은 리뷰와 테스트가 지킨다. `test-services.sh` 는 `blood test` 의 저장소 시험이 쓰는 SeaweedFS(`127.0.0.1:19000`)와 PostgreSQL(`127.0.0.1:15432`)을 Docker 로 띄운다. `blood test` 는 테스트가 닿지 않는 코드(예: `main`)를 건너뛸 수 있어서 `blood check` 가 따로 필요하다.
+다섯 다 통과해야 한다. CI 는 여기에 `./scripts/check-resources.sh` 를 더 돌린다: 정해진 이력 1,000 커밋을 `scn` 으로 land 하고, pack·log 크기(2%), 그동안 서버 최대 메모리(`peak_kb`, 20%), 재시작한 서버가 빈 저장소보다 더 쓰는 메모리(`index_kb`, 15%)가 `scripts/resources.txt` 보다 그 이상 늘면 실패한다. 메모리는 리눅스(`/proc`)에서만 잰다. 늘어나는 것이 의도한 변경이면 PR 본문에 이유를 쓰고 리눅스에서 `--update` 로 기준을 다시 쓴다. 줄었으면 같은 방법으로 기준을 낮춘다. `check-contracts.sh` 는 `blood lint` 를 돌리고 advice(`unused_fails` 등)도 실패로 친 뒤, 위 규칙 중 grep 으로 잡히는 것(`?? ()`, 버려진 `try`, 값으로 삼키는 `catch { _ => .. }`, `IoError.path` 의 문장, 토큰 이름 비교)을 막는다. grep 이 못 잡는 것은 리뷰와 테스트가 지킨다. `test-services.sh` 는 `blood test` 의 저장소 시험이 쓰는 SeaweedFS(`127.0.0.1:19000`)와 PostgreSQL(`127.0.0.1:15432`)을 Docker 로 띄운다. `blood test` 는 테스트가 닿지 않는 코드(예: `main`)를 건너뛸 수 있어서 `blood check` 가 따로 필요하다.
 
 ## PR
 
