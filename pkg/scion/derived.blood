@@ -1,0 +1,216 @@
+/// The derived tree on disk: its nodes appended to `derived.pack`, and in `derived.roots` the
+/// root of the tree after every `every`-th main position. Both are derived data: the log rebuilds
+/// them whenever they are missing, from another version or spacing, damaged or behind it.
+namespace scion
+
+/// Raise it whenever nodes or roots are written differently: files of another version start over.
+pub const DERIVED_VERSION: u64 = 1
+/// Bytes before the first record of either file: its magic, [[DERIVED_VERSION]] and `every`.
+pub const DERIVED_HEAD: u64 = 20
+priv const NODES_MAGIC: str = "SDNP"
+priv const ROOTS_MAGIC: str = "SDNR"
+/// Bytes before a node's body: its length and the CRC-32C of the body.
+pub const NODE_HEADER: u64 = 8
+/// One root on disk: top, end and tag as 8 bytes little-endian each, then a CRC-32C of the
+/// position and those three.
+pub const ROOT_SIZE: u64 = 28
+/// The most roots one save writes before a sync: a cut can only leave the last this many unsynced.
+pub const SAVE_BATCH: u64 = 65_536
+priv const CACHE_SLOTS: u64 = 4093
+priv const CACHE_MAX_BODY: u64 = 16_384
+
+/// Root `j`, the tree after main position `j * every`: its top node (0 for an empty tree), where
+/// the pack ended once it was written, and the [[Id.tag]] of the changeset at that position, so a
+/// log that no longer holds that changeset there is noticed.
+@derive(Copy, Eq, Show)
+pub struct Root {
+    pub top: u64
+    pub end: u64
+    pub tag: u64
+}
+
+/// The open derived files: how many main positions a root covers, where the pack ends, how many
+/// roots are saved on disk, the roots derived after them, and a bounded cache of nodes by offset,
+/// one slot per offset modulo its size.
+pub linear struct Derived {
+    priv pack: std.os.Fd
+    priv roots: std.os.Fd
+    priv every: u64
+    priv end: u64
+    priv saved: u64
+    priv fresh: Vec<Root>
+    priv cache: Vec<Option<(u64, Node)>>
+}
+
+/// Opens the derived files in `dir`, with a root after every `every` main positions. Files of
+/// another version or spacing, or without a whole head, start over empty. Roots cut short or unsynced at the end are dropped, and the pack is cut back to where the
+/// last root left it: what came after is unsaved work that the log redoes.
+pub fn Derived.open(dir: str, every: u64) -> Derived needs { std.sys.Fs } fails { std.sys.IoError } requires every >= 1 {
+    let pack = std.sys.Fs.open(std.path.join(dir, "derived.pack"), std.sys.OpenHow.ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move pack)
+    let roots = std.sys.Fs.open(std.path.join(dir, "derived.roots"), std.sys.OpenHow.ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move roots)
+    let (saved, end) = whole_roots(pack, roots, every)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    Derived { pack: move pack, roots: move roots, every, end, saved, fresh: [], cache: [.None for _ in 0..CACHE_SLOTS] }
+}
+
+pub fn Derived.close(move d: Derived) needs { std.sys.Fs } {
+    let Derived { pack, roots, .. } = move d
+    std.sys.Fs.close_quiet(move pack)
+    std.sys.Fs.close_quiet(move roots)
+}
+
+priv fn derived_head(magic: str, every: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(DERIVED_HEAD)
+    out.push_str(magic)
+    out.push_u64_le(DERIVED_VERSION)
+    out.push_u64_le(every)
+    out
+}
+
+priv fn has_head(fd: std.os.Fd, magic: str, every: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.size(fd)? >= DERIVED_HEAD && std.sys.Fs.read_exact_at(fd, 0, DERIVED_HEAD)? == derived_head(magic, every).view_of().to_vec()
+}
+
+/// How many roots are whole, and where the pack ends after the last of them, once anything past
+/// that is cut off. Only the last [[SAVE_BATCH]] roots can be unsynced, so only they are checked.
+priv fn whole_roots(pack: std.os.Fd, roots: std.os.Fd, every: u64) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !has_head(pack, NODES_MAGIC, every)? || !has_head(roots, ROOTS_MAGIC, every)? { return start_over(pack, roots, every)? }
+    let n = (std.sys.Fs.size(roots)? - DERIVED_HEAD) / ROOT_SIZE
+    let pos = if n > SAVE_BATCH { n - SAVE_BATCH } else { 0 }
+    let end = DERIVED_HEAD
+    if pos > 0 {
+        let .Some(r) = read_root(roots, pos)? else { return start_over(pack, roots, every)? }
+        end = r.end
+    }
+    while pos < n {
+        let .Some(r) = read_root(roots, pos + 1)? else { break }
+        pos += 1
+        end = r.end
+    }
+    if end > std.sys.Fs.size(pack)? { return start_over(pack, roots, every)? }
+    cut(pack, roots, pos, end)?
+    (pos, end)
+}
+
+/// Keeps the first `n` roots and the pack up to `end`, synced, when the files hold more.
+priv fn cut(pack: std.os.Fd, roots: std.os.Fd, n: u64, end: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.size(roots)? == DERIVED_HEAD + n * ROOT_SIZE && std.sys.Fs.size(pack)? == end { return }
+    std.sys.Fs.truncate(roots, DERIVED_HEAD + n * ROOT_SIZE)?
+    std.sys.Fs.truncate(pack, end)?
+    std.sys.Fs.sync(pack, std.os.SyncMode.Stable)?
+    std.sys.Fs.sync(roots, std.os.SyncMode.Stable)?
+}
+
+priv fn start_over(pack: std.os.Fd, roots: std.os.Fd, every: u64) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    empty_file(pack, NODES_MAGIC, every)?
+    empty_file(roots, ROOTS_MAGIC, every)?
+    (0, DERIVED_HEAD)
+}
+
+priv fn empty_file(fd: std.os.Fd, magic: str, every: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.truncate(fd, 0)?
+    let _ = write_all_at(fd, 0, derived_head(magic, every).view_of())?
+    std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+}
+
+priv fn root_bytes(mut out: std.bytes.Bytes, pos: u64, r: Root) {
+    let at = out.len()
+    out.push_u64_le(r.top)
+    out.push_u64_le(r.end)
+    out.push_u64_le(r.tag)
+    let check = std.bytes.Bytes.with_capacity(32)
+    check.push_u64_le(pos)
+    check.push_bytes(out.view_range(at, out.len()))
+    out.push_u32_le(std.hash.crc32c(check.view_of()))
+}
+
+/// The root saved for `pos`, or `.None` when its bytes are not one [[root_bytes]] wrote for `pos`.
+priv fn read_root(roots: std.os.Fd, pos: u64) -> Option<Root> needs { std.sys.Fs } fails { std.sys.IoError } requires pos >= 1 {
+    let b = std.sys.Fs.read_exact_at(roots, DERIVED_HEAD + (pos - 1) * ROOT_SIZE, ROOT_SIZE)?
+    let r = Root { top: std.bytes.load_u64_le(b, 0), end: std.bytes.load_u64_le(b, 8), tag: std.bytes.load_u64_le(b, 16) }
+    let again = std.bytes.Bytes.with_capacity(ROOT_SIZE)
+    root_bytes(mut again, pos, r)
+    if again.view_of().to_vec() != b || r.end < DERIVED_HEAD || r.top >= r.end { return .None }
+    .Some(r)
+}
+
+/// How many roots there are: root `j` is the tree after main position `j * every`.
+pub fn Derived.len(d: Derived) -> u64 { d.saved + d.fresh.len() }
+
+/// How many main positions one root covers.
+pub fn Derived.every(d: Derived) -> u64 { d.every }
+
+/// How many roots are not saved yet.
+pub fn Derived.unsaved(d: Derived) -> u64 { d.fresh.len() }
+
+/// Where the next node goes.
+pub fn Derived.end(d: Derived) -> u64 { d.end }
+
+/// Adds the next root: the tree at `top`, made of nodes written so far.
+pub fn Derived.push_root(mut d: Derived, top: u64, tag: u64) requires top < d.end {
+    d.fresh.push(Root { top, end: d.end, tag })
+}
+
+/// Root `j`; root 0 is the empty tree.
+pub fn Derived.root(d: Derived, j: u64) -> Root needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires j <= d.len() {
+    if j == 0 { return Root { top: 0, end: DERIVED_HEAD, tag: 0 } }
+    if j > d.saved { return d.fresh[j - d.saved - 1] }
+    read_root(d.roots, j)? ?? fail Broken { kind: .CorruptDerived, at: DERIVED_HEAD + (j - 1) * ROOT_SIZE }
+}
+
+/// Appends `n` to the pack and returns its offset. It reaches the disk with the next [[Derived.save]].
+pub fn Derived.put(mut d: Derived, move n: Node) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let body = n.encode()
+    let rec = std.bytes.Bytes.with_capacity(NODE_HEADER + body.len())
+    rec.push_u32_le(body.len().to_u32())
+    rec.push_u32_le(std.hash.crc32c(body.view_of()))
+    rec.push_bytes(body.view_of())
+    let at = d.end
+    d.end += write_all_at(d.pack, at, rec.view_of())?
+    if body.len() <= CACHE_MAX_BODY { d.cache[at % CACHE_SLOTS] = .Some((at, move n)) }
+    at
+}
+
+/// The node at `at`. One that is not whole, fails its checksum or does not decode is
+/// `Broken.CorruptDerived`, and the roots are cut so that the next start rebuilds them all.
+pub fn Derived.get(mut d: Derived, at: u64) -> Node needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let slot = at % CACHE_SLOTS
+    if d.cache[slot] is .Some((was, n)) {
+        if was == at { return n.clone() }
+    }
+    let .Some((n, len)) = read_node(d.pack, at, d.end)? else {
+        std.sys.Fs.truncate(d.roots, 0)?
+        fail Broken { kind: .CorruptDerived, at }
+    }
+    if len <= CACHE_MAX_BODY { d.cache[slot] = .Some((at, n.clone())) }
+    n
+}
+
+priv fn read_node(pack: std.os.Fd, at: u64, end: u64) -> Option<(Node, u64)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if at < DERIVED_HEAD || at + NODE_HEADER > end { return .None }
+    let head = std.sys.Fs.read_exact_at(pack, at, NODE_HEADER)?
+    let len = std.bytes.load_u32_le(head, 0).to_u64()
+    if end - at - NODE_HEADER < len { return .None }
+    let body = std.sys.Fs.read_exact_at(pack, at + NODE_HEADER, len)?
+    if std.hash.crc32c(body) != std.bytes.load_u32_le(head, 4) { return .None }
+    .Some((Node.decode(body)?, len))
+}
+
+/// Puts the nodes and the first `upto` roots on disk: the pack is synced first, so a
+/// saved root never names a node a cut can lose, then the roots, [[SAVE_BATCH]] to a sync.
+pub fn Derived.save(mut d: Derived, upto: u64) needs { std.sys.Fs } fails { std.sys.IoError } requires upto <= d.len() {
+    if upto <= d.saved { return }
+    std.sys.Fs.sync(d.pack, std.os.SyncMode.Stable)?
+    let from = d.saved
+    while d.saved < upto {
+        let n = std.num.min(SAVE_BATCH, upto - d.saved)
+        let out = std.bytes.Bytes.with_capacity(n * ROOT_SIZE)
+        for pos in d.saved + 1..d.saved + n + 1 { root_bytes(mut out, pos, d.fresh[pos - from - 1]) }
+        let _ = write_all_at(d.roots, DERIVED_HEAD + d.saved * ROOT_SIZE, out.view_of())?
+        std.sys.Fs.sync(d.roots, std.os.SyncMode.Stable)?
+        d.saved += n
+    }
+    d.fresh = d.fresh.view_of()[upto - from..].to_vec()
+}

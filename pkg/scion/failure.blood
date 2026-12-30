@@ -33,7 +33,7 @@ pub struct Broken {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Broken.Kind { CorruptLog, CorruptRecord, WrongParent, WriteFailed, StoreFailed }
+pub enum Broken.Kind { CorruptLog, CorruptRecord, WrongParent, WriteFailed, StoreFailed, CorruptDerived }
 
 /// A stored copy of blob `id` does not match its id, or the blob it is a delta from is gone: the
 /// server's storage is at fault, not the request. Answers 500.
@@ -101,6 +101,7 @@ pub fn Broken.problem(e: Broken) -> Problem {
         .WrongParent => "log moves main from the wrong parent at byte ${e.at}",
         .WriteFailed => "a log write failed, restart the server",
         .StoreFailed => "a store did not answer, try again",
+        .CorruptDerived => "derived data is damaged at byte ${e.at}, restart the server to rebuild it",
     }
     Problem { error: "broken", why }
 }
