@@ -122,6 +122,35 @@ test "a damaged node is Broken, and the next open rebuilds from nothing" {
     }
 }
 
+test "keeping a prefix of the roots cuts the rest, and a changed changeset starts over" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        {
+            let d = Derived.open("/d", 1)?
+            defer Derived.close(move d)
+            put_positions(mut d, 1, 6)?
+        }
+        {
+            let d = Derived.open("/d", 1)?
+            defer Derived.close(move d)
+            let end = d.root(4)?.end
+            d.keep(4, 4)?
+            assert d.len() == 4
+            assert d.end() == end
+            assert all_read_back(mut d)?
+            put_positions(mut d, 5, 6)?
+            assert all_read_back(mut d)?
+        }
+        let d = Derived.open("/d", 1)?
+        defer Derived.close(move d)
+        d.keep(5, 99)?
+        assert d.len() == 0
+        assert d.end() == DERIVED_HEAD
+        put_positions(mut d, 1, 2)?
+        assert all_read_back(mut d)?
+    }
+}
+
 /// Writes nine positions, saving every third; after a reboot, each position left reads back.
 priv layer NodeSweep: std.sim.CutSweepTarget needs { std.sys.Fs } {
     fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/d")? }
