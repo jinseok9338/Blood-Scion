@@ -61,6 +61,7 @@ test "reopening finds packed blobs, and a torn pack tail is set aside" {
         defer Repo.close(move r)
         assert r.get_blob(a)? == std.bytes.of_str("first")
         assert torn_tails("/r")? == ["/r/blobs.pack.torn.$size"]
+        assert std.sys.Fs.read("/r/blobs.pack")?.len() == size
         let b = r.put_blob(std.bytes.of_str("second"), "")?
         assert r.get_blob(b)? == std.bytes.of_str("second")
         assert std.sys.Fs.read("/r/blobs.pack")?.len() > size
