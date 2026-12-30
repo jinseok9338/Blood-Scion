@@ -1,6 +1,6 @@
 /// Derived data: everything here is recomputed from the log. Which changeset sits at each main
-/// position, kept on disk in [[MainIds]], and what each draft was written on. What main's files
-/// are at any position is in the derived trees.
+/// position, kept on disk in [[MainIds]], and what each draft was written on; landed drafts are
+/// written down, in a table the log derives too. What main's files are at any position is in the derived trees.
 namespace scion
 
 @derive(std.Json, Eq, Show)
@@ -26,17 +26,18 @@ pub struct Place {
     pub slot: u64
 }
 
-/// A draft as the log recorded it. Until it lands it is kept whole, for planning its landing.
-/// Once landed its content is read from the log, and only the parent it was written on is kept,
-/// so reads of the draft id still see that base.
-priv enum Draft {
-    Open { c: Changeset, place: Place },
-    Landed { up: Up, pos: u64 },
+/// A draft not landed yet, as the log recorded it: kept whole, for planning its landing. Once
+/// landed its content is read from the log, and only the parent it was written on is kept, on
+/// disk ([[LandedAt]]), so reads of the draft id still see that base.
+priv struct Draft {
+    priv c: Changeset
+    priv place: Place
 }
 
 /// The parent a landed draft was written on: a main position (0 for the empty root), kept as a
 /// number so the id is not held twice, or another draft.
-priv enum Up {
+@derive(Eq, Show)
+pub enum Up {
     Main { pos: u64 },
     Draft { id: str },
 }
@@ -47,32 +48,41 @@ pub enum Layer {
     InLog { place: Place },
 }
 
-// shortcut: every draft stays in memory, page them from disk when the repo outgrows RAM.
+// shortcut: drafts not landed yet stay in memory, page them from disk when the repo outgrows RAM.
 /// Main's positions are in `main_ids`, on disk. Position 0 is the empty root. Maps keyed by client
-/// ids hash with `key`, a per-process secret, so crafted keys cannot flood a bucket.
+/// ids hash with `key`, a per-process secret, so crafted keys cannot flood a bucket. `drafts`
+/// holds only drafts not landed yet, so it grows with drafts written and never landed; landed
+/// ones are in the `landed` table on disk.
 pub linear struct Index {
     priv key: std.crypto.SipKey
     priv main_ids: MainIds
     priv drafts: std.SecureMap<str, Draft>
+    priv landed: scion.table.IdTable
 }
 
-/// An index of no drafts over `main_ids`, which [[Index.apply]] fills from the log.
-pub fn Index.new(key: std.crypto.SipKey, move main_ids: MainIds) -> Index {
-    Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key) }
+/// An index with nothing in it, keeping landed drafts in `landed`, an empty [[fresh_landed]].
+pub fn Index.new(key: std.crypto.SipKey, move main_ids: MainIds, move landed: scion.table.IdTable) -> Index requires landed.len() == 0 {
+    Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed }
 }
 
 pub fn Index.close(move x: Index) needs { std.sys.Fs } {
-    let Index { key: _, main_ids, drafts: _ } = move x
+    let Index { main_ids, landed, .. } = move x
     MainIds.close(move main_ids)
+    scion.table.IdTable.close(move landed)
+}
+
+/// Whether draft `id` was ever written, landed or not.
+pub fn Index.knows(x: Index, id: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    x.drafts.contains(id) || x.landing_of(id)?.is_some()
 }
 
 pub fn Index.head(x: Index) -> str { x.main_ids.last() }
 
 /// The main position draft `id` landed at, if it has landed.
-pub fn Index.landed_at(x: Index, id: str) -> Option<u64> ensures { r => (r ?? 1) >= 1 && (r ?? 0) <= x.main_ids.len() } {
-    match x.drafts.get_view(id) {
-        .Some(.Landed { pos, .. }) => .Some(pos),
-        _ => .None,
+pub fn Index.landed_at(x: Index, id: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => (r ?? 1) >= 1 && (r ?? 0) <= x.main_ids.len() } {
+    match x.landing_of(id)? {
+        .Some(l) => .Some(l.pos),
+        .None => .None,
     }
 }
 
@@ -109,22 +119,20 @@ pub fn Index.chain_in(x: Index, rev: str, v: Shown) -> Chain needs { std.sys.Fs 
             drafts.reverse()
             return Chain { base: pos, drafts }
         }
-        let .Some(d) = x.drafts.get_view(at) else {
-            fail Missing { kind: .Revision, name: rev.clone() }
-        }
-        let written = match d {
-            .Open { place, .. } => place.at,
-            .Landed { pos, .. } => x.main_ids.place(pos)?.at,
-        }
-        if written >= v.end { fail Missing { kind: .Revision, name: rev.clone() } }
-        let up = match d {
-            .Open { c, .. } => c.parent.clone(),
-            .Landed { up: .Draft { id }, .. } => id.clone(),
-            .Landed { up: .Main { pos }, .. } => {
-                drafts.push(at.clone())
-                drafts.reverse()
-                return Chain { base: pos, drafts }
-            },
+        let up = if x.drafts.get_view(at) is .Some(d) {
+            if d.place.at >= v.end { fail Missing { kind: .Revision, name: rev.clone() } }
+            d.c.parent.clone()
+        } else {
+            let .Some(l) = x.landing_of(at)? else { fail Missing { kind: .Revision, name: rev.clone() } }
+            if x.main_ids.place(l.pos)?.at >= v.end { fail Missing { kind: .Revision, name: rev.clone() } }
+            match l.up {
+                .Draft { id } => id,
+                .Main { pos } => {
+                    drafts.push(at.clone())
+                    drafts.reverse()
+                    return Chain { base: pos, drafts }
+                },
+            }
         }
         drafts.push(at.clone())
         at = up
@@ -132,15 +140,15 @@ pub fn Index.chain_in(x: Index, rev: str, v: Shown) -> Chain needs { std.sys.Fs 
 }
 
 /// Where the changes of each draft in `c` are, oldest first.
-pub fn Index.layers(x: Index, c: Chain) -> Vec<Layer> needs { std.sys.Fs } fails { std.sys.IoError, Missing } {
+pub fn Index.layers(x: Index, c: Chain) -> Vec<Layer> needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
     let out: Vec<Layer> = []
     for id in c.drafts {
-        let layer = match x.drafts.get_view(id) {
-            .Some(.Open { c: d, .. }) => Layer.Here { changes: d.changes.clone() },
-            .Some(.Landed { pos, .. }) => Layer.InLog { place: x.main_ids.place(pos)? },
-            .None => fail Missing { kind: .Revision, name: id.clone() },
+        if x.drafts.get_view(id) is .Some(d) {
+            out.push(Layer.Here { changes: d.c.changes.clone() })
+            continue
         }
-        out.push(layer)
+        let .Some(l) = x.landing_of(id)? else { fail Missing { kind: .Revision, name: id.clone() } }
+        out.push(Layer.InLog { place: x.main_ids.place(l.pos)? })
     }
     out
 }
@@ -171,28 +179,29 @@ priv fn Index.apply_from(mut x: Index, move e: Entry, at: u64, start: u64) needs
         c.check() catch { Invalid { .. } => fail Broken { kind: .CorruptLog } }
         let place = Place { at, slot }
         if !e.main {
-            x.drafts.insert(c.id(), Draft.Open { c: c.clone(), place })
+            x.drafts.insert(c.id(), Draft { c: c.clone(), place })
             continue
         }
         if c.parent != x.head() { fail Broken { kind: .WrongParent } }
         x.put_on_main(c, place)?
     }
     for origin in e.lands {
-        let .Some(.Open { c: draft, place }) = x.drafts.get_cloned(origin) else { fail Broken { kind: .CorruptLog } }
-        x.put_on_main(Changeset { parent: x.head(), origin: origin.clone(), ..draft }, place)?
+        let .Some(d) = x.drafts.get_cloned(origin) else { fail Broken { kind: .CorruptLog } }
+        x.put_on_main(Changeset { parent: x.head(), origin: origin.clone(), ..d.c }, d.place)?
     }
 }
 
 /// Puts `c`, whose parent is the head and whose content is in the log at `place`, on top of main,
-/// and marks the draft it came from landed.
+/// and moves the draft it came from to the landed table.
 priv fn Index.put_on_main(mut x: Index, c: Changeset, place: Place) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let pos = x.main_ids.len() + 1
     if !c.origin.is_empty() {
-        let written_on = match x.drafts.get_view(c.origin) {
-            .Some(.Open { c: d, .. }) => d.parent.clone(),
-            _ => c.parent.clone(),
+        let written_on = match x.drafts.remove(c.origin) {
+            .Some(d) => d.c.parent,
+            .None => c.parent.clone(),
         }
-        x.drafts.insert(c.origin.clone(), Draft.Landed { up: x.up_of(written_on)?, pos })
+        let up = x.up_of(written_on)?
+        mark_landed(mut x, c.origin, LandedAt { up, pos })?
     }
     x.main_ids.push(c.id(), place)?
 }

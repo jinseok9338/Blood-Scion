@@ -31,10 +31,10 @@ priv fn stack_count(mut s: State, st: Stack, name: str) -> i64 needs { std.sys.F
 /// size of the repo.
 priv fn plan_landing(mut s: State, id: str) -> scion.order.Planned<Vec<Changeset>> needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing, Invalid, Conflict } ensures { r => r.at() == s.index.main_ids.len() && stacked_plan(r, s.index.main_ids) } {
     let c = s.index.chain(id)?
-    if c.drafts.is_empty() || s.index.landed_at(id).is_some() { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
+    if c.drafts.is_empty() || s.index.landed_at(id)?.is_some() { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
     let own: Set<u64> = Set.new()
     for d in c.drafts {
-        if s.index.landed_at(d) is .Some(pos) { let _ = own.insert(pos) }
+        if s.index.landed_at(d)? is .Some(pos) { let _ = own.insert(pos) }
     }
     let key = s.index.key
     let st = Stack { over: std.SecureMap.with_key(key), under: std.SecureMap.with_key(key), folded: std.SecureMap.with_key(key) }
@@ -42,8 +42,8 @@ priv fn plan_landing(mut s: State, id: str) -> scion.order.Planned<Vec<Changeset
     let sets: Vec<Changeset> = []
     let parent = s.index.head()
     for d in c.drafts {
-        if s.index.landed_at(d).is_some() { continue }
-        let .Some(.Open { c: draft, .. }) = s.index.drafts.get_cloned(d) else { fail Missing { kind: .Revision, name: d.clone() } }
+        let .Some(open) = s.index.drafts.get_cloned(d) else { continue }
+        let draft = open.c
         let added: Set<str> = Set.new()
         for ch in draft.changes {
             let last = head_last(mut s, ch.path)?
@@ -115,7 +115,7 @@ pub struct Landed {
 pub fn Index.landings(x: Index, id: str, v: Shown) -> Vec<Landing> needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
     let out: Vec<Landing> = []
     for d in x.chain_in(id, v)?.drafts {
-        if x.landed_at(d) is .Some(pos) && pos <= v.main { out.push(Landing { draft: d.clone(), id: x.main_ids.id(pos)? }) }
+        if x.landed_at(d)? is .Some(pos) && pos <= v.main { out.push(Landing { draft: d.clone(), id: x.main_ids.id(pos)? }) }
     }
     out
 }
