@@ -4,7 +4,7 @@ test "each request is one line with who, route and status; refusals add why; the
     let token = "scn_audit-reader"
     let t = Tokens.parse(token_line(token, Role.Read, "ci", 9_999_999_999))?
     provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Audit.Mem, std.sys.Clock.Fixed } {
-        provide { Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50), Hardened } {
+        provide { std.sys.Threads.Live, scion.Squeeze.Lane, Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50), Hardened } {
             assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer $token")).status == 200
             assert http.call_exchange(http.TestReq.get("/head")).status == 401
             assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer scn_nope")).status == 401
@@ -32,7 +32,7 @@ priv layer DownLog: scion.LogStore {
 
 test "a refused request and a store failure are recorded, the cause only in the log" {
     provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, DownLog, Audit.Mem } {
-        let body = provide { Identity.Anyone, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        let body = provide { std.sys.Threads.Live, scion.Squeeze.Lane, Identity.Anyone, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
             let api = scion.Api.Http.Client { base: "http://local" }
             let blob = api.put_blob(std.bytes.of_str("x"), .None)?
             let missing = try { let _ = api.land("nope")?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }

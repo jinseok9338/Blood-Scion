@@ -29,7 +29,7 @@ priv fn first_of(bytes: [u8], text: str) -> u64 {
 
 /// The author's one letter changes, so the record is still valid JSON and only its checksum tells.
 test "a log record changed on disk after it was read in is a corrupt log, not other history" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let draft = edit(r, "", "f", "1")?

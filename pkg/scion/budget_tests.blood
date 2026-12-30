@@ -2,7 +2,7 @@ namespace scion
 
 /// Measured at 20 allocations on the repository below.
 @budget(max_heap_allocs: 25)
-priv fn put_blob_in_budget(r: Repo, bytes: [u8]) -> str needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
+priv fn put_blob_in_budget(r: Repo, bytes: [u8]) -> str needs { Squeeze, std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
     r.put_blob(bytes, "")?
 }
 
@@ -19,7 +19,7 @@ priv fn page_in_budget(r: Repo) -> Vec<File> needs { std.sys.Fs } fails { std.sy
 }
 
 test "a blob put, a landing and a page of 100 files stay within their allocation budgets after 300 landings" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         for i in 0..300u64 { let _ = r.land(edit(r, "", "f$i", "x")?)? }

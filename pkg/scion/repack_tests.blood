@@ -3,7 +3,7 @@ namespace scion
 /// Lands versions `0..n` of `f` one by one, each put with the one before as its hint when
 /// `hinted`. Returns their blob ids.
 priv fn land_versions(r: Repo, n: u64, hinted: bool) -> Vec<str>
-    needs { std.sys.Fs, BlobStore, LogStore }
+    needs { Squeeze, std.sys.Fs, BlobStore, LogStore }
     fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken }
 {
     let ids: Vec<str> = []
@@ -22,7 +22,7 @@ priv fn depth_of(r: Repo, id: str) -> u64 {
 }
 
 test "after a repack main's version is whole, older ones are deltas from newer ones, and every blob reads back" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let (ids, side, loose) = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -46,7 +46,7 @@ test "after a repack main's version is whole, older ones are deltas from newer o
 }
 
 test "a repack stores versions that were put whole as deltas, in under a quarter of the space" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let ids = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -61,7 +61,7 @@ test "a repack stores versions that were put whole as deltas, in under a quarter
 }
 
 test "a repack starts a new whole blob once a chain is as deep as a read may go" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let ids = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -77,7 +77,7 @@ test "a repack starts a new whole blob once a chain is as deep as a read may go"
 }
 
 test "blobs put after a repack read back and are deltas no deeper than a new chain may grow" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let ids = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -97,7 +97,7 @@ test "blobs put after a repack read back and are deltas no deeper than a new cha
 }
 
 test "a pack a repack left half written is removed at the next open and the old pack still serves" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let ids = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -112,7 +112,7 @@ test "a pack a repack left half written is removed at the next open and the old 
 }
 
 /// Lands five versions of `f` at setup, repacks in `run`, then checks every version after a reboot.
-priv layer RepackSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
+priv layer RepackSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
     fn setup() fails { std.sys.IoError } {
         let _ = {
             let r = Repo.open("/r")?
@@ -151,11 +151,37 @@ priv fn every_version_reads() -> bool needs { std.sys.Fs, std.sys.Random, BlobSt
 }
 
 test "a power cut at any disk operation of a repack leaves every version readable" {
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, RepackSweep } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, RepackSweep } {
         let s = std.sim.sim_fs_cut_sweep()?
         dbg(s.edges)
         dbg(s.first_bad())
         assert s.edges > 5
         assert s.passed()
+    }
+}
+
+/// A [[Squeeze]] whose deltas never decode, as a broken lane's would.
+priv layer Squeeze.BadDeltas: Squeeze needs { std.sys.Threads } fails { std.sys.IoError } {
+    let lane: zip.Lane = zip.Lane.start()?
+    defer zip.Lane.stop(move lane)
+    fn pack(move base: Vec<Stored>, bytes: [u8]) -> Packed fails { Damaged, Broken } {
+        if !base.is_empty() { return Packed { stored: std.bytes.of_str("not a delta"), delta: true } }
+        lane.pack(move base, bytes) catch { std.sync.ChannelClosed { .. } => fail Broken { kind: .WriteFailed }, _ => ? }
+    }
+    fn measure(_base: [Stored], _bytes: [u8]) -> u64 fails { Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+    fn write(_fd: std.os.Fd, _at: u64, _base: [Stored], _bytes: [u8]) -> u64 fails { std.sys.IoError, Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+}
+
+test "a repack whose deltas do not decode back stores every blob whole, and every blob reads back" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let ids = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            land_versions(r, 5, true)?
+        }
+        provide { Squeeze.BadDeltas } { let _ = repack("/r")? }
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        for n in 0..5 { assert r.get_blob(ids[n])? == version(n) && depth_of(r, ids[n]) == 0 }
     }
 }

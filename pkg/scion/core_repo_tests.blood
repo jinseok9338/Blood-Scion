@@ -2,7 +2,7 @@ namespace scion
 
 /// Applies `a`, any action but a restart, to `r` as a client would, keeping draft `k` in `ids[k]`.
 priv fn repo_step(r: Repo, mut ids: Vec<str>, mut made: Vec<MDraft>, a: MAct)
-    needs { std.sys.Fs, BlobStore, LogStore }
+    needs { Squeeze, std.sys.Fs, BlobStore, LogStore }
     fails { std.sys.IoError, Invalid, Missing, Damaged, Broken }
 {
     match a {
@@ -21,7 +21,7 @@ priv fn repo_step(r: Repo, mut ids: Vec<str>, mut made: Vec<MDraft>, a: MAct)
 /// Drives a repository on disk through `acts`, closing and reopening it at each restart, and
 /// asserts after every action and every reopening that it reads as the model's state.
 priv fn repo_follows(m: CoreModel, acts: [MAct])
-    needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore, std.test.Asserts }
+    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore, std.test.Asserts }
     fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported }
 {
     let want: Vec<MState> = []
@@ -49,7 +49,7 @@ test "a repository on disk reaches every state of three drafts on two files as t
     let space = sp.explore(.{ name: "core" })
     let i = seed % 8
     while i < space.states_len() {
-        provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
             repo_follows(CoreModel { max_drafts: 3 }, space.trace(verify.StateId.of(i)))?
         }
         i += 8
@@ -67,5 +67,5 @@ test "long random runs of commits, landings and restarts on disk read as the mod
         acts.push(a)
         s = verify.Model.step(m, s, a) ?? s
     }
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { repo_follows(m, acts)? }
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { repo_follows(m, acts)? }
 }

@@ -42,7 +42,7 @@ test "a landing of a draft the log does not hold, or holds landed already, is a 
 }
 
 test "a landed draft still reads as it was written, and committing it again changes nothing" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let v1 = r.land(edit(r, "", "f", "1")?)?

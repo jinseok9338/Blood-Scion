@@ -8,7 +8,7 @@ priv fn land_paths(api: scion.Api.Http.Client, paths: [str]) -> str needs { http
 }
 
 test "pages of any size, each asked after the last path of the one before, list every file once in order" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let head = land_paths(api, ["b/1", "a", "b/2", "c", "b/3"])?
         for size in [1u64, 2, 4, 5, 6] {
@@ -27,7 +27,7 @@ test "pages of any size, each asked after the last path of the one before, list 
 }
 
 test "a page keeps to its prefix, starts after any path, and asks for at least one file" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let head = land_paths(api, ["b/1", "a", "b/2", "c", "b/3"])?
         for (prefix, after, limit, want) in [
@@ -43,7 +43,7 @@ test "a page keeps to its prefix, starts after any path, and asks for at least o
 }
 
 test "a listing larger than a page is refused when no page is asked for, and served when one is" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
         let head = land_paths(api, ["f$i" for i in 0..scion.LIST_PAGE + 1])?
         let res = http.call(.Get, "/list/$head")

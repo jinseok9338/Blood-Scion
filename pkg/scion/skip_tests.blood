@@ -8,7 +8,7 @@ priv fn ones(n: u64) -> u64 {
 }
 
 /// Puts versions `from..to` of one file, each hinting at the version before it.
-priv fn put_versions(r: Repo, mut ids: Vec<str>, from: u64, to: u64) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
+priv fn put_versions(r: Repo, mut ids: Vec<str>, from: u64, to: u64) needs { Squeeze, std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
     for n in from..to {
         let hint = if ids.is_empty() { "" } else { ids[ids.len() - 1].clone() }
         ids.push(r.put_blob(version(n), hint)?)
@@ -16,7 +16,7 @@ priv fn put_versions(r: Repo, mut ids: Vec<str>, from: u64, to: u64) needs { std
 }
 
 test "the pack a restart interrupts is byte for byte the pack written without one" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let ids: Vec<str> = []
         {
             let r = Repo.open("/a")?
@@ -40,7 +40,7 @@ test "the pack a restart interrupts is byte for byte the pack written without on
 }
 
 test "a thousand versions of one file each read back through at most log2 deltas" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let ids: Vec<str> = []
