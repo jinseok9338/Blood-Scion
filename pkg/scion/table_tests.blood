@@ -240,3 +240,32 @@ test "an id table that open made, or that grew, is whole after a power cut right
         }
     }
 }
+
+/// What opening the rows file `rows` in `dir` at width 8 answers: its length, or "refused".
+priv fn rows_open(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let r = scion.table.Rows.open(writable(dir)?, "rows", 8)?
+        let n = r.len()
+        scion.table.Rows.close(move r)
+        "$n"
+    } catch {
+        scion.table.Corrupt { .. } => "refused",
+        _ => ?,
+    }
+}
+
+test "a rows file with no rows opens again, keeping them all is allowed, and one with another head is refused" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        assert rows_open("/t")? == "0"
+        assert rows_open("/t")? == "0"
+        {
+            let r = scion.table.Rows.open(writable("/t")?, "rows", 8)?
+            defer scion.table.Rows.close(move r)
+            for i in 0u64..3 { r.push(tval(i))? }
+            r.keep(r.len())?
+        }
+        assert rows_open("/t")? == "3"
+        std.sys.Fs.write("/t/rows", std.bytes.of_str("SCNROWS2xxxxxxxx"))?
+        assert rows_open("/t")? == "refused"
+    }
+}
