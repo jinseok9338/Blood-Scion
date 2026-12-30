@@ -1,23 +1,25 @@
 namespace scion.server
 
-test "the gate records who was let in, who was refused and why, and never the token" {
+test "each request is one line with who, route and status; refusals add why; the token never shows" {
     let token = "scn_audit-reader"
     let t = Tokens.parse(token_line(token, Role.Read, "ci", 9_999_999_999))?
     provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Audit.Mem, std.sys.Clock.Fixed } {
-        provide { Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50) } {
-            let cfg = http.Config {}
-            assert http.call_gated(http.TestReq.get("/head").header("authorization", "Bearer $token"), cfg).status == 200
-            assert http.call_gated(http.TestReq.get("/head"), cfg).status == 401
-            assert http.call_gated(http.TestReq.get("/head").header("authorization", "Bearer scn_nope"), cfg).status == 401
-            assert http.call_gated(http.TestReq.post("/land/x").header("authorization", "Bearer $token"), cfg).status == 403
+        provide { Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50), Hardened } {
+            assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer $token")).status == 200
+            assert http.call_exchange(http.TestReq.get("/head")).status == 401
+            assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer scn_nope")).status == 401
+            assert http.call_exchange(http.TestReq.post("/land/x").header("authorization", "Bearer $token")).status == 403
         }
         let got = Audit.recorded()
-        let seen: Vec<str> = ["${e.event} ${e.who} ${e.route} ${e.status} ${e.detail}" for e in got]
+        let seen: Vec<str> = ["${e.event} ${e.who} ${e.method} ${e.route} ${e.status} ${e.detail}" for e in got]
         assert seen == [
-            "allowed ci /head 0 ",
-            "refused  /head 401 no token",
-            "refused  /head 401 unknown or expired token",
-            "refused ci /land/{id} 403 read token writing",
+            "request ci GET /head 200 ",
+            "refused  GET /head 401 no token",
+            "request  GET /head 401 ",
+            "refused  GET /head 401 unknown or expired token",
+            "request  GET /head 401 ",
+            "refused ci POST /land/{id} 403 read token writing",
+            "request ci POST /land/{id} 403 ",
         ]
         for e in got { assert !std.json.encode(e).contains(token) && !std.json.encode(e).contains("scn_nope") }
     }

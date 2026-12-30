@@ -1,0 +1,76 @@
+namespace scion.server
+
+test "metrics count each route and status apart and bucket their times in seconds" {
+    let c = Counts.empty()
+    c.add("/land/{id}", 200, 2_000_000)
+    c.add("/land/{id}", 409, 30_000_000)
+    c.add("/land/{id}", 409, 1_000_000)
+    c.add("/land/{id}", 200, 3_000_000_000)
+    let lines: Vec<str> = [l.clone() for l in c.text().split("\n") if l.contains("status=\"200\"")]
+    assert lines == [
+        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.001\"} 0",
+        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.005\"} 1",
+        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.025\"} 1",
+        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.1\"} 1",
+        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.5\"} 1",
+        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"2.5\"} 1",
+        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"+Inf\"} 2",
+        "scion_request_seconds_sum{route=\"/land/{id}\",status=\"200\"} 3.002000000",
+        "scion_request_seconds_count{route=\"/land/{id}\",status=\"200\"} 2",
+    ]
+    assert c.text().contains("scion_request_seconds_count{route=\"/land/{id}\",status=\"409\"} 2\n")
+    assert c.text().contains("scion_request_seconds_bucket{route=\"/land/{id}\",status=\"409\",le=\"0.001\"} 1\n")
+}
+
+test "random requests are each counted once, under their route and status, in every bucket they fit" (seed: u64, mut t: std.Tape) {
+    let routes = ["/head", "/land/{id}", "/blobs"]
+    let statuses = [200u16, 409u16, 503u16]
+    let seen: Vec<(str, u16, u64)> = []
+    let c = Counts.empty()
+    for _ in 0..t.pick(200) + 1 {
+        let took = if t.pick(4) == 0 { BUCKETS[t.pick(BUCKETS.len())].0 } else { t.pick(4_000_000_000) }
+        let req = (routes[t.pick(3)].clone(), statuses[t.pick(3)], took)
+        c.add(req.0, req.1, req.2)
+        seen.push(req)
+    }
+    let total: u64 = 0
+    for tally in c.tallies {
+        let mine: Vec<u64> = [r.2 for r in seen if r.0 == tally.route && r.1 == tally.status]
+        assert tally.count == mine.len()
+        let sum: u64 = 0
+        for ns in mine { sum += ns }
+        assert tally.sum_ns == sum
+        for i in 0..BUCKETS.len() { assert tally.within[i] == [ns for ns in mine if ns <= BUCKETS[i].0].len() }
+        total += tally.count
+    }
+    assert total == seen.len()
+    assert c.text().split("\n").filter { l => l.starts_with("scion_request_seconds_count") }.len() == c.tallies.len()
+}
+
+test "every answered request is one log line and counted for /metrics, which needs a token like any read" {
+    let t = Tokens.parse("${token_line("scn_ops-writer", Role.Write, "w", 9_999_999_999)}\n${token_line("scn_ops-reader", Role.Read, "scrape", 9_999_999_999)}")?
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Test, scion.BlobStore.Mem, scion.LogStore.Mem, Audit.Mem } {
+        std.sys.Clock.TestControl.set_step(std.time.millis(1))
+        provide { Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50), Hardened, http.Call.Loopback } {
+            let api = scion.Api.Http.Client { base: "http://local" }
+            let mine = draft_over_http(api, "", "f", "mine")?
+            let theirs = draft_over_http(api, "", "f", "theirs")?
+            let w = "Bearer scn_ops-writer"
+            assert http.call_exchange(http.TestReq.post("/land/$theirs").header("authorization", w)).status == 200
+            assert http.call_exchange(http.TestReq.post("/land/$mine").header("authorization", w)).status == 409
+            assert http.call_exchange(http.TestReq.get("/metrics")).status == 401
+            let m = http.call_exchange(http.TestReq.get("/metrics").header("authorization", "Bearer scn_ops-reader"))
+            assert m.status == 200
+            let text = std.bytes.to_str(m.body)?
+            for want in [
+                "scion_request_seconds_count{route=\"/land/{id}\",status=\"200\"} 1\n",
+                "scion_request_seconds_count{route=\"/land/{id}\",status=\"409\"} 1\n",
+                "scion_request_seconds_count{route=\"/metrics\",status=\"401\"} 1\n",
+            ] { assert text.contains(want) }
+            assert !text.contains(mine) && !text.contains("scrape")
+        }
+        let requests = Audit.recorded().filter { e => e.event == "request" }
+        assert ["${e.who} ${e.method} ${e.route} ${e.status}" for e in requests] == ["w POST /land/{id} 200", "w POST /land/{id} 409", " GET /metrics 401", "scrape GET /metrics 200"]
+        for e in requests { assert e.took_us >= 1000 }
+    }
+}

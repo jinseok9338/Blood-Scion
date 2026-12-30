@@ -1,4 +1,5 @@
-/// The security log: who asked for what and what the server decided, one JSON line per event.
+/// The request and security log: who asked for what and what the server decided, one JSON line per
+/// event.
 namespace scion.server
 
 /// One audit event. `detail` holds what only operators should see, such as why a store failed;
@@ -7,13 +8,16 @@ namespace scion.server
 pub struct Event {
     /// UTC, RFC 3339; the layer fills it in.
     pub time: str = ""
-    /// `allowed`, `refused` or `failed`.
+    /// `request` for every answered request, `refused` or `failed` for why one was not served.
     pub event: str
     pub who: str = ""
     pub method: str = ""
+    /// The route pattern, such as `/land/{id}`: never the ids or paths a request named.
     pub route: str = ""
     pub status: u16 = 0
     pub detail: str = ""
+    /// For `request`, microseconds from the head being checked or the body being read to the answer.
+    pub took_us: u64 = 0
 }
 
 /// Where audit events go.
