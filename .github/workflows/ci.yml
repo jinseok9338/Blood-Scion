@@ -16,7 +16,7 @@ jobs:
       - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check
       - run: ./scripts/test-services.sh
-      - run: blood test
+      - run: blood test --slowest 10 --timeout 'scion.a power cut at any disk operation of a save leaves a checkpoint that reads as the whole log=90'
       - run: ./scripts/check-contracts.sh
       - run: ./scripts/check-comments.sh
       - run: ./scripts/check-size.sh
