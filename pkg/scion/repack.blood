@@ -35,12 +35,7 @@ pub fn repack(dir: str) -> Repacked
     defer Repo.close(move r)
     let key = std.crypto.SipKey.random()?
     let before = r.pack_end.with { mut end => end }
-    let (held, chains) = r.state.with { mut s => {
-        let held: Vec<Held> = []
-        for id in s.packed.keys_view() { if s.packed.get_cloned(id) is .Some(e) { held.push(Held { id: id.clone(), entry: e }) } }
-        (held, main_versions(mut s)?)
-    } }
-    held.sort_by { a, b => a.entry.offset.cmp(b.entry.offset) }
+    let (held, chains) = r.state.with { mut s => (pack_records(r.pack, before)?, main_versions(mut s)?) }
     let path = std.path.join(dir, REPACK_FILE)
     let out = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
     defer std.sys.Fs.close_quiet(move out)
@@ -61,6 +56,18 @@ pub fn repack(dir: str) -> Repacked
     std.sys.Fs.sync(out, std.os.SyncMode.Stable)?
     r.held.replace_pack(path)?
     Repacked { blobs: held.len(), before, after: w.at }
+}
+
+/// Each record of the pack, in pack order, read from its header: open read them all whole.
+priv fn pack_records(pack: std.os.Fd, end: u64) -> Vec<Held> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let out: Vec<Held> = []
+    let at: u64 = 0
+    while at < end {
+        let .Some(h) = read_pack_header(std.sys.Fs.read_exact_at(pack, at, std.num.min(PACK_HEADER_V1, end - at))?) else { fail Broken { kind: .CorruptDerived, at } }
+        out.push(Held { id: h.id.clone(), entry: PackEntry { offset: at + h.size, len: h.len, base: h.base.clone(), depth: 0, seq: h.seq } })
+        at += h.size + h.len
+    }
+    out
 }
 
 /// The blobs each path held on main, newest first, with paths in byte order; deletions are left
@@ -113,7 +120,7 @@ priv fn place_chain(r: Repo, out: std.os.Fd, mut w: Rewrite, chain: [str]) needs
     let prev = ""
     let from: Vec<u8> = []
     for id in chain {
-        let entry = r.state.with { mut s => s.packed.get_cloned(id) }
+        let entry = r.state.with { mut s => packed_entry(s, id)? }
         if entry is .Some(e) && !w.depth.contains(id) {
             from = place(r, out, mut w, id, e.seq, prev, from)?
             prev = id.clone()

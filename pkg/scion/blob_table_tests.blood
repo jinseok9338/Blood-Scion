@@ -1,0 +1,53 @@
+namespace scion
+
+test "a table just made is whole after a power cut" (seed: u64) {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
+        {
+            let t = try { scion.table.IdTable.make(writable("/t")?, "ids", 8)? } catch {
+                scion.table.Corrupt { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "make" },
+                _ => ?,
+            }
+            scion.table.IdTable.close(move t)
+        }
+        std.sim.Disk.crash(seed)
+        let t = open_ids("/t")?
+        defer scion.table.IdTable.close(move t)
+        assert t.len() == 0
+    }
+}
+
+test "a table of one-byte values can be made" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let t = try { scion.table.IdTable.make(writable("/t")?, "one", 1)? } catch {
+            scion.table.Corrupt { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "make" },
+            _ => ?,
+        }
+        defer scion.table.IdTable.close(move t)
+        assert t.len() == 0 && t.width() == 1
+    }
+}
+
+test "the blob table made at open keeps a last record that stores no bytes, and cuts off one whose bytes are cut short" {
+    let empty = pack_record(hex_id([]), "", 0, []).view_of().to_vec()
+    let whole = pack_record(hex_id(std.bytes.of_str("cut short")), "", 0, std.bytes.of_str("cut short")).view_of().to_vec()
+    for torn in [false, true] {
+        provide { std.sys.MemFs, std.sys.Random.Fixed } {
+            std.sys.Fs.make_dir_all("/b")?
+            let bytes = empty.clone()
+            if torn { bytes.append_copy(whole[0..whole.len() - 3].to_vec()) }
+            std.sys.Fs.write("/b/blobs.pack", bytes)?
+            let pack = std.sys.Fs.open("/b/blobs.pack", std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move pack)
+            let got = try {
+                let (t, end) = open_blobs(writable("/b")?, pack)?
+                defer scion.table.IdTable.close(move t)
+                end == PACK_HEADER && blob_entry(t, hex_id([]))?.is_some() && blob_entry(t, hex_id(std.bytes.of_str("cut short")))?.is_none()
+            } catch {
+                std.os.Errno { .. } | Broken { .. } => false,
+                _ => ?,
+            }
+            assert got
+            assert std.sys.Fs.size(pack)? == PACK_HEADER
+        }
+    }
+}

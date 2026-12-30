@@ -46,7 +46,7 @@ test "a version of a file over 8 MiB is stored against the first 8 MiB of its ba
         assert old.len() > DICT_MAX
         let a = r.put_blob(old, "")?
         let b = r.put_blob(new, a)?
-        let e = r.state.with { mut s => s.packed.get_cloned(b) } ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }
+        let e = r.state.with { mut s => packed_entry(s, b)? } ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }
         assert e.base == a
         let stored = std.sys.Fs.read_exact_at(r.pack, e.offset, e.len)?
         let capped: Option<Vec<u8>> = try std.compress.zstd.decompress_with_dict(stored, std.compress.zstd.Dict.raw_content(dict_of(old)), MAX_BLOB)

@@ -12,7 +12,7 @@ priv linear struct State {
     priv end: u64
     /// How many records the index holds: the position the next record is written at.
     priv count: u64
-    priv packed: std.SecureMap<str, PackEntry>
+    priv blobs: scion.table.IdTable
     /// How many records were built in `spool/` for a [[BlobStore]]: the name of the next one.
     priv spooled: u64
     /// A failed write or sync leaves the disk unknown. Refuse writes until a restart replays it.
@@ -62,6 +62,8 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
     errdefer std.sys.Fs.close_quiet(move log)
     let held = scion.held.Locked.take(log, dir)?.check_format()?
     held.clear_scratch()?
+    let pack = std.sys.Fs.open(std.path.join(dir, "blobs.pack"), std.sys.OpenHow.ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move pack)
     let size = std.sys.Fs.size(log)?
     let key = std.crypto.SipKey.random()?
     let main_ids = MainIds.open(held)?
@@ -72,16 +74,23 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
         },
     }
     let (index, end, count) = replay(log, size, Index.new(key, move main_ids, move landed), REPLAY_CHUNK)?
-    let tree = try {
+    let (blobs, pack_end) = try {
         held.cut_tail(log, "log", end)?
-        Derived.open(held, every)?
+        open_blobs(held, pack)?
     } catch {
         e => {
             Index.close(move index)
             fail e
         },
     }
-    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, packed: std.SecureMap.with_key(key), spooled: 0, shown: durable.Synced.nothing(), shown_head: "" }
+    let tree = Derived.open(held, every) catch {
+        e => {
+            Index.close(move index)
+            scion.table.IdTable.close(move blobs)
+            fail e
+        },
+    }
+    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, spooled: 0, shown: durable.Synced.nothing(), shown_head: "" }
     errdefer close_state(move state)
     open_tree(log, mut state)?
     catch_up(log, mut state)?
@@ -89,13 +98,8 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
     scion.saved.unused(scion.saved.tables_ordered(move on_disk, []))
     state.shown = shown
     state.shown_head = state.index.main_ids.last()
-    let pack = std.sys.Fs.open(std.path.join(dir, "blobs.pack"), std.sys.OpenHow.ReadWriteCreate)?
-    errdefer std.sys.Fs.close_quiet(move pack)
-    let (packed, pack_end) = scan_pack(pack, key)?
-    held.cut_tail(pack, "blobs.pack", pack_end)?
     std.sys.Fs.sync(pack, std.os.SyncMode.Stable)?
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
-    state.packed = packed
     let synced = state.end
     Repo { dir: dir.clone(), log: move log, pack: move pack, state: Mutex.new(state), synced: Mutex.new(synced), pack_end: Mutex.new(pack_end), held }
 }
@@ -109,9 +113,10 @@ pub fn torn_tails(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoE
 }
 
 priv fn close_state(move s: State) needs { std.sys.Fs } {
-    let State { tree, index, .. } = move s
+    let State { tree, index, blobs, .. } = move s
     Derived.close(move tree)
     Index.close(move index)
+    scion.table.IdTable.close(move blobs)
 }
 
 pub fn Repo.close(move r: Repo) needs { std.sys.Fs } {
