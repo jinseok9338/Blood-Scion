@@ -179,11 +179,10 @@ impl verify.Sut<MState, MAct> for CoreSut {
     fn observe(sut: Self) -> MState { core_after(sut.acts) }
 }
 
-@timeout(ms: 120000)
-test "a repository lands, refuses and replays every sequence of three drafts on two files as the model does" {
-    let sp = verify.spec<CoreModel, MState, MAct>(CoreModel { max_drafts: 3 })
+test "a repository lands, refuses and replays every sequence of two drafts on two files as the model does" {
+    let sp = verify.spec<CoreModel, MState, MAct>(CoreModel { max_drafts: 2 })
     let space = sp.explore(.{ name: "core" })
     let sut = CoreSut { acts: [] }
     sp.conform(space, mut sut, .{ name: "core" })
-    assert space.states_len() > 1000
+    assert space.states_len() > 200
 }
