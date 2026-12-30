@@ -1,8 +1,9 @@
 /// The HTTP API. The derived router serves it and the derived client calls it.
 namespace scion
 
-/// The most files one answer of `/list` holds.
-pub const LIST_PAGE: u64 = 10000
+/// The most files one answer of `/list` holds. Each listed file costs a read of its newest
+/// version, so this bounds the work of one request.
+pub const LIST_PAGE: u64 = 1000
 
 @derive(http.Api)
 pub service Api {
@@ -71,10 +72,10 @@ pub service Api {
     @http.get(path: "/files/{rev}/*path", max_body: 0)
     fn file(rev: str, path: str) -> File fails { http.Answered }
 
-    /// The files under `prefix` in revision `rev` after path `after`, by path: `limit`, at most 10000.
+    /// The files under `prefix` in revision `rev` after path `after`, by path: `limit`, at most [[LIST_PAGE]] (1000).
     /// Paths sort byte by byte. A page as long as `limit` may not be the last: ask again with
     /// `after` set to its last path. Asked without `after` and `limit`, a revision with more than
-    /// 10000 files there is refused (400), never cut short. No `prefix` lists the whole revision.
+    /// [[LIST_PAGE]] files there is refused (400), never cut short. No `prefix` lists the whole revision.
     @http.get(path: "/list/{rev}", max_body: 0)
     fn list(rev: str, prefix: Option<str>, after: Option<str>, limit: Option<u64>) -> Vec<File> fails { http.Answered }
 

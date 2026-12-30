@@ -42,13 +42,14 @@ test "a page keeps to its prefix, starts after any path, and asks for at least o
     }
 }
 
-test "a listing larger than a page is refused when no page is asked for, and served when one is" {
+test "a listing of more than 1,000 files is refused when no page is asked for, and served in pages of 1,000" {
     provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
         let api = scion.Api.Http.Client { base: "http://local" }
+        assert scion.LIST_PAGE == 1000
         let head = land_paths(api, ["f$i" for i in 0..scion.LIST_PAGE + 1])?
         let res = http.call(.Get, "/list/$head")
         assert res.status == 400
-        assert std.json.decode_bytes<scion.Problem>(res.body.as_bytes())?.why == "more than ${scion.LIST_PAGE} files, ask for them in pages with limit and after"
+        assert std.json.decode_bytes<scion.Problem>(res.body.as_bytes())?.why == "more than 1000 files, ask for them in pages with limit and after"
         let first = api.list(head, .None, .None, .Some(scion.LIST_PAGE + 5))?
         assert first.len() == scion.LIST_PAGE
         assert api.list(head, .None, .Some(first[first.len() - 1].path.clone()), .None)?.len() == 1
