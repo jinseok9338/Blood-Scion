@@ -272,3 +272,16 @@ test "a saved root whose top or fold node starts at its own end is refused and c
         }
     }
 }
+
+test "saving no further than the roots already saved writes nothing" {
+    provide { std.sys.MemFs } {
+        let d = Derived.open(writable("/d")?, 1)?
+        defer Derived.close(move d)
+        put_positions(mut d, 1, 7)?
+        let roots = std.sys.Fs.read("/d/derived.roots")?
+        d.save(3, logged(7)?)?
+        assert d.len() == 7 && d.unsaved() == 1
+        assert std.sys.Fs.read("/d/derived.roots")? == roots
+        assert all_read_back(mut d)?
+    }
+}

@@ -1,0 +1,34 @@
+namespace scion
+
+/// Lands a draft on a repository whose disk fails its `k`th operation from here on. Answers
+/// "ok" when nothing failed; when a write failed, what the next write is told.
+priv fn after_failure(k: u64) -> str needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore, std.sim.Disk } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported, Conflict } {
+    let r = Repo.open("/r")?
+    defer Repo.close(move r)
+    let first = edit(r, "", "a", "1")?
+    let second = edit(r, "", "b", "2")?
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 0 })
+    let failed = try { r.land(first)? } catch {
+        std.sys.IoError { .. } => "the disk failed",
+        _ => ?,
+    }
+    if failed != "the disk failed" { return "ok" }
+    let next = try { r.land(second)? } catch {
+        Broken { .. } => "refused",
+        std.sys.IoError { .. } => "refused",
+        _ => ?,
+    }
+    if next == "refused" { "refused" } else { "written after a failure" }
+}
+
+test "after a landing fails on the disk, the next write is refused, wherever it failed" {
+    let refused: u64 = 0
+    for k in 1u64..40 {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            let got = after_failure(k)?
+            assert got != "written after a failure"
+            if got == "refused" { refused += 1 }
+        }
+    }
+    assert refused > 0
+}
