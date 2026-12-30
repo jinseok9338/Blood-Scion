@@ -1,4 +1,7 @@
 Package {
     name: "scion.saved"
-    caps: [.Fs]
+    caps: [.Fs, .Random]
+    deps: [
+        Dep { name: "scion.table", caps: [.Fs, .Random] }
+    ]
 }

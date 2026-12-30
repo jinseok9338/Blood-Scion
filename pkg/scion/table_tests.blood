@@ -81,6 +81,60 @@ test "an id table drops a copy a cut left, and is refused with another width or 
     }
 }
 
+test "rows read back, keep a prefix, and a row cut short is not counted and is written over" {
+    provide { std.sys.MemFs } {
+        {
+            let r = scion.table.Rows.open(writable("/t")?, "rows", 8)?
+            defer scion.table.Rows.close(move r)
+            for i in 0u64..10 { r.push(tval(i))? }
+            r.keep(7)?
+            assert r.len() == 7 && r.get(6)? == tval(6)
+        }
+        let fd = std.sys.Fs.open("/t/rows", std.sys.OpenHow.ReadWrite)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, std.sys.Fs.size(fd)?, [1u8, 2, 3])?
+        let r = scion.table.Rows.open(writable("/t")?, "rows", 8)?
+        defer scion.table.Rows.close(move r)
+        assert r.len() == 7
+        for i in 0u64..7 { assert r.get(i)? == tval(i) }
+        r.push(tval(7))?
+        assert r.get(7)? == tval(7)
+    }
+}
+
+/// Puts seven keys, then twenty more, growing the table twice. After a cut the table opens and
+/// holds no value it was not given: a key it lost is put again from the log.
+priv layer TableSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random } {
+    fn setup() fails { std.sys.IoError } {
+        let ids = open_ids("/t")?
+        defer scion.table.IdTable.close(move ids)
+        for k in 0u64..7 { put_kv(mut ids, k, k + 100)? }
+        let _ = scion.table.spent(ids.order()?)
+    }
+    fn run() fails { std.sys.IoError } {
+        let ids = open_ids("/t")?
+        defer scion.table.IdTable.close(move ids)
+        for k in 7u64..27 { put_kv(mut ids, k, k + 100)? }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let ids = open_ids("/t")?
+        defer scion.table.IdTable.close(move ids)
+        for k in 0u64..27 {
+            let got = get_or_none(ids, k)?
+            if got.is_some() && got != .Some(tval(k + 100)) { return false }
+        }
+        true
+    }
+}
+
+test "a power cut at any disk operation while an id table grows leaves the keys it had" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, TableSweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.edges > 10
+        assert s.passed()
+    }
+}
+
 /// The most allocations one lookup in an id table may make: the slots it reads and the value.
 /// Measured at 6 on average over 2,000 keys.
 @budget(max_heap_allocs: 16)
@@ -184,5 +238,34 @@ test "an id table that open made, or that grew, is whole after a power cut right
             defer scion.table.IdTable.close(move ids)
             for k in 0u64..8 { assert get_or_none(ids, k)? == .Some(tval(k)) }
         }
+    }
+}
+
+/// What opening the rows file `rows` in `dir` at width 8 answers: its length, or "refused".
+priv fn rows_open(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let r = scion.table.Rows.open(writable(dir)?, "rows", 8)?
+        let n = r.len()
+        scion.table.Rows.close(move r)
+        "$n"
+    } catch {
+        scion.table.Corrupt { .. } => "refused",
+        _ => ?,
+    }
+}
+
+test "a rows file with no rows opens again, keeping them all is allowed, and one with another head is refused" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        assert rows_open("/t")? == "0"
+        assert rows_open("/t")? == "0"
+        {
+            let r = scion.table.Rows.open(writable("/t")?, "rows", 8)?
+            defer scion.table.Rows.close(move r)
+            for i in 0u64..3 { r.push(tval(i))? }
+            r.keep(r.len())?
+        }
+        assert rows_open("/t")? == "3"
+        std.sys.Fs.write("/t/rows", std.bytes.of_str("SCNROWS2xxxxxxxx"))?
+        assert rows_open("/t")? == "refused"
     }
 }
