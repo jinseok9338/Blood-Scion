@@ -9,6 +9,7 @@
 - 밖에서 온 값(HTTP, 디스크의 JSON, 클라이언트가 보낸 경로·id)은 경계에서 한 번 검증한다(`Changeset.check`, `is_id`, `is_safe_path`).
 - id 는 SHA-256 이다(ASVS 11 의 승인 해시). `scion.changeset.v2` 인코딩 태그가 해시 종류까지 뜻한다. 해시를 바꾸면 태그를 올린다(모든 id 가 바뀐다). Blood 의 SHA-256 은 감사 전이라, FIPS 180-2 테스트 벡터 테스트(`model_tests.blood`)가 구현이 바뀌는 것을 잡는다. 로그 레코드의 BLAKE3 는 끊긴 쓰기를 찾는 체크섬일 뿐 id 가 아니다.
 - 디스크·네트워크는 `needs` 로 드러낸다. `index.blood` 처럼 판정 로직은 `needs` 없는 순수 함수로 둔다.
+- 뜨거운 경로(`put_blob`, `land`, `list_page`)의 할당 수는 `budget_tests.blood` 의 `@budget(max_heap_allocs: ..)` 가 지킨다. 측정값의 약 1.25배로 두고, 의도해서 늘리면 PR 본문에 새 측정값과 이유를 쓰고 예산을 고친다.
 - 측정 없는 최적화(캐시, 배치, 풀) 금지. 새 의존성은 PR 본문의 `근거:` 줄 없이 넣지 않는다.
 - 모듈 수준 가변 상태 금지.
 - Mononoke 는 GPL 이다. 설계 문서만 참고하고 코드는 옮기지 않는다.
