@@ -5,7 +5,7 @@ priv fn set_of(parent: str, path: str, message: str) -> Changeset {
 }
 
 test "a landing that repeats its changesets in one record reads back each of them from the log" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let a = set_of("", "a.txt", "first")
         let b = set_of(a.id(), "b.txt", "second")
         std.sys.Fs.make_dir_all("/r")?
@@ -48,7 +48,7 @@ test "newest_first holds only for main positions that fall strictly" {
 }
 
 test "a path's log filled from the changes after the last root asks the tree for nothing more" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let r = Repo.open_with("/r", 3)?
         defer Repo.close(move r)
         let at = ""

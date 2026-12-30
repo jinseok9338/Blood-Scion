@@ -135,13 +135,21 @@ impl verify.Sut<Shown, Act> for MainSut {
 /// Main after `acts` on a fresh repository with a root every two positions; `.None` when the
 /// last action is refused.
 priv fn run_acts(acts: [Act]) -> Option<Shown> {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, Squeeze.Here } {
         let got: Option<Option<Shown>> = try { sessions(acts)? }
         got ?? .Some(broken_shown())
     }
 }
 
-priv fn sessions(acts: [Act]) -> Option<Shown> needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported, Invalid, Missing, Damaged } {
+/// [[Squeeze]] on the calling thread, each blob alone: a `verify.Sut` step can start no thread for
+/// a lane, and the model's blobs are a few bytes, so only `pack` is asked and a delta never pays.
+priv layer Squeeze.Here: Squeeze {
+    fn pack(move _base: Vec<Stored>, bytes: [u8]) -> Packed fails { Damaged, Broken } { Packed { stored: std.compress.zstd.compress(bytes), delta: false } }
+    fn measure(_base: [Stored], _bytes: [u8]) -> u64 fails { Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+    fn write(_fd: std.os.Fd, _at: u64, _base: [Stored], _bytes: [u8]) -> u64 fails { std.sys.IoError, Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+}
+
+priv fn sessions(acts: [Act]) -> Option<Shown> needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported, Invalid, Missing, Damaged } {
     let from: u64 = 0
     loop {
         let r = Repo.open_with("/r", 2)?
@@ -156,7 +164,7 @@ priv fn sessions(acts: [Act]) -> Option<Shown> needs { std.sys.Fs, std.sys.Rando
 }
 
 /// Commits `a` as changeset number `n` and lands it; `false` when the landing is refused.
-priv fn land_act(r: Repo, a: Act, n: u64) -> bool needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
+priv fn land_act(r: Repo, a: Act, n: u64) -> bool needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
     let ids = [l.id.clone() for l in r.log("", 1000)?]
     if a.back > ids.len() || ids.len() == MODEL_MAIN { return false }
     let parent = if a.back == ids.len() { "" } else { ids[a.back].clone() }
