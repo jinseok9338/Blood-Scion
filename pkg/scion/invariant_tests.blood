@@ -20,11 +20,14 @@ priv struct Seen {
 priv fn random_commit(r: Repo, mut t: std.Tape, mut seen: Seen) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
     let paths = ["a", "b", "A", "d/x", "d", "D/y"]
     let parent = seen.revs[t.pick(seen.revs.len())].clone()
-    let path = paths[t.pick(paths.len())].clone()
-    let blob = if t.pick(4) == 0 { "" } else { put_text(r, "${t.pick(3)}")? }
-    let made: Option<str> = try r.commit(Changeset {
-        parent, author: "t", message: "m", time: 1, changes: [Change { path, blob }],
-    })
+    let changes: Vec<Change> = []
+    let n: u64 = if t.pick(3) == 0 { 2 } else { 1 }
+    for _ in 0..n {
+        let path = paths[t.pick(paths.len())].clone()
+        let blob = if t.pick(4) == 0 { "" } else { put_text(r, "${t.pick(3)}")? }
+        if !(changes.any { ch => ch.path == path }) { changes.push(Change { path, blob }) }
+    }
+    let made: Option<str> = try r.commit(Changeset { parent, author: "t", message: "m", time: 1, changes })
     if made is .Some(id) {
         seen.revs.push(id.clone())
         seen.drafts.push(id.clone())
@@ -34,6 +37,8 @@ priv fn random_commit(r: Repo, mut t: std.Tape, mut seen: Seen) needs { Squeeze,
 priv fn random_land(r: Repo, mut t: std.Tape, mut seen: Seen) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Missing, Broken } {
     if seen.drafts.is_empty() { return }
     let d = seen.drafts[t.pick(seen.drafts.len())].clone()
+    let (was, now) = r.state.with { mut s => (told(s.index, d), told_by_trees(mut s, d)?) }
+    assert same_decision(was, now)
     let before = snapshot(r)?
     if landing(r, d)? is .Some(id) {
         if seen.first.get_view(d) is .Some(was) { assert id == was } else { seen.first.insert(d.clone(), id.clone()) }
@@ -83,6 +88,36 @@ priv fn tree_matches(mut s: State) -> bool needs { std.sys.Fs } fails { std.sys.
         if s.tree.changed(top, path, 1000)? != changed_by_index(s.index, path, s.tree.len() * every, 1000) { return false }
     }
     true
+}
+
+/// How the index's planner answers a landing of `d`: the ids it would put on main, or why not.
+priv fn told(x: Index, d: str) -> str {
+    let sets = x.plan_land(d) catch {
+        Conflict { paths } => return "conflict ${std.json.encode(paths)}",
+        Invalid { .. } => return "invalid",
+        Missing { .. } => return "missing",
+    }
+    std.json.encode([c.id() for c in sets])
+}
+
+/// Whether two planners decided alike: the same changesets, or both a conflict. Which paths a
+/// conflict names can differ when a stack spells one name two ways: the index's planner also
+/// names a path whose other spelling only a later change of the stack brings back.
+priv fn same_decision(was: str, now: str) -> bool {
+    was == now || (was.starts_with("conflict ") && now.starts_with("conflict "))
+}
+
+/// [[told]] for the planner on the derived trees.
+priv fn told_by_trees(mut s: State, d: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let plan = plan_landing(mut s, d) catch {
+        Conflict { paths } => return "conflict ${std.json.encode(paths)}",
+        Invalid { .. } => return "invalid",
+        Missing { .. } => return "missing",
+        _ => ?,
+    }
+    let ids = plan.ids()
+    scion.order.drop(move plan)
+    std.json.encode(ids)
 }
 
 priv fn tree_agrees(r: Repo) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing } {
