@@ -207,11 +207,11 @@ pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobSt
 /// Rebases the draft and its unlanded parents onto main and moves main, all or nothing.
 pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
     r.state.with { mut s =>
-        if !s.index.drafts.contains(id) && s.index.landed.get_view(id) is .None { catch_up(r.log, mut s)? }
+        if !s.index.drafts.contains(id) { catch_up(r.log, mut s)? }
         let landed = ""
         while landed.is_empty() {
-            if s.index.landed.get_view(id) is .Some(pos) {
-                landed = s.index.main_ids[pos - 1].clone()
+            if s.index.landed_at(id) is .Some(pos) {
+                landed = s.index.main_ids.id(pos)
             } else {
                 let sets = s.index.plan_land(id)?
                 let tip = sets[sets.len() - 1].id()

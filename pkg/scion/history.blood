@@ -1,0 +1,45 @@
+/// Reads of main's history that the index answers alone: the log and each path's versions.
+namespace scion
+
+/// Newest first. An empty `path` lists all of main.
+pub fn Index.log(x: Index, path: str, limit: u64) -> Vec<Logged> {
+    let out: Vec<Logged> = []
+    if path.is_empty() {
+        let p = x.main.len()
+        while p > 0 && out.len() < limit {
+            out.push(x.logged(p))
+            p -= 1
+        }
+    } else {
+        if x.history.get_view(path) is .Some(ts) {
+            let i = ts.len()
+            while i > 0 && out.len() < limit {
+                i -= 1
+                out.push(x.logged(ts[i].pos))
+            }
+        }
+    }
+    out
+}
+
+priv fn Index.logged(x: Index, pos: u64) -> Logged requires pos >= 1 && pos <= x.main.len() {
+    Logged { id: x.main_ids.id(pos), place: x.main[pos - 1] }
+}
+
+/// The blobs each path held on main, newest first, with paths in byte order. Deletions are left out.
+pub fn Index.versions(x: Index) -> Vec<Vec<str>> {
+    let paths = [p.clone() for p in x.history.keys_view()]
+    paths.sort()
+    let out: Vec<Vec<str>> = []
+    for p in paths {
+        let .Some(ts) = x.history.get_view(p) else { continue }
+        let blobs: Vec<str> = []
+        let i = ts.len()
+        while i > 0 {
+            i -= 1
+            if !ts[i].blob.is_empty() { blobs.push(ts[i].blob.clone()) }
+        }
+        out.push(blobs)
+    }
+    out
+}

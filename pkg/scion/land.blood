@@ -10,10 +10,10 @@ priv fn Index.touched(x: Index, path: str) -> u64 {
 /// Cost depends on the files changed, not on the size of the repo.
 pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Invalid, Conflict } ensures { r => r.len() > 0 } {
     let c = x.chain(id)?
-    if c.drafts.is_empty() || x.landed.contains(id) { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
+    if c.drafts.is_empty() || x.landed_at(id).is_some() { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
     let own: Set<u64> = Set.new()
     for d in c.drafts {
-        if x.landed.get_view(d) is .Some(pos) { let _ = own.insert(pos) }
+        if x.landed_at(d) is .Some(pos) { let _ = own.insert(pos) }
     }
 
     let clash: Vec<str> = []
@@ -23,7 +23,7 @@ pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Inv
     let spelled: std.SecureMap<str, str> = std.SecureMap.with_key(x.key)
     let parent = x.head()
     for d in c.drafts {
-        if x.landed.contains(d) { continue }
+        if x.landed_at(d).is_some() { continue }
         let .Some(.Open { c: draft, .. }) = x.drafts.get_view(d) else { fail Missing { kind: .Revision, name: d.clone() } }
         for ch in draft.changes {
             let last = x.touched(ch.path)
@@ -91,7 +91,7 @@ pub struct Landed {
 pub fn Index.landings(x: Index, id: str) -> Vec<Landing> fails { Missing } {
     let out: Vec<Landing> = []
     for d in x.chain(id)?.drafts {
-        if x.landed.get_view(d) is .Some(pos) { out.push(Landing { draft: d.clone(), id: x.main_ids[pos - 1].clone() }) }
+        if x.landed_at(d) is .Some(pos) { out.push(Landing { draft: d.clone(), id: x.main_ids.id(pos) }) }
     }
     out
 }

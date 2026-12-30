@@ -1,0 +1,16 @@
+namespace scion
+
+test "every id pushed is found at its position through each growth of the table, and no other id is" {
+    provide { std.sys.Random.Fixed } {
+        let m = MainIds.new(std.crypto.SipKey.random()?)
+        assert m.last() == "" && m.find(hex_id([])) is .None
+        for i in 0u64..5000 {
+            m.push(hex_id(std.bytes.of_str("on $i")))
+            if i % 997 == 0 || i == 4999 {
+                for j in 0u64..i + 1 { assert m.find(hex_id(std.bytes.of_str("on $j"))) == .Some(j + 1) }
+            }
+        }
+        assert m.len() == 5000 && m.last() == hex_id(std.bytes.of_str("on 4999")) && m.id(1) == hex_id(std.bytes.of_str("on 0"))
+        for j in 0u64..2000 { assert m.find(hex_id(std.bytes.of_str("off $j"))) is .None }
+    }
+}
