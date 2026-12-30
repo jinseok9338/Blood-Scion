@@ -25,19 +25,39 @@ pub struct LogLine {
     pub changes: Vec<Change>
 }
 
-/// A draft as the log recorded it. Once it lands its changes are kept once, on main at `pos`, and
-/// the draft keeps only the parent it was written on, so reads of the draft id still see that base.
+/// Where a changeset's content sits in the log: the record at offset `at`, `sets[slot]` in it.
+@derive(Copy, Eq, Show)
+pub struct Place {
+    pub at: u64
+    pub slot: u64
+}
+
+/// A changeset on main whose author, message and changes a read takes from the log at `place`.
+pub struct Logged {
+    pub id: str
+    pub place: Place
+}
+
+/// A draft as the log recorded it. Until it lands it is kept whole, for planning its landing.
+/// Once landed its content is read from the log, and only the parent it was written on is kept,
+/// so reads of the draft id still see that base.
 priv enum Draft {
-    Open { c: Changeset },
+    Open { c: Changeset, place: Place },
     Landed { parent: str, pos: u64 },
 }
 
-// shortcut: every changeset stays in memory, page `main` from the log when the repo outgrows RAM.
-/// Position `n` on main is `main[n - 1]`. Position 0 is the empty root. Maps keyed by client
+/// The changes one draft of a [[Chain]] makes: held here, or to be read from the log.
+pub enum Layer {
+    Here { changes: Vec<Change> },
+    InLog { place: Place },
+}
+
+// shortcut: paths, blob ids and ids of every changeset stay in memory, page `history` from disk when the repo outgrows RAM.
+/// Position `n` on main is `main[n - 1]`, its content in the log at that place. Position 0 is the empty root. Maps keyed by client
 /// paths and ids hash with `key`, a per-process secret, so crafted keys cannot flood a bucket.
 pub struct Index {
     priv key: std.crypto.SipKey
-    priv main: Vec<Changeset>
+    priv main: Vec<Place>
     priv main_ids: Vec<str>
     priv main_pos: std.SecureMap<str, u64>
     priv drafts: std.SecureMap<str, Draft>
@@ -118,29 +138,39 @@ pub fn Index.chain(x: Index, rev: str) -> Chain fails { Missing } {
         let .Some(d) = x.drafts.get_view(at) else {
             fail Missing { kind: .Revision, name: rev.clone() }
         }
-        let up = match d { .Open { c } => c.parent.clone(), .Landed { parent, .. } => parent.clone() }
+        let up = match d { .Open { c, .. } => c.parent.clone(), .Landed { parent, .. } => parent.clone() }
         drafts.push(at.clone())
         at = up
     }
 }
 
-/// Later drafts in a chain win over earlier ones, and both win over main.
-priv fn Index.overlay(x: Index, c: Chain) -> std.SecureMap<str, Change> {
-    let over: std.SecureMap<str, Change> = std.SecureMap.with_key(x.key)
+/// Where the changes of each draft in `c` are, oldest first.
+pub fn Index.layers(x: Index, c: Chain) -> Vec<Layer> fails { Missing } {
+    let out: Vec<Layer> = []
     for id in c.drafts {
-        let changes = match x.drafts.get_view(id) {
-            .Some(.Open { c: d }) => d.changes.clone(),
-            .Some(.Landed { pos, .. }) => x.main[pos - 1].changes.clone(),
-            .None => [],
+        let layer = match x.drafts.get_view(id) {
+            .Some(.Open { c: d, .. }) => Layer.Here { changes: d.changes.clone() },
+            .Some(.Landed { pos, .. }) => Layer.InLog { place: x.main[pos - 1] },
+            .None => fail Missing { kind: .Revision, name: id.clone() },
         }
-        for ch in changes { over.insert(ch.path.clone(), ch.clone()) }
+        out.push(layer)
+    }
+    out
+}
+
+/// Later drafts in a chain win over earlier ones, and both win over main. `changes` holds each
+/// draft's changes, oldest first.
+priv fn Index.overlay(x: Index, changes: [Vec<Change>]) -> std.SecureMap<str, Change> {
+    let over: std.SecureMap<str, Change> = std.SecureMap.with_key(x.key)
+    for set in changes {
+        for ch in set { over.insert(ch.path.clone(), ch.clone()) }
     }
     over
 }
 
-pub fn Index.file_at(x: Index, rev: str, path: str) -> File fails { Missing } {
-    let c = x.chain(rev)?
-    let over = x.overlay(c)
+/// `path` at revision `c`, whose drafts make `changes`, oldest first.
+pub fn Index.file_at(x: Index, c: Chain, changes: [Vec<Change>], path: str) -> File fails { Missing } {
+    let over = x.overlay(changes)
     if over.get_view(path) is .Some(ch) {
         if !ch.blob.is_empty() {
             return File { path: path.clone(), blob: ch.blob.clone(), exec: ch.exec }
@@ -157,9 +187,8 @@ priv fn under(path: str, prefix: str) -> bool {
 }
 
 // shortcut: scans every path ever touched, keep a sorted index when repos pass about a million paths.
-pub fn Index.list(x: Index, rev: str, prefix: str) -> Vec<File> fails { Missing } {
-    let c = x.chain(rev)?
-    let over = x.overlay(c)
+pub fn Index.list(x: Index, c: Chain, changes: [Vec<Change>], prefix: str) -> Vec<File> {
+    let over = x.overlay(changes)
     let out: Vec<File> = []
     for path in x.history.keys_view() {
         if under(path, prefix) && !over.contains(path) {
@@ -180,12 +209,12 @@ pub fn Index.list(x: Index, rev: str, prefix: str) -> Vec<File> fails { Missing 
 }
 
 /// Newest first. An empty `path` lists all of main.
-pub fn Index.log(x: Index, path: str, limit: u64) -> Vec<LogLine> {
-    let out: Vec<LogLine> = []
+pub fn Index.log(x: Index, path: str, limit: u64) -> Vec<Logged> {
+    let out: Vec<Logged> = []
     if path.is_empty() {
         let p = x.main.len()
         while p > 0 && out.len() < limit {
-            out.push(x.line(p))
+            out.push(x.logged(p))
             p -= 1
         }
     } else {
@@ -193,46 +222,44 @@ pub fn Index.log(x: Index, path: str, limit: u64) -> Vec<LogLine> {
             let i = ts.len()
             while i > 0 && out.len() < limit {
                 i -= 1
-                out.push(x.line(ts[i].pos))
+                out.push(x.logged(ts[i].pos))
             }
         }
     }
     out
 }
 
-priv fn Index.line(x: Index, pos: u64) -> LogLine requires pos >= 1 && pos <= x.main.len() {
-    let c = x.main[pos - 1]
-    LogLine {
-        id: x.main_ids[pos - 1].clone(), author: c.author.clone(),
-        message: c.message.clone(), time: c.time, changes: c.changes.clone(),
-    }
+priv fn Index.logged(x: Index, pos: u64) -> Logged requires pos >= 1 && pos <= x.main.len() {
+    Logged { id: x.main_ids[pos - 1].clone(), place: x.main[pos - 1] }
 }
 
 /// Folds one record in. Replaying the log and serving a live write both end here. A changeset
 /// that would be refused on the way in, or a landing of a draft the log does not hold or has
-/// landed already, is a corrupt log, whoever wrote it.
-pub fn Index.apply(mut x: Index, move e: Entry) fails { Broken } {
+/// landed already, is a corrupt log, whoever wrote it. `at` is the record's offset in the log.
+pub fn Index.apply(mut x: Index, move e: Entry, at: u64) fails { Broken } {
     if !e.lands.is_empty() && (!e.main || !e.sets.is_empty()) { fail Broken { kind: .CorruptLog } }
-    for c in e.sets {
+    for slot in 0..e.sets.len() {
+        let c = e.sets[slot]
         c.check() catch { Invalid { .. } => fail Broken { kind: .CorruptLog } }
+        let place = Place { at, slot }
         if !e.main {
-            x.drafts.insert(c.id(), Draft.Open { c: c.clone() })
+            x.drafts.insert(c.id(), Draft.Open { c: c.clone(), place })
             continue
         }
         if c.parent != x.head() { fail Broken { kind: .WrongParent } }
-        x.put_on_main(c)
+        x.put_on_main(c, place)
     }
     for origin in e.lands {
         if x.landed.contains(origin) { fail Broken { kind: .CorruptLog } }
-        let .Some(.Open { c: draft }) = x.drafts.get_cloned(origin) else { fail Broken { kind: .CorruptLog } }
+        let .Some(.Open { c: draft, place }) = x.drafts.get_cloned(origin) else { fail Broken { kind: .CorruptLog } }
         let parent = draft.parent.clone()
-        x.put_on_main(Changeset { parent: x.head(), origin: origin.clone(), ..draft })
+        x.put_on_main(Changeset { parent: x.head(), origin: origin.clone(), ..draft }, place)
         x.drafts.insert(origin.clone(), Draft.Landed { parent, pos: x.main.len() })
     }
 }
 
-/// Puts `c`, whose parent is the head, on top of main.
-priv fn Index.put_on_main(mut x: Index, c: Changeset) {
+/// Puts `c`, whose parent is the head and whose content is in the log at `place`, on top of main.
+priv fn Index.put_on_main(mut x: Index, c: Changeset, place: Place) {
     let pos = x.main.len() + 1
     for ch in c.changes {
         let live = x.at(ch.path, pos).is_some()
@@ -255,5 +282,5 @@ priv fn Index.put_on_main(mut x: Index, c: Changeset) {
     x.main_pos.insert(id.clone(), pos)
     x.main_ids.push(id)
     if !c.origin.is_empty() { x.landed.insert(c.origin.clone(), pos) }
-    x.main.push(c.clone())
+    x.main.push(place)
 }

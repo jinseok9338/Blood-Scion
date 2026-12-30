@@ -80,7 +80,7 @@ test "landing the same draft twice returns the first result" {
         let a = edit(r, "", "f", "A")?
         let first = r.land(a)?
         assert r.land(a)? == first
-        assert r.log("", 10).len() == 1
+        assert r.log("", 10)?.len() == 1
     }
 }
 
@@ -94,7 +94,7 @@ test "a stack lands in order and a later child still sees foreign edits as confl
         let three = edit(r, two, "g", "3")?
         let _ = r.land(two)?
         assert text_at(r, "main", "f")? == "2"
-        assert r.log("f", 10).len() == 3
+        assert r.log("f", 10)?.len() == 3
         let _ = r.land(edit(r, base, "g", "theirs")?)?
         assert refusal(r, three)? == "conflict:g"
     }
@@ -176,7 +176,7 @@ test "reopening rebuilds the same main from the log, dropping a torn tail" {
         assert std.sys.Fs.read(torn_tails("/r")?[0])? == [200, 1]
         assert r.head() == head
         assert text_at(r, "main", "f")? == "2"
-        assert r.log("f", 10).len() == 2
+        assert r.log("f", 10)?.len() == 2
         let _ = r.land(edit(r, head, "f", "3")?)?
         assert text_at(r, "main", "f")? == "3"
     }

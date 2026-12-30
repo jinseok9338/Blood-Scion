@@ -141,7 +141,7 @@ priv layer RepackSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Rando
 priv fn every_version_reads() -> bool needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Damaged, Broken, AlreadyOpen } {
     let r = Repo.open("/r")?
     defer Repo.close(move r)
-    let lines = r.log("f", 10)
+    let lines = r.log("f", 10)?
     if lines.len() != 5 { return false }
     for l in lines {
         let n = std.text.parse_u64(l.message[1..l.message.len()]) ?? 999

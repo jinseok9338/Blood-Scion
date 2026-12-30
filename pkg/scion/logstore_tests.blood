@@ -7,13 +7,13 @@ priv fn lost_disk_comes_back(dir: str) needs { std.sys.Fs, std.sys.Random, BlobS
         let a = r.land(edit(r, "", "a.txt", "one")?)?
         let _ = edit(r, a, "draft.txt", "never landed")?
         let b = r.land(edit(r, a, "a.txt", "two")?)?
-        (b, r.log("a.txt", 10))
+        (b, r.log("a.txt", 10)?)
     }
     for f in ["log", "blobs.pack"] { std.sys.Fs.remove(std.path.join(dir, f))? }
     let r = Repo.open(dir)?
     defer Repo.close(move r)
     assert r.head() == head
-    let got: Vec<str> = [l.id.clone() for l in r.log("a.txt", 10)]
+    let got: Vec<str> = [l.id.clone() for l in r.log("a.txt", 10)?]
     let want: Vec<str> = [l.id.clone() for l in history]
     assert got.len() == 2 && got == want
     assert text_at(r, "main", "a.txt")? == "two"
@@ -34,7 +34,7 @@ priv fn two_servers_one_order(a_dir: str, b_dir: str) needs { std.sys.Fs, std.sy
     assert a.head() == second
     let third = a.land(edit(a, second, "x.txt", "a again")?)?
     let _ = b.land(edit(b, third, "z.txt", "b again")?)?
-    assert a.log("", 10).len() + 1 == b.log("", 10).len()
+    assert a.log("", 10)?.len() + 1 == b.log("", 10)?.len()
     assert text_at(b, "main", "x.txt")? == "a again"
 }
 
@@ -136,6 +136,6 @@ test "a log entry that would be refused on the way in stops the replay as a corr
     provide { std.sys.Random.Fixed } {
         let x = Index.new(std.crypto.SipKey.random()?)
         let bad = Changeset { parent: "", author: "t", message: "", time: 0, changes: [Change { path: "../x" }] }
-        assert try { x.apply(Entry { main: true, sets: [bad] })?; false } catch { Broken { kind, .. } => kind == .CorruptLog }
+        assert try { x.apply(Entry { main: true, sets: [bad] }, 0)?; false } catch { Broken { kind, .. } => kind == .CorruptLog }
     }
 }

@@ -54,7 +54,7 @@ priv fn replay(log: [u8], key: std.crypto.SipKey) -> (Index, u64, u64) fails { B
         let e = std.json.decode_bytes<Entry>(body) catch {
             std.json.Bad { .. } => fail Broken { kind: .CorruptLog, at },
         }
-        index.apply(move e) catch { Broken { kind, .. } => fail Broken { kind, at } }
+        index.apply(move e, at) catch { Broken { kind, .. } => fail Broken { kind, at } }
         at = next
         count += 1
     }
@@ -131,7 +131,7 @@ priv fn append(log: std.os.Fd, mut s: State, move e: Entry) needs { std.sys.Fs }
     while done < rec.len() {
         done += std.sys.Fs.write_at(log, s.end + done, rec.view_range(done, rec.len()))?
     }
-    s.index.apply(move e)?
+    s.index.apply(move e, s.end)?
     s.end += rec.len()
     s.count += 1
     s.broken = false
@@ -238,14 +238,3 @@ pub fn Repo.health(r: Repo) -> str needs { std.sys.Fs, BlobStore, LogStore } fai
     }
 }
 
-pub fn Repo.file_at(r: Repo, rev: str, path: str) -> File fails { Missing } {
-    r.state.with { mut s => s.index.file_at(rev, path)? }
-}
-
-pub fn Repo.list(r: Repo, rev: str, prefix: str) -> Vec<File> fails { Missing } {
-    r.state.with { mut s => s.index.list(rev, prefix)? }
-}
-
-pub fn Repo.log(r: Repo, path: str, limit: u64) -> Vec<LogLine> {
-    r.state.with { mut s => s.index.log(path, limit) }
-}
