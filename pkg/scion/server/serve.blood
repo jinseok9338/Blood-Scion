@@ -137,14 +137,14 @@ pub const SECURITY_HEADERS: [(str, str); 4] = [
 
 /// Serves until SIGTERM or SIGINT, then gives requests in flight [[DRAIN_MS]] to finish.
 priv fn run(addr: u32, port: u16)
-    needs { http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+    needs { std.sys.Fs, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict }
 {
     provide { Hardened, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } { run_exchange(addr, port)? }
 }
 
 priv fn run_exchange(addr: u32, port: u16)
-    needs { http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+    needs { std.sys.Fs, http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict }
 {
     let router = http.compile_exchange()?
@@ -154,7 +154,10 @@ priv fn run_exchange(addr: u32, port: u16)
     defer std.sys.Net.close_quiet(move listener)
     let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
     defer { std.sys.Signals.close(move signals) ?? () }
-    let options = http.ServeOptions { config: http.Config { max_body: scion.MAX_BLOB }, drain_ms: DRAIN_MS }
+    let files = open_file_limit()?
+    let conns = max_conns(files)
+    std.sys.Stdio.eprintln("connections: at most $conns, the open-file limit $files less $SPARE_FDS kept for the repository's files")
+    let options = http.ServeOptions { config: http.Config { max_body: scion.MAX_BLOB }, max_conns: conns, drain_ms: DRAIN_MS }
     let (cycle, reactor, transport) = http.SignalCycle.open(listener, signals, options)?
     defer { cycle.close(mut reactor); reactor.close_sockets(transport) }
     while !reactor.is_drained() && !std.tasks.scope_cancelled() {
