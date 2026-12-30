@@ -81,6 +81,7 @@ blood test
 
 ## PR
 
+- 계약은 줄지 않는다. CI 의 `ratchet` 작업(`scripts/check-ratchet.sh`)이 테스트 밖 코드의 `requires`·`ensures`·`linear`, 그리고 `verify.`·`@budget`·`std.perf.heap_*` 수를 base 커밋과 비교한다. 줄면 실패한다. 줄이는 것이 맞으면 PR 본문에 `contract-ratchet: <이유>` 줄을 쓴다.
 - 커밋의 author·committer 이메일은 `jinseok9338@gmail.com` 이나 GitHub no-reply 주소만 쓴다. CI 의 `emails` 작업(`scripts/check-emails.sh`)이 PR 의 모든 커밋을 검사한다.
 - 한 PR 은 추가 400줄 이하. 넘으면 stacked PR 로 나눈다.
 - PR 제목은 `feat:`·`fix:`·`ci:`·`docs:`·`chore:`·`refactor:`·`test:`·`perf:` 로 시작한다(CI 가 검사). squash merge 하면 제목이 그대로 버전을 정한다.
