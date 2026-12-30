@@ -30,7 +30,7 @@ priv fn two_landings() needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore }
 priv fn whole_after_reboot() -> bool needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Damaged, Broken, AlreadyOpen, std.Malformed } {
     let r = Repo.open("/r")?
     defer Repo.close(move r)
-    let n = r.log("", 10).len()
+    let n = r.log("", 10)?.len()
     let files = r.list("main", "")?
     if files.len() != (if n == 3 { 2 } else { std.num.min(n, 1) }) { return false }
     for f in files {

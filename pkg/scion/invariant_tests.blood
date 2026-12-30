@@ -7,8 +7,8 @@ priv fn landing(r: Repo, id: str) -> Option<str> needs { std.sys.Fs, LogStore } 
     }
 }
 
-priv fn snapshot(r: Repo) -> str fails { Missing } {
-    "${r.head()}|${std.json.encode(r.list("main", "")?)}|${std.json.encode(r.log("", 1000))}"
+priv fn snapshot(r: Repo) -> str needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+    "${r.head()}|${std.json.encode(r.list("main", "")?)}|${std.json.encode(r.log("", 1000)?)}"
 }
 
 priv struct Seen {

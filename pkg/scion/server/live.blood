@@ -19,7 +19,10 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
 
     fn log(path: Option<str>, limit: Option<u64>) -> Vec<scion.LogLine> fails { http.Answered } {
         fresh(repo, "log")?
-        repo.log(path ?? "", std.num.min(limit ?? LOG_LIMIT, LOG_LIMIT))
+        repo.log(path ?? "", std.num.min(limit ?? LOG_LIMIT, LOG_LIMIT)) catch {
+            scion.Broken { kind, at, detail } => fail answer_broken("log", kind, at, detail),
+            std.sys.IoError { kind, path: where } => fail internal("log", "${std.text.show(kind)} $where"),
+        }
     }
 
     // shortcut: a blob sent here is held whole in memory, so clients send blobs over UPLOAD_PART through /uploads; cap this route at UPLOAD_PART once every client does.
@@ -112,6 +115,8 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
         fresh(repo, "file")?
         repo.file_at(rev, relative) catch {
             scion.Missing { kind, name } => fail answer("file", 404, scion.Missing { kind, name }.problem()),
+            scion.Broken { kind, at, detail } => fail answer_broken("file", kind, at, detail),
+            std.sys.IoError { kind, path: where } => fail internal("file", "${std.text.show(kind)} $where"),
         }
     }
 
@@ -119,6 +124,8 @@ pub layer Live(dir: str): scion.Api needs { std.sys.Fs, std.sys.Random, scion.Bl
         fresh(repo, "list")?
         repo.list(rev, prefix ?? "") catch {
             scion.Missing { kind, name } => fail answer("list", 404, scion.Missing { kind, name }.problem()),
+            scion.Broken { kind, at, detail } => fail answer_broken("list", kind, at, detail),
+            std.sys.IoError { kind, path } => fail internal("list", "${std.text.show(kind)} $path"),
         }
     }
 

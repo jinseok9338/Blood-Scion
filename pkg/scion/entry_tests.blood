@@ -10,8 +10,8 @@ priv fn two_drafts() -> (Index, str, str) needs { std.sys.Random } fails { std.o
     let a = draft_of("", "a.txt")
     let b = draft_of(a.id(), "b.txt")
     let (ida, idb) = (a.id(), b.id())
-    x.apply(Entry { main: false, sets: [a] })?
-    x.apply(Entry { main: false, sets: [b] })?
+    x.apply(Entry { main: false, sets: [a] }, 0)?
+    x.apply(Entry { main: false, sets: [b] }, 0)?
     (x, ida, idb)
 }
 
@@ -20,9 +20,9 @@ test "a landing that names its drafts gives the same main as one that repeats th
         let (old, a, b) = two_drafts()?
         let sets = old.plan_land(b) catch { Missing { .. } | Invalid { .. } | Conflict { .. } => [] }
         assert sets.len() == 2
-        old.apply(Entry { main: true, sets })?
+        old.apply(Entry { main: true, sets }, 0)?
         let (new, _, _) = two_drafts()?
-        new.apply(Entry { main: true, lands: [a.clone(), b.clone()] })?
+        new.apply(Entry { main: true, lands: [a.clone(), b.clone()] }, 0)?
         assert new.main_ids == old.main_ids && new.head() == old.head()
         assert new.landed.get_cloned(a) == .Some(1u64) && new.landed.get_cloned(b) == .Some(2u64)
     }
@@ -31,10 +31,10 @@ test "a landing that names its drafts gives the same main as one that repeats th
 test "a landing of a draft the log does not hold, or holds landed already, is a corrupt log" {
     provide { std.sys.Random.Fixed } {
         let (x, a, _) = two_drafts()?
-        x.apply(Entry { main: true, lands: [a.clone()] })?
+        x.apply(Entry { main: true, lands: [a.clone()] }, 0)?
         let unknown = std.text.repeat("f", 64)
         for (main, id) in [(true, a.clone()), (true, unknown), (false, a.clone())] {
-            assert try { x.apply(Entry { main, lands: [id.clone()] })?; false } catch { Broken { kind, .. } => kind == .CorruptLog }
+            assert try { x.apply(Entry { main, lands: [id.clone()] }, 0)?; false } catch { Broken { kind, .. } => kind == .CorruptLog }
         }
         assert x.main_ids.len() == 1
     }
@@ -51,9 +51,9 @@ test "a landed draft still reads as it was written, and committing it again chan
         assert text_at(r, g, "f")? == "1"
         assert text_at(r, g, "g")? == "g"
         assert text_at(r, "main", "f")? == "2"
-        let lines = r.log("", 10).len()
+        let lines = r.log("", 10)?.len()
         assert edit(r, v1, "g", "g")? == g
         assert r.land(g)? == r.head()
-        assert r.log("", 10).len() == lines
+        assert r.log("", 10)?.len() == lines
     }
 }
