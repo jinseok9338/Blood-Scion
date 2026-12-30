@@ -54,3 +54,19 @@ test "stacked holds only for a non-empty stack of rebased drafts on main's top" 
     assert !stacked([on.clone(), Changeset { origin: "", ..on.clone() }], main)
     assert !stacked([on.clone()], MainIds.new(std.crypto.SipKey.from_bytes([3u8; 16])))
 }
+
+test "cuts holds only for consecutive spans of 1 to NODE_FANOUT entries covering all of them" {
+    assert cuts([(0u64, 2u64), (2, 4)], 4) && cuts([], 0) && cuts([(0u64, NODE_FANOUT)], NODE_FANOUT)
+    assert !cuts([(1u64, 2u64)], 2) && !cuts([(0u64, 0u64)], 0) && !cuts([(0u64, NODE_FANOUT + 1)], NODE_FANOUT + 1)
+    assert !cuts([(0u64, 2u64), (3, 4)], 4) && !cuts([(0u64, 2u64)], 4)
+}
+
+test "fits holds only for nodes of at most NODE_FANOUT entries, each with its values" {
+    let wide: Vec<str> = ["k${10 + i}" for i in 0..NODE_FANOUT + 1]
+    let full: Vec<str> = ["k${10 + i}" for i in 0..NODE_FANOUT]
+    assert fits(Node.Leaf { keys: [], vals: [] }) && fits(Node.Leaf { keys: full.clone(), vals: [1u64 for _ in full] })
+    assert !fits(Node.Leaf { keys: wide.clone(), vals: [1u64 for _ in wide] }) && !fits(Node.Leaf { keys: ["a"], vals: [] })
+    assert fits(Node.Inner { keys: full.clone(), kids: [8u64 for _ in full], lives: [1u64 for _ in full] })
+    assert !fits(Node.Inner { keys: [], kids: [], lives: [] }) && !fits(Node.Inner { keys: wide.clone(), kids: [8u64 for _ in wide], lives: [1u64 for _ in wide] })
+    assert !fits(Node.Inner { keys: ["a"], kids: [], lives: [1] }) && !fits(Node.Inner { keys: ["a"], kids: [8], lives: [] })
+}
