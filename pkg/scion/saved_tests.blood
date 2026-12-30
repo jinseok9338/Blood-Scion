@@ -17,8 +17,8 @@ test "a log synced as dirty keeps its bytes through a crash, and the proof names
             defer std.sys.Fs.close_quiet(move log)
             names_durable()?
             let _ = std.sys.Fs.write_at(log, 0, [7u8, 7, 7])?
-            let p = scion.saved.sync_log(log, 5)?
-            assert p.main() == 5
+            let p = scion.saved.tables_ordered(scion.saved.sync_log(log, 5)?, [])
+            assert p.main() == 5 && p.table("rows").is_none()
             scion.saved.unused(move p)
         }
         std.sim.Disk.crash(seed)
@@ -39,7 +39,7 @@ test "after ordered saves a crash keeps no roots without their nodes, and no lat
             defer std.sys.Fs.close_quiet(move roots)
             names_durable()?
             let _ = std.sys.Fs.write_at(pack, 0, [1u8, 2, 3, 4])?
-            let nodes = scion.saved.order_nodes(pack, 4, scion.saved.sync_log(log, 1)?)?
+            let nodes = scion.saved.order_nodes(pack, 4, scion.saved.tables_ordered(scion.saved.sync_log(log, 1)?, []))?
             defer scion.saved.written(move nodes)
             assert nodes.end() == 4
             scion.saved.put_roots(roots, 0, [9u8, 9], 4, nodes)?
@@ -53,5 +53,23 @@ test "after ordered saves a crash keeps no roots without their nodes, and no lat
         let after = if std.sys.Fs.exists("/s/log")? { std.sys.Fs.read("/s/log")? } else { [] }
         assert kept.is_empty() || nodes == [1u8, 2, 3, 4]
         assert after.is_empty() || kept == [9u8, 9]
+    }
+}
+
+test "the save proofs carry each ordered table's length to the roots" {
+    provide { std.sys.MemFs } {
+        let r = scion.table.Rows.open(writable("/t")?, "rows", 1)?
+        defer scion.table.Rows.close(move r)
+        r.push([1u8])?
+        r.push([2u8])?
+        let log = std.sys.Fs.open("/t/log", std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move log)
+        let pack = std.sys.Fs.open("/t/pack", std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move pack)
+        let p = scion.saved.tables_ordered(scion.saved.sync_log(log, 3)?, [r.order()?])
+        assert p.main() == 3 && p.table("rows") == .Some(2) && p.table("ids").is_none()
+        let n = scion.saved.order_nodes(pack, 0, move p)?
+        defer scion.saved.written(move n)
+        assert n.end() == 0 && n.table("rows") == .Some(2) && n.table("ids").is_none()
     }
 }

@@ -148,6 +148,11 @@ priv fn IdTable.grow(mut t: IdTable) needs { std.sys.Fs } fails { std.sys.IoErro
     t.slots = next
 }
 
+/// Orders the table's writes so far before any later write.
+pub fn IdTable.order(t: IdTable) -> Ordered needs { std.sys.Fs } fails { std.sys.IoError } {
+    ordered(t.fd, t.name, t.count)?
+}
+
 pub fn IdTable.close(move t: IdTable) needs { std.sys.Fs } {
     let IdTable { held: _, fd, name: _, width: _, slots: _, count: _, key: _ } = move t
     std.sys.Fs.close_quiet(move fd)

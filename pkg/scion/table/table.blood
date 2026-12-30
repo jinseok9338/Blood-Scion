@@ -1,5 +1,5 @@
-/// Tables a repository keeps on disk instead of in memory, derived from its log, such as an id
-/// table ([[IdTable]]). They are written as the log is, and
+/// Tables a repository keeps on disk instead of in memory, derived from its log: an id table
+/// ([[IdTable]]) and a file of fixed-width rows ([[Rows]]). They are written as the log is, and
 /// only the part a saved root names is trusted after a restart: the rest is derived again from
 /// the log. This package does not depend on `scion`, so `scion` and the save-order proofs of
 /// `scion.saved` can both use it.
@@ -10,6 +10,32 @@ namespace scion.table
 pub struct Corrupt {
     pub name: str
     pub at: u64
+}
+
+/// A table's writes so far are ordered before anything written to the disk after, through `len`
+/// entries. Only a table's `order` makes one, and [[scion.saved]] spends it, so a root is saved
+/// only after the tables it covers.
+pub linear struct Ordered {
+    priv name: str
+    priv len: u64
+}
+
+/// Orders `fd`'s writes before any later write and answers for its first `len` entries.
+priv fn ordered(fd: std.os.Fd, name: str, len: u64) -> Ordered needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
+    Ordered { name: name.clone(), len }
+}
+
+/// The table the proof is for.
+pub fn Ordered.name(o: Ordered) -> str { o.name.clone() }
+
+/// Entries of the table that are ordered on disk.
+pub fn Ordered.len(o: Ordered) -> u64 { o.len }
+
+/// Spends the proof once what depends on it is ordered too, answering its length.
+pub fn spent(move o: Ordered) -> u64 {
+    let Ordered { name: _, len } = move o
+    len
 }
 
 /// Writes all of `bytes` at `at` in `fd`.
