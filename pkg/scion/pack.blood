@@ -187,6 +187,20 @@ pub fn Repo.get_blob(r: Repo, id: str) -> Vec<u8> needs { std.sys.Fs, BlobStore 
 /// Blob `id` from the pack, the `blobs/` folder older repositories used, or the [[BlobStore]];
 /// `.None` when none holds it. `depth` counts the deltas already undone on the way here.
 priv fn Repo.read_blob(r: Repo, id: str, depth: u64) -> Option<Vec<u8>> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } requires is_id(id) {
+    let .Some(chain) = r.records(id, depth)? else { return .None }
+    .Some(decode(chain)?)
+}
+
+/// One record as kept: blob `id`, stored whole or as a delta from the record before it, read at `at`.
+pub struct Stored {
+    pub id: str
+    pub bytes: Vec<u8>
+    pub at: str
+}
+
+/// The records blob `id` decodes from, whole first and `id` last, as [[decode]] takes them;
+/// `.None` when no store holds `id`. Reads only: nothing is decompressed here.
+priv fn Repo.records(r: Repo, id: str, depth: u64) -> Option<Vec<Stored>> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } requires is_id(id) {
     if depth > MAX_READ_DEPTH { fail Damaged { id: id.clone(), at: "more than $MAX_READ_DEPTH deltas deep" } }
     let entry = r.state.with { mut s => s.packed.get_cloned(id) }
     let (stored, base, at) = if entry is .Some(e) {
@@ -197,13 +211,21 @@ priv fn Repo.read_blob(r: Repo, id: str, depth: u64) -> Option<Vec<u8>> needs { 
         let .Some(found) = fetch_record(id)? else { return .None }
         found
     }
-    if base.is_empty() {
-        let .Some(whole) = unpack_blob(stored, id) else { fail Damaged { id: id.clone(), at } }
-        return .Some(whole)
+    let chain: Vec<Stored> = if base.is_empty() { [] } else { r.records(base, depth + 1)? ?? fail Damaged { id: id.clone(), at: "$at: its delta base $base is gone" } }
+    chain.push(Stored { id: id.clone(), bytes: move stored, at })
+    .Some(chain)
+}
+
+/// The bytes the records decode to, each checked against its id: `Damaged` names the first that
+/// does not match. No records decode to no bytes.
+pub fn decode(chain: [Stored]) -> Vec<u8> fails { Damaged } {
+    let whole: Vec<u8> = []
+    for i in 0..chain.len() {
+        let c = chain[i]
+        let next = if i == 0 { unpack_blob(c.bytes, c.id) } else { undelta(c.bytes, whole, c.id) }
+        whole = next ?? fail Damaged { id: c.id.clone(), at: c.at.clone() }
     }
-    let from = r.read_blob(base, depth + 1)? ?? fail Damaged { id: id.clone(), at: "$at: its delta base $base is gone" }
-    let .Some(whole) = undelta(stored, from, id) else { fail Damaged { id: id.clone(), at } }
-    .Some(whole)
+    whole
 }
 
 /// The stored bytes, delta base ("" for none) and source of record `id` in the [[BlobStore]];
