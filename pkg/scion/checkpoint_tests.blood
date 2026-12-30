@@ -1,8 +1,9 @@
 namespace scion
 
-test "a checkpoint is read from the newer of its slots, and a torn or misplaced one is passed over" {
+test "a checkpoint is read from the newer of its slots, and a missing, torn or misplaced one is passed over" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/c")?
+        assert read_checkpoint("/c")?.is_none()
         let two = Checkpoint { gen: 2, log_end: 10, count: 3, main: 2, drafts: 1 }
         let three = Checkpoint { gen: 3, log_end: 20, count: 5, main: 3, drafts: 0 }
         let both: Vec<u8> = check_bytes(two)
@@ -21,12 +22,12 @@ test "a checkpoint is read from the newer of its slots, and a torn or misplaced 
     }
 }
 
-test "each save of a root writes a checkpoint of main, the log and the drafts open then, in the slot of its gen" {
+test "each save of a root, and no other sync, writes a checkpoint of main, the log and the drafts open then, in the slot of its gen" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let r = Repo.open_with("/r", 1)?
         defer Repo.close(move r)
         let _ = edit(r, "", "kept", "1")?
-        assert read_checkpoint("/r")?.is_none()
+        assert read_checkpoint("/r")?.is_none() && !std.sys.Fs.exists("/r/${drafts_file(1)}")?
         for n in 1u64..4 {
             let _ = r.land(edit(r, "", "f$n", "1")?)?
             let (end, count) = r.state.with { mut s => (s.end, s.count) }
@@ -60,7 +61,7 @@ test "with ordered writes lost to a power cut, the checkpoint left names no more
     }
 }
 
-test "a save whose log grew while its sync ran writes no checkpoint, and the next save writes one" {
+test "a save whose log grew while its sync ran writes no checkpoint nor its drafts, and the next save writes one" {
     let armed = std.sync.Shared.new_atomic(false)
     defer std.sync.Shared.release_atomic(move armed)
     let entered = std.sync.Shared.new(std.sync.Barrier.new(2))
@@ -85,7 +86,7 @@ test "a save whose log grew while its sync ran writes no checkpoint, and the nex
             let wrote: Option<bool> = r.state.with { mut s => try record(r.log, mut s, Entry { main: false, sets: [draft_of("", "late")] }) }
             wrote ?? false
         } })
-        assert read_checkpoint("/r")? == .Some(before)
+        assert read_checkpoint("/r")? == .Some(before) && !std.sys.Fs.exists("/r/${drafts_file(before.gen + 1)}")?
         let _ = r.land(edit(r, "", "h", "1")?)?
         let (end, count) = r.state.with { mut s => (s.end, s.count) }
         assert read_checkpoint("/r")? == .Some(Checkpoint { gen: before.gen + 1, log_end: end, count, main: 3, drafts: 1 })
