@@ -127,3 +127,23 @@ priv fn reads_agree(r: Repo, mut t: std.Tape, seen: Seen) -> bool needs { std.sy
     }
     true
 }
+
+test "a repository whose derived pack lost its tail derives again and reads as before" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+        let before = {
+            let r = Repo.open_with("/r", 2)?
+            defer Repo.close(move r)
+            let head = ""
+            for i in 0..7u64 {
+                let blob = put_text(r, "v$i")?
+                head = r.land(r.commit(Changeset { parent: head, author: "t", message: "m$i", time: 1, changes: [Change { path: "f$i", blob }] })?)?
+            }
+            snapshot(r)?
+        }
+        cut_file("/r/derived.pack", std.sys.Fs.read("/r/derived.pack")?.len() - 1)?
+        let r = Repo.open_with("/r", 2)?
+        defer Repo.close(move r)
+        assert snapshot(r)? == before
+        assert tree_agrees(r)?
+    }
+}

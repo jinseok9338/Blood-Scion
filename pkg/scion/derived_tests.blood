@@ -83,9 +83,35 @@ test "files of another version or spacing, or without a whole head, start over e
             defer Derived.close(move d)
             assert d.len() == 0
             assert d.end() == DERIVED_HEAD
+            assert std.sys.Fs.read("/d/derived.roots")?.len() == DERIVED_HEAD
+            assert std.sys.Fs.read("/d/derived.pack")?.len() == DERIVED_HEAD
             put_positions(mut d, 1, 2)?
             assert all_read_back(mut d)?
         }
+    }
+}
+
+/// Cuts the file at `path` to `len` bytes, as a lost tail would leave it.
+priv fn cut_file(path: str, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, len)?
+}
+
+test "a pack cut short of what its last root names starts over empty" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        let end = {
+            let d = Derived.open(writable("/d")?, 1)?
+            defer Derived.close(move d)
+            put_positions(mut d, 1, 6)?
+            d.root(6)?.end
+        }
+        cut_file("/d/derived.pack", end - 1)?
+        let d = Derived.open(writable("/d")?, 1)?
+        defer Derived.close(move d)
+        assert d.len() == 0
+        assert d.end() == DERIVED_HEAD
     }
 }
 
@@ -149,6 +175,8 @@ test "keeping a prefix of the roots cuts the rest, and a changed changeset start
             d.keep(4, 4)?
             assert d.len() == 4
             assert d.end() == end
+            assert std.sys.Fs.read("/d/derived.roots")?.len() == DERIVED_HEAD + 4 * ROOT_SIZE
+            assert std.sys.Fs.read("/d/derived.pack")?.len() == end
             assert all_read_back(mut d)?
             put_positions(mut d, 5, 6)?
             assert all_read_back(mut d)?
@@ -158,6 +186,8 @@ test "keeping a prefix of the roots cuts the rest, and a changed changeset start
         d.keep(5, 99)?
         assert d.len() == 0
         assert d.end() == DERIVED_HEAD
+        assert std.sys.Fs.read("/d/derived.roots")?.len() == DERIVED_HEAD
+        assert std.sys.Fs.read("/d/derived.pack")?.len() == DERIVED_HEAD
         put_positions(mut d, 1, 2)?
         assert all_read_back(mut d)?
     }
