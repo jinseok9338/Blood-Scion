@@ -65,6 +65,11 @@ pub fn Index.new(key: std.crypto.SipKey, move main_ids: MainIds, move landed: sc
     Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed }
 }
 
+/// An index over tables an earlier run left, as a [[Checkpoint]] names them.
+pub fn Index.reopened(key: std.crypto.SipKey, move main_ids: MainIds, move landed: scion.table.IdTable) -> Index {
+    Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed }
+}
+
 pub fn Index.close(move x: Index) needs { std.sys.Fs } {
     let Index { main_ids, landed, .. } = move x
     MainIds.close(move main_ids)
@@ -195,13 +200,14 @@ priv fn Index.apply_from(mut x: Index, move e: Entry, at: u64, start: u64) needs
 /// and moves the draft it came from to the landed table.
 priv fn Index.put_on_main(mut x: Index, c: Changeset, place: Place) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let pos = x.main_ids.len() + 1
+    let id = c.id()
     if !c.origin.is_empty() {
         let written_on = match x.drafts.remove(c.origin) {
             .Some(d) => d.c.parent,
             .None => c.parent.clone(),
         }
         let up = x.up_of(written_on)?
-        mark_landed(mut x, c.origin, LandedAt { up, pos })?
+        mark_landed(mut x, c.origin, LandedAt { up, pos }, Id.parse(id).tag())?
     }
-    x.main_ids.push(c.id(), place)?
+    x.main_ids.push(id, place)?
 }

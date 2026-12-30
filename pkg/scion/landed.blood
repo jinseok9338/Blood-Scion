@@ -7,6 +7,9 @@ priv const LANDED: str = "drafts.landed"
 /// A landed draft's row: its main position (8 bytes), the kind of parent it was written on (1)
 /// and that parent (32): a main position, or a draft's id.
 priv const LANDED_WIDTH: u64 = 41
+/// A row in the table: [[LANDED_WIDTH]] bytes, then the [[Id.tag]] of main's id at its position,
+/// so a row a cut log no longer backs is told apart from one it does.
+priv const LANDED_ROW: u64 = LANDED_WIDTH + 8
 priv const UP_MAIN: u8 = 0
 priv const UP_DRAFT: u8 = 1
 /// A draft written on `main`, the name that moves: it reads on main as it is when read.
@@ -20,17 +23,16 @@ pub struct LandedAt {
 }
 
 /// The table of landed drafts in `held`, named `name`.
-priv fn open_landed(held: scion.held.Writable, name: str) -> scion.table.IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } ensures { t => t.width() == LANDED_WIDTH } {
-    scion.table.IdTable.open(held, name, LANDED_WIDTH) catch {
+priv fn open_landed(held: scion.held.Writable, name: str) -> scion.table.IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } ensures { t => t.width() == LANDED_ROW } {
+    scion.table.IdTable.open(held, name, LANDED_ROW) catch {
         scion.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at },
         _ => ?,
     }
 }
 
-// shortcut: the landed table is written again from the whole log at each open; restart from a checkpoint (#123 step 6D) keeps it.
 /// An empty table of landed drafts in place of what the last run left, which a cut log may have
 /// outrun. The new table is made beside it and renamed in: nothing is ever put in that one.
-pub fn fresh_landed(held: scion.held.Writable) -> scion.table.IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } ensures { t => t.len() == 0 && t.width() == LANDED_WIDTH } {
+pub fn fresh_landed(held: scion.held.Writable) -> scion.table.IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } ensures { t => t.len() == 0 && t.width() == LANDED_ROW } {
     let next = "$LANDED.new"
     scion.table.IdTable.close(open_landed(held, next)?)
     held.replace_table(std.path.join(held.dir(), next), LANDED)?
@@ -89,10 +91,11 @@ pub fn Index.landing_of(x: Index, id: str) -> Option<LandedAt> needs { std.sys.F
         scion.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at },
         _ => ?,
     }
-    match row {
-        .Some(v) => .Some(landed_from(v, x.main_ids.len())?),
-        .None => .None,
-    }
+    let .Some(v) = row else { return .None }
+    let pos = std.bytes.load_u64_le(v, 0)
+    if pos == 0 || pos > x.main_ids.len() { return .None }
+    if Id.parse(x.main_ids.id(pos)?).tag() != std.bytes.load_u64_le(v, LANDED_WIDTH) { return .None }
+    .Some(landed_from(v[0..LANDED_WIDTH], x.main_ids.len())?)
 }
 
 /// Whether `p` orders table `name` through its first `len` entries.
@@ -131,9 +134,12 @@ priv fn Index.tables_ordered(mut x: Index) -> Vec<scion.table.Ordered> needs { s
 }
 
 /// Keeps that draft `id` landed as `l`.
-priv fn mark_landed(mut x: Index, id: str, l: LandedAt) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+priv fn mark_landed(mut x: Index, id: str, l: LandedAt, tag: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let .Some(key) = landed_key(id) else { fail Broken { kind: .CorruptLog } }
-    x.landed.put(key, landed_row(l)?) catch {
+    let row = std.bytes.Bytes.with_capacity(LANDED_ROW)
+    row.push_bytes(landed_row(l)?)
+    row.push_u64_le(tag)
+    x.landed.put(key, row.view_of()) catch {
         scion.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at },
         _ => ?,
     }

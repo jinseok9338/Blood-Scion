@@ -33,3 +33,33 @@ test "every id pushed is found at its position and place through each growth of 
         assert m.find("main")? is .None
     }
 }
+
+test "main's tables open at any length they hold, none included, and refuse a longer one, or one only some of them hold" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        {
+            let m = MainIds.open(writable("/m")?)?
+            defer MainIds.close(move m)
+            for i in 0u64..3 { m.push(on_id(i), Place { at: i, slot: 0 })? }
+        }
+        for n in 0u64..4 {
+            let m = MainIds.open_at(writable("/m")?, n)?
+            defer MainIds.close(move m)
+            assert m.len() == n && m.last() == (if n == 0 { "" } else { on_id(n - 1) })
+        }
+        let refused = try { MainIds.close(MainIds.open_at(writable("/m")?, 4)?); false } catch {
+            Broken { .. } => true,
+            _ => ?,
+        }
+        assert refused
+        {
+            let places = scion.table.Rows.open(writable("/m")?, MAIN_PLACES, 16)?
+            defer scion.table.Rows.close(move places)
+            places.keep(2)?
+        }
+        let short = try { MainIds.close(MainIds.open_at(writable("/m")?, 3)?); false } catch {
+            Broken { .. } => true,
+            _ => ?,
+        }
+        assert short
+    }
+}

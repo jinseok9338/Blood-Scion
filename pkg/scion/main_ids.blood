@@ -32,6 +32,20 @@ pub fn MainIds.open(held: scion.held.Writable) -> MainIds needs { std.sys.Fs, st
     }
 }
 
+/// Opens main's tables with main through position `n`, as an earlier run ordered them on disk;
+/// `Broken` when they hold fewer rows.
+pub fn MainIds.open_at(held: scion.held.Writable, n: u64) -> MainIds needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } ensures { m => m.len() == n } {
+    let m = MainIds.open(held)?
+    if m.ids.len() < n || m.places.len() < n {
+        MainIds.close(move m)
+        fail Broken { kind: .CorruptDerived, at: n, detail: MAIN_IDS }
+    }
+    errdefer MainIds.close(move m)
+    if n > 0 { m.last = Id.from_raw(m.ids.get(n - 1)?).hex() }
+    m.len = n
+    m
+}
+
 pub fn MainIds.close(move m: MainIds) needs { std.sys.Fs } {
     let MainIds { ids, places, slots, len: _, last: _ } = move m
     scion.table.Rows.close(move ids)

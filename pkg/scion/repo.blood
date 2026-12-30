@@ -27,7 +27,7 @@ priv linear struct State {
     priv shown: durable.Synced
     /// The top of main as reads see it ([[shown]]): main's top when the sync that moved it began.
     priv shown_head: str
-    /// The `gen` of the newest [[Checkpoint]] written, 0 for none.
+    /// The `gen` of the newest [[Checkpoint]] written or opened from, 0 for none.
     priv gen: u64
 }
 
@@ -74,14 +74,9 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
     errdefer std.sys.Fs.close_quiet(move pack)
     let size = std.sys.Fs.size(log)?
     let key = std.crypto.SipKey.random()?
-    let main_ids = MainIds.open(held)?
-    let landed = try { fresh_landed(held)? } catch {
-        e => {
-            MainIds.close(move main_ids)
-            fail e
-        },
-    }
-    let (index, end, count) = replay(log, size, Index.new(key, move main_ids, move landed), REPLAY_CHUNK)?
+    let (index, opened) = open_index(held, log, size, key)?
+    let end = opened.end
+    let count = opened.count
     let (blobs, pack_end, last, marked) = try {
         held.cut_tail(log, "log", end)?
         open_blobs(held, pack)?
@@ -98,7 +93,7 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
             fail e
         },
     }
-    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, last, marked, spooled: 0, gen: 0, shown: durable.Synced.nothing(), shown_head: "" }
+    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, last, marked, spooled: 0, gen: opened.gen, shown: durable.Synced.nothing(), shown_head: "" }
     errdefer close_state(move state)
     open_tree(log, mut state)?
     catch_up(log, mut state)?
