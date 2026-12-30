@@ -45,14 +45,14 @@ test "a landing allocates and writes at most a stated amount, and no more as mai
 }
 
 /// A repository at `/r` with `n` landings, closed again.
-priv fn fill(n: u64) needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, Conflict, AlreadyOpen, Unsupported } {
+priv fn fill(n: u64) needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, Conflict, AlreadyOpen, Unsupported } {
     let r = Repo.open("/r")?
     defer Repo.close(move r)
     let _ = land_window(r, 0, n)?
 }
 
 test "reopening allocates at most a stated amount per main position" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
         fill(OPEN_POSITIONS)?
         let heap = std.perf.heap_bytes()
         let again = Repo.open("/r")?

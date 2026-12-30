@@ -146,16 +146,24 @@ priv struct CoreSut {
     acts: Vec<MAct>
 }
 
+/// [[Squeeze]] on the calling thread, each blob alone: a `verify.Sut` step can start no thread for
+/// a lane, and the model's blobs are a few bytes, so only `pack` is asked and a delta never pays.
+priv layer Squeeze.Inline: Squeeze {
+    fn pack(move _base: Vec<Stored>, bytes: [u8]) -> Packed fails { Damaged, Broken } { Packed { stored: std.compress.zstd.compress(bytes), delta: false } }
+    fn measure(_base: [Stored], _bytes: [u8]) -> u64 fails { Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+    fn write(_fd: std.os.Fd, _at: u64, _base: [Stored], _bytes: [u8]) -> u64 fails { std.sys.IoError, Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+}
+
 /// What a client reads after `acts`; a state no model reaches when the repository fails.
 priv fn core_after(acts: [MAct]) -> MState {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Squeeze.Inline } {
         let got: Option<MState> = try { core_sessions(acts)? }
         got ?? MState { len: 999, files: [], touched: [], drafts: [] }
     }
 }
 
 priv fn core_sessions(acts: [MAct]) -> MState
-    needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore }
+    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore }
     fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported }
 {
     let ids: Vec<str> = []
