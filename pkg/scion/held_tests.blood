@@ -1,0 +1,75 @@
+namespace scion
+
+/// The lock on a new repository in `/h`, checked for its format.
+priv fn held_dir() -> scion.held.Writable needs { std.sys.Fs } fails { std.sys.IoError, AlreadyOpen, Unsupported } {
+    std.sys.Fs.make_dir_all("/h")?
+    let log = std.sys.Fs.open("/h/log", std.sys.OpenHow.ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move log)
+    scion.held.Locked.take(log, "/h")?.check_format()?
+}
+
+/// What the format check answers for a repository whose format file holds `text`.
+priv fn format_answer(text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, AlreadyOpen } {
+    std.sys.Fs.make_dir_all("/f")?
+    std.sys.Fs.write("/f/$FORMAT_FILE", std.bytes.of_str(text))?
+    let log = std.sys.Fs.open("/f/log", std.sys.OpenHow.ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move log)
+    let w = scion.held.Locked.take(log, "/f")?.check_format() catch {
+        Unsupported { found, .. } => return "unsupported:$found",
+        _ => ?,
+    }
+    w.dir()
+}
+
+test "a new repository gets this build's format file, and only formats it reads open" {
+    provide { std.sys.MemFs } {
+        let w = held_dir()?
+        assert w.dir() == "/h" && w.again().dir() == "/h"
+        assert std.sys.Fs.read("/h/$FORMAT_FILE")? == std.bytes.of_str(format_line(FORMAT))
+        assert !std.sys.Fs.exists("/h/$FORMAT_FILE.new")?
+        assert format_answer(format_line(FORMAT))? == "/f"
+        assert format_answer(format_line(FORMAT + 1))? == "unsupported:${format_line(FORMAT + 1).trim()}"
+        assert format_answer("nonsense")? == "unsupported:nonsense"
+    }
+}
+
+test "scratch is emptied and a half-written repack dropped" {
+    provide { std.sys.MemFs } {
+        let w = held_dir()?
+        std.sys.Fs.make_dir_all("/h/spool/a")?
+        std.sys.Fs.write("/h/spool/a/x", [1u8])?
+        std.sys.Fs.write("/h/$REPACK_FILE", [1u8])?
+        w.clear_scratch()?
+        assert std.sys.Fs.exists("/h/spool")? && std.sys.Fs.exists("/h/uploads")?
+        assert !std.sys.Fs.exists("/h/spool/a")? && !std.sys.Fs.exists("/h/$REPACK_FILE")?
+    }
+}
+
+test "a cut tail is kept beside the file, and a plain cut keeps nothing" {
+    provide { std.sys.MemFs } {
+        let w = held_dir()?
+        std.sys.Fs.write("/h/data", [1u8, 2, 3, 4, 5, 6])?
+        let fd = std.sys.Fs.open("/h/data", std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        w.cut_tail(fd, "data", 6)?
+        assert !std.sys.Fs.exists("/h/data.torn.6")?
+        w.cut_tail(fd, "data", 4)?
+        assert std.sys.Fs.read("/h/data.torn.4")? == [5u8, 6] && std.sys.Fs.size(fd)? == 4
+        w.cut(fd, 1)?
+        assert std.sys.Fs.read("/h/data")? == [1u8]
+    }
+}
+
+test "a replaced table or pack keeps its new bytes through a crash" (seed: u64) {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        {
+            let w = held_dir()?
+            std.sys.Fs.write_durable("/h/t.grow", [7u8], std.os.SyncMode.Stable)?
+            std.sys.Fs.write_durable("/h/p.new", [8u8], std.os.SyncMode.Stable)?
+            w.replace_table("/h/t.grow", "t")?
+            w.replace_pack("/h/p.new")?
+        }
+        std.sim.Disk.crash(seed)
+        assert std.sys.Fs.read("/h/t")? == [7u8] && std.sys.Fs.read("/h/blobs.pack")? == [8u8]
+    }
+}
