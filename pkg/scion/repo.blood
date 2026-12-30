@@ -69,6 +69,8 @@ pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore 
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove_tree(path)? }
         std.sys.Fs.make_dir_all(path)?
     }
+    let stale = std.path.join(dir, REPACK_FILE)
+    if std.sys.Fs.exists(stale)? { std.sys.Fs.remove(stale)? }
     let path = std.path.join(dir, "log")
     let log = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move log)

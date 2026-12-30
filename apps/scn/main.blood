@@ -11,6 +11,11 @@ pub enum Command {
         @cli.Command(short: "p", help: "Port to listen on", default: "8080")
         port: u16,
     },
+    /// Rewrites the blob pack of the repository in `dir` smaller: main's files whole, older versions as deltas. Stop the server first.
+    Repack {
+        @cli.Command(positional: true, help: "Folder that holds the repository")
+        dir: str,
+    },
     /// Makes `dir` a working copy of main on `server`.
     Clone {
         @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
@@ -69,7 +74,7 @@ pub fn run(cmd: Command)
     needs { http.Call, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals }
     fails {
         http.ClientError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, Refused,
-        scion.Broken, scion.AlreadyOpen, http.RouteConflict, scion.server.BadConfig, scion.server.BadTokens, scion.server.Insecure,
+        scion.Broken, scion.Damaged, scion.AlreadyOpen, http.RouteConflict, scion.server.BadConfig, scion.server.BadTokens, scion.server.Insecure,
     }
 {
     match cmd {
@@ -86,6 +91,10 @@ pub fn run(cmd: Command)
             let line = scion.server.token_line(token, if read_only { scion.server.Role.Read } else { scion.server.Role.Write }, name, expires)
             std.sys.Stdio.write_out(std.bytes.of_str("$token\n"))?
             std.sys.Stdio.eprintln("Give the token above to its user as SCN_TOKEN; it is not shown again. Add this line to the server's SCION_TOKENS_FILE and restart it:\n$line")
+        },
+        .Repack { dir } => {
+            let done = provide { scion.BlobStore.None, scion.LogStore.None } { scion.repack(dir)? }
+            std.sys.Stdio.write_out(std.bytes.of_str("repacked ${done.blobs} blobs: ${done.before} -> ${done.after} bytes\n"))?
         },
         .Clone { server, dir } => clone(scion.Api.Http.Client { base: server.clone() }, dir)?,
         .Status { dir } => {
@@ -147,6 +156,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             1
         },
         scion.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("scn: ${scion.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"); 1 },
+        scion.Damaged { id, at } => { std.sys.Stdio.eprintln("scn: blob $id is damaged ($at); nothing was rewritten"); 1 },
         scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scn: $dir is already served by another process"); 1 },
         std.os.Errno { .. } => { std.sys.Stdio.eprintln("scn: the system gave no random bytes"); 1 },
         scion.server.BadTokens { line } => { std.sys.Stdio.eprintln("scn: SCION_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name> <expires, unix seconds>`"); 1 },
