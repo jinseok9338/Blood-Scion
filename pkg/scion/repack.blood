@@ -47,7 +47,7 @@ pub fn repack(dir: str) -> Repacked
     let out = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
     defer std.sys.Fs.close_quiet(move out)
     errdefer { let _: Option<()> = try std.sys.Fs.remove(path) }
-    std.sys.Fs.truncate(out, 0)?
+    r.held.cut(out, 0)?
     let w = Rewrite { at: 0, depth: std.SecureMap.with_key(key) }
     for chain in chains { place_chain(r, out, mut w, chain)? }
     for h in held {
