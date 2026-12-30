@@ -17,7 +17,7 @@ priv fn answers(r: Repo, drafts: [str]) -> str needs { std.sys.Fs } fails { std.
 priv fn reopened(every: u64, drafts: [str]) -> (str, u64) needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Missing, Broken, AlreadyOpen, Unsupported } {
     let r = Repo.open_with("/r", every)?
     defer Repo.close(move r)
-    let (gen, count) = r.state.with { mut s => (s.gen, s.count) }
+    let (gen, count) = r.state.with { mut s => (s.from, s.count) }
     ("${answers(r, drafts)?}|$count", gen)
 }
 
@@ -192,5 +192,21 @@ test "a checkpoint past the end of the log is passed over" {
         cut_log(before_b)?
         let (from_check, whole, gen) = both_ways(2, drafts)?
         assert gen == 0 && from_check == whole
+    }
+}
+
+test "an open that folds in the whole log writes a checkpoint, and the next open starts from it" {
+    let cases: Vec<Vec<str>> = [[CHECK_FILE.clone()], [CHECK_FILE.clone(), "derived.pack", "derived.roots"]]
+    for gone in cases {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            let (drafts, _, _) = past_the_checkpoint()?
+            for f in gone { std.sys.Fs.remove("/r/$f")? }
+            let (first, from) = reopened(2, drafts)?
+            assert from == 0
+            let size = std.sys.Fs.read("/r/log")?.len()
+            assert read_checkpoint("/r")? is .Some(c) && c.log_end == size
+            let (second, again) = reopened(2, drafts)?
+            assert again > 0 && second == first
+        }
     }
 }

@@ -29,6 +29,8 @@ priv linear struct State {
     priv shown_head: str
     /// The `gen` of the newest [[Checkpoint]] written or opened from, 0 for none.
     priv gen: u64
+    /// The `gen` of the checkpoint this open started from, 0 when it folded in the whole log.
+    priv from: u64
 }
 
 /// Shared by the thread that serves reads and the worker threads that serve writes. `state` covers
@@ -93,12 +95,13 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
             fail e
         },
     }
-    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, last, marked, spooled: 0, gen: opened.gen, shown: durable.Synced.nothing(), shown_head: "" }
+    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, last, marked, spooled: 0, gen: opened.gen, from: opened.gen, shown: durable.Synced.nothing(), shown_head: "" }
     errdefer close_state(move state)
     open_tree(log, mut state)?
     catch_up(log, mut state)?
-    let (shown, on_disk) = durable.sync(log, Shown { main: state.index.main_ids.len(), end: state.end })?
-    scion.saved.unused(scion.saved.tables_ordered(move on_disk, []))
+    let upto = Shown { main: state.index.main_ids.len(), end: state.end }
+    let (shown, on_disk) = durable.sync(log, upto)?
+    save_derived(mut state, move on_disk, upto, opened.gen == 0 && state.count > 0)?
     state.shown = shown
     state.shown_head = state.index.main_ids.last()
     std.sys.Fs.sync(pack, std.os.SyncMode.Stable)?
