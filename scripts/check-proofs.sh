@@ -54,7 +54,7 @@ for name in scion.order.forge scion.order.Planned.mint scion.order.forge_reopene
 done
 [ "$bad" -eq 0 ] && echo "ok: blood check refuses all ten forged order proofs (privacy_violation)"
 
-for owned in "order:order.blood package.blood" "saved:saved.blood package.blood" "table:idtable.blood package.blood rows.blood table.blood"; do
+for owned in "order:order.blood package.blood" "saved:saved.blood package.blood" "table:bulk.blood idtable.blood package.blood rows.blood table.blood"; do
   ns=${owned%%:*}
   files=${owned#*:}
   home=pkg/scion/$ns

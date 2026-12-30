@@ -34,7 +34,15 @@ priv fn open_index(held: scion.held.Writable, log: std.os.Fd, size: u64, key: st
             fail e
         },
     }
-    let (index, end, count) = replay(log, 0, 0, size, Index.new(key, move main_ids, move landed), REPLAY_CHUNK)?
+    let fresh = Index.new(key, move main_ids, move landed)
+    fresh.bulk()
+    let (index, end, count) = replay(log, 0, 0, size, move fresh, REPLAY_CHUNK)?
+    index.settle() catch {
+        e => {
+            Index.close(move index)
+            fail e
+        },
+    }
     (index, Opened { end, count, gen: 0 })
 }
 

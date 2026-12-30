@@ -139,3 +139,14 @@ priv fn place_row(p: Place) -> Vec<u8> {
     b.push_u64_le(p.slot)
     b.view_of().to_vec()
 }
+
+/// Keeps puts to main's slot table in memory until [[MainIds.settle]]: see [[scion.table.IdTable.bulk]].
+pub fn MainIds.bulk(mut m: MainIds) { m.slots.bulk() }
+
+/// Merges the slots kept in memory into main's slot table.
+pub fn MainIds.settle(mut m: MainIds) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    try { m.slots.settle()? } catch {
+        scion.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+        _ => ?,
+    }
+}

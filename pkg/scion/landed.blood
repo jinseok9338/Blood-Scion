@@ -144,3 +144,19 @@ priv fn mark_landed(mut x: Index, id: str, l: LandedAt, tag: u64) needs { std.sy
         _ => ?,
     }
 }
+
+/// Keeps puts to main's slot table and the landed table in memory while the whole log is folded
+/// in, and merges them in sweeps: see [[scion.table.IdTable.bulk]]. [[Index.settle]] ends it.
+pub fn Index.bulk(mut x: Index) {
+    x.main_ids.bulk()
+    x.landed.bulk()
+}
+
+/// Merges what [[Index.bulk]] kept into the tables.
+pub fn Index.settle(mut x: Index) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    x.main_ids.settle()?
+    try { x.landed.settle()? } catch {
+        scion.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+        _ => ?,
+    }
+}

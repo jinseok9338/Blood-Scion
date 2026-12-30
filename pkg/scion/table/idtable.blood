@@ -19,6 +19,9 @@ pub linear struct IdTable {
     priv slots: u64
     priv count: u64
     priv key: std.crypto.SipKey
+    /// Whether puts are kept in `pending` until [[IdTable.settle]]: see [[IdTable.bulk]].
+    priv bulk: bool
+    priv pending: std.SecureMap<Vec<u8>, Vec<u8>>
 }
 
 priv fn slot_size(width: u64) -> u64 { 1 + ID_KEY + width }
@@ -56,7 +59,8 @@ pub fn IdTable.open(held: scion.held.Writable, name: str, width: u64) -> IdTable
     let count = std.bytes.load_u64_le(h, 24)
     let fits = slots >= ID_MIN_SLOTS && slots & (slots - 1) == 0 && count * 2 <= slots && size == ID_HEAD + slots * slot_size(width)
     if h[0..8] != std.bytes.of_str(ID_MAGIC).view_of() || std.bytes.load_u64_le(h, 8) != width || !fits { fail Corrupt { name: name.clone(), at: 0 } }
-    IdTable { held: held.again(), fd: move fd, name: name.clone(), width, slots, count, key: sip(h[32..48]) }
+    let key = sip(h[32..48])
+    IdTable { held: held.again(), fd: move fd, name: name.clone(), width, slots, count, key, bulk: false, pending: std.SecureMap.with_key(key) }
 }
 
 /// An empty id table `name` in the held repository, in place of any table there. It is made
@@ -78,8 +82,8 @@ priv fn renew(held: scion.held.Writable, name: str, width: u64) needs { std.sys.
     held.replace_table(stale, name)?
 }
 
-/// How many keys the table holds.
-pub fn IdTable.len(t: IdTable) -> u64 { t.count }
+/// How many keys the table holds; while in bulk ([[IdTable.bulk]]), at most this many.
+pub fn IdTable.len(t: IdTable) -> u64 { t.count + t.pending.len() }
 
 /// How many bytes each value holds.
 pub fn IdTable.width(t: IdTable) -> u64 { t.width }
@@ -107,6 +111,7 @@ priv fn holds_width(value: Option<Vec<u8>>, width: u64) -> bool {
 
 /// The value kept for `key`, if any.
 pub fn IdTable.get(t: IdTable, key: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError, Corrupt } requires key.len() == ID_KEY ensures { r => holds_width(r, t.width()) } {
+    if t.bulk && t.pending.get_view(key.to_vec()) is .Some(v) { return .Some(v.to_owned()) }
     let (i, found) = probe(t.fd, t.name, t.slots, t.width, t.key.hash13(key), key)?
     if !found { return .None }
     .Some(std.sys.Fs.read_exact_at(t.fd, ID_HEAD + i * slot_size(t.width) + 1 + ID_KEY, t.width)?)
@@ -114,7 +119,17 @@ pub fn IdTable.get(t: IdTable, key: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs 
 
 /// Keeps `value` for `key`, in place of any value it had.
 pub fn IdTable.put(mut t: IdTable, key: [u8], value: [u8]) needs { std.sys.Fs } fails { std.sys.IoError, Corrupt } requires key.len() == ID_KEY && value.len() == t.width() {
-    if (t.count + 1) * 2 > t.slots { t.grow()? }
+    if t.bulk {
+        if t.pending.len() >= BULK_KEYS { merge_pending(mut t)? }
+        let _ = t.pending.insert(key.to_vec(), value.to_vec())
+        return
+    }
+    put_one(mut t, key, value)?
+}
+
+/// Puts one key straight into the file.
+priv fn put_one(mut t: IdTable, key: [u8], value: [u8]) needs { std.sys.Fs } fails { std.sys.IoError, Corrupt } {
+    if (t.count + 1) * 2 > t.slots { grow_table(mut t)? }
     let (i, found) = probe(t.fd, t.name, t.slots, t.width, t.key.hash13(key), key)?
     let at = ID_HEAD + i * slot_size(t.width)
     if found { return put_at(t.fd, at + 1 + ID_KEY, value)? }
@@ -132,7 +147,7 @@ pub fn IdTable.put(mut t: IdTable, key: [u8], value: [u8]) needs { std.sys.Fs } 
 /// Copies every key into a table twice the size beside this one, then renames it over this one.
 /// A cut before the rename leaves this table whole and the copy is dropped at the next open.
 /// The copy is written in runs: see [[spread]].
-priv fn IdTable.grow(mut t: IdTable) needs { std.sys.Fs } fails { std.sys.IoError, Corrupt } {
+priv fn grow_table(mut t: IdTable) needs { std.sys.Fs } fails { std.sys.IoError, Corrupt } {
     let path = std.path.join(t.held.dir(), t.name)
     let next = t.slots * 2
     let size = slot_size(t.width)
@@ -209,11 +224,11 @@ priv fn spread(t: IdTable, out: std.os.Fd, from: u64, batch: [u8], mut low: Vec<
 }
 
 /// Orders the table's writes so far before any later write.
-pub fn IdTable.order(t: IdTable) -> Ordered needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn IdTable.order(t: IdTable) -> Ordered needs { std.sys.Fs } fails { std.sys.IoError } requires !t.in_bulk() {
     ordered(t.fd, t.name, t.count)?
 }
 
 pub fn IdTable.close(move t: IdTable) needs { std.sys.Fs } {
-    let IdTable { held: _, fd, name: _, width: _, slots: _, count: _, key: _ } = move t
+    let IdTable { held: _, fd, name: _, width: _, slots: _, count: _, key: _, bulk: _, pending: _ } = move t
     std.sys.Fs.close_quiet(move fd)
 }

@@ -38,3 +38,14 @@ pkg/scion/table/rows.blood if if n == r.len { return } -- cost only: keeping all
 pkg/scion/table/rows.blood cmp if n >= r.flushed { -- cost only: at n == flushed both branches leave no pending row and the file at n rows; the other one also cuts the file to the size it has
 pkg/scion/table/idtable.blood cmp if batch[(j - 1) * size] == 0 { return j } -- cost only: the batch then ends after a used slot, and keys of the next batch whose home is before it go to `late`, put one by one
 pkg/scion/table/idtable.blood cmp while i < n && (if up { high[i * size] } else { low[i * size] }) != 0 { i += 1 } -- cost only: the loop then stops only at a used slot, and none is used before the first placement, so every key goes to `late` and is put by a probe, at a slot a probe finds
+pkg/scion/restart.blood drop fresh.bulk() -- cost only: the tables are then filled one put at a time, which answers every get and len the same (bulk_tests compares the two)
+pkg/scion/landed.blood drop x.main_ids.bulk() -- cost only: the tables are then filled one put at a time, which answers every get and len the same (bulk_tests compares the two)
+pkg/scion/landed.blood drop x.landed.bulk() -- cost only: the tables are then filled one put at a time, which answers every get and len the same (bulk_tests compares the two)
+pkg/scion/table/bulk.blood if if more == 0 { return } -- cost only: with no keys kept the table does not grow, the sweep places none, and the count written is the count it holds
+pkg/scion/table/bulk.blood cmp while (t.count + more) * 2 > t.slots { grow_table(mut t)? } -- cost only: the table may double once more, which grow keeps every key through
+pkg/scion/table/bulk.blood if if more < MERGE_FEW { -- cost only: a few keys then go by the sweep, which places them as the probes do
+pkg/scion/table/bulk.blood if if carry.is_empty() { a = std.bytes.load_u64_be(items[i], 0) / MERGE_SLOTS * MERGE_SLOTS } -- cost only: the sweep then reads every piece from the start instead of jumping to the next key's, and places the same keys
+pkg/scion/table/bulk.blood if if free || piece[o + 1..o + 1 + ID_KEY] == s[1..1 + ID_KEY] { -- cost only: no key is placed by the sweep, all carry past the table's end, and each is put by a probe
+pkg/scion/table/bulk.blood cmp if more < MERGE_FEW { -- cost only: exactly that many keys then go by probes, which place them as the sweep does
+pkg/scion/table/bulk.blood cmp#2 while i < items.len() && std.bytes.load_u64_be(items[i], 0) < a + n { -- equivalent: a key whose home is the next piece's first slot finds no slot in this one and carries to the next piece, where it is placed from its home
+pkg/scion/table/bulk.blood logic if free || piece[o + 1..o + 1 + ID_KEY] == s[1..1 + ID_KEY] { -- cost only: a free slot holds no key, so no key is placed by the sweep, all carry past the table's end, and each is put by a probe
