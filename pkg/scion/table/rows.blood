@@ -14,16 +14,18 @@ pub linear struct Rows {
 
 /// Opens or makes the rows file `name` in the held repository. A row cut short by a power cut
 /// is not counted, and the next row written goes over it: it was never part of a saved root.
+/// A head a cut left short or unwritten starts the file over: such a file holds no row.
 pub fn Rows.open(held: scion.held.Writable, name: str, width: u64) -> Rows needs { std.sys.Fs } fails { std.sys.IoError, Corrupt } requires width >= 1 ensures { r => r.width() == width } {
     let fd = std.sys.Fs.open(std.path.join(held.dir(), name), std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move fd)
     let size = std.sys.Fs.size(fd)?
     let head = head_bytes(ROWS_MAGIC, [width], [])
-    if size == 0 {
+    if size < ROWS_HEAD || (std.sys.Fs.read_exact_at(fd, 0, ROWS_HEAD)?.all { b => b == 0 }) {
+        held.cut(fd, 0)?
         put_at(fd, 0, head.view_of())?
         return Rows { held: held.again(), fd: move fd, name: name.clone(), width, len: 0 }
     }
-    if size < ROWS_HEAD || std.sys.Fs.read_exact_at(fd, 0, ROWS_HEAD)? != head.view_of().to_vec() { fail Corrupt { name: name.clone(), at: 0 } }
+    if std.sys.Fs.read_exact_at(fd, 0, ROWS_HEAD)? != head.view_of().to_vec() { fail Corrupt { name: name.clone(), at: 0 } }
     let len = (size - ROWS_HEAD) / width
     Rows { held: held.again(), fd: move fd, name: name.clone(), width, len }
 }
