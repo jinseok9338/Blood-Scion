@@ -1,0 +1,18 @@
+/// How far reads see into main and the log.
+namespace scion
+
+/// How far reads see: main up to position `main`, and records that start before log offset `end`.
+/// [[Repo.wait_synced]] moves it, only once the log is on disk that far.
+@derive(Copy, Eq, Show)
+pub struct Shown {
+    pub main: u64
+    pub end: u64
+}
+
+/// Everything folded in, for a writer, who answers only once it is on disk.
+pub fn Index.whole(x: Index) -> Shown { Shown { main: x.main.len(), end: std.u64.MAX } }
+
+/// The top of main as `v` sees it, or "" while main is empty there.
+pub fn Index.head_in(x: Index, v: Shown) -> str requires v.main <= x.main.len() {
+    if v.main == 0 { "" } else { x.main_ids.id(v.main) }
+}

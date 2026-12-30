@@ -222,3 +222,70 @@ test "a blob over one compression piece whose delta is no smaller is stored whol
         assert r.get_blob(b)? == bytes
     }
 }
+
+/// Opens a repository whose `k`th disk write or sync fails, dropping the file's unsynced pages if
+/// it is a sync, and lands three edits, saving the derived tree at each. `true` when nothing
+/// failed, or when, the disk healthy again, the repository refuses to store or land with `Broken`,
+/// and what reads showed last, after a health check too, is still on main after a power cut. The
+/// cut may also keep a landing record written but never synced, so main may have grown past it.
+priv fn holds_after_failure(k: u64) -> bool needs { Squeeze, std.sim.Disk, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/r")?
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 1 << 40, drop_dirty_on_sync_eio: true })
+    let shown = {
+        let opened: Option<Repo> = try Repo.open_with("/r", 1)
+        let .Some(r) = move opened else { return true }
+        defer Repo.close(move r)
+        let landed: Option<str> = try {
+            let v1 = r.land(edit(r, "", "f", "1")?)?
+            let v2 = r.land(edit(r, v1, "f", "2")?)?
+            r.land(edit(r, v2, "g", "3")?)?
+        }
+        if landed.is_some() { return true }
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
+        if !refuses(r) { return false }
+        let _: Option<str> = try r.health()
+        r.head()
+    }
+    std.sim.Disk.crash(k)
+    let reopened: Option<Repo> = try Repo.open_with("/r", 1)
+    let .Some(r) = move reopened else { return false }
+    defer Repo.close(move r)
+    let main: Option<Vec<LogLine>> = try r.log("", 8)
+    shown == "" || (main ?? []).any({ l => l.id == shown })
+}
+
+/// Whether both storing a new blob and landing fail with `Broken`.
+priv fn refuses(r: Repo) -> bool needs { Squeeze, std.sys.Fs, BlobStore, LogStore } {
+    let put = try { let _ = r.put_blob(std.bytes.of_str("after"), "")?; false } catch {
+        Broken { .. } => true,
+        std.sys.IoError { .. } | Invalid { .. } | Damaged { .. } => false,
+    }
+    let land = try { let _ = r.land(edit(r, r.head(), "h", "4")?)?; false } catch {
+        Broken { .. } => true,
+        std.sys.IoError { .. } | Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } => false,
+    }
+    put && land
+}
+
+test "after any failed disk write or sync the repository refuses writes, and what reads showed survives a power cut" {
+    for k in 1..160 {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            assert holds_after_failure(k)?
+        }
+    }
+}
+
+test "a draft whose record starts at the end of the log a read sees is not seen by it" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let d = edit(r, "", "f", "1")?
+        assert r.state.with { mut s => {
+            let at = if s.index.drafts.get_view(d) is .Some(.Open { place, .. }) { place.at } else { 0 }
+            let main = s.index.main.len()
+            let before: Option<Chain> = try s.index.chain_in(d, Shown { main, end: at })
+            let after: Option<Chain> = try s.index.chain_in(d, Shown { main, end: at + 1 })
+            before.is_none() && after.is_some()
+        } }
+    }
+}

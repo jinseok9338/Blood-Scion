@@ -43,24 +43,31 @@ pub fn scan_pack(pack: std.os.Fd, key: std.crypto.SipKey) -> (std.SecureMap<str,
     (table, at)
 }
 
-/// Copies the first `len` bytes of `rec`, a whole record, to the end of the pack and syncs them
-/// before anyone hears about the blob. The caller holds the state lock.
-priv fn copy_to_pack(pack: std.os.Fd, mut s: State, id: str, slot: Slot, rec: std.os.Fd, len: u64)
-    needs { std.sys.Fs }
-    fails { std.sys.IoError, Broken }
-    requires slot.depth <= MAX_DELTA_DEPTH && len >= PACK_HEADER
-{
-    if s.broken { fail Broken { kind: .WriteFailed } }
-    s.broken = true
-    let at: u64 = 0
-    while at < len {
-        let piece = std.sys.Fs.read_exact_at(rec, at, std.num.min(CHUNK, len - at))?
-        at += write_all_at(pack, s.pack_end + at, piece)?
+/// Copies the first `len` bytes of `rec`, a whole record, to `at`, the end of the pack, and syncs
+/// them. A failure leaves the pack unknown, so the repository refuses writes until a restart.
+priv fn Repo.copy_to_pack(r: Repo, at: u64, rec: std.os.Fd, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } requires len >= PACK_HEADER {
+    errdefer r.state.with { mut s => s.broken = true }
+    let done: u64 = 0
+    while done < len {
+        let piece = std.sys.Fs.read_exact_at(rec, done, std.num.min(CHUNK, len - done))?
+        done += write_all_at(r.pack, at + done, piece)?
     }
-    std.sys.Fs.sync(pack, std.os.SyncMode.Stable)?
-    s.packed.insert(id.clone(), PackEntry { offset: s.pack_end + PACK_HEADER, len: len - PACK_HEADER, base: slot.base.clone(), depth: slot.depth, seq: slot.seq })
-    s.pack_end += len
-    s.broken = false
+    std.sys.Fs.sync(r.pack, std.os.SyncMode.Stable)?
+}
+
+/// Writes the record for `bytes` to `at`, the end of the pack, syncs it and returns its length. A
+/// failure leaves the pack unknown, so the repository refuses writes until a restart.
+priv fn Repo.stream_pack(r: Repo, at: u64, id: str, slot: Slot, bytes: [u8], held: [u8], base: [Stored]) -> u64 needs { std.sys.Fs, Squeeze } fails { std.sys.IoError, Damaged, Broken } requires slot.depth <= MAX_DELTA_DEPTH {
+    errdefer r.state.with { mut s => s.broken = true }
+    let written = write_record(r.pack, at, id, slot, bytes, held, base)?
+    std.sys.Fs.sync(r.pack, std.os.SyncMode.Stable)?
+    PACK_HEADER + written
+}
+
+/// Whether the pack still lacks `id`; `Broken` after a failed write.
+priv fn wants(s: State, id: str) -> bool fails { Broken } {
+    if s.broken { fail Broken { kind: .WriteFailed } }
+    !s.packed.contains(id)
 }
 
 priv fn Repo.blob_path(r: Repo, id: str) -> str requires is_id(id) { "${r.dir}/blobs/${id[0..2]}/${id[2..64]}" }
@@ -99,10 +106,22 @@ pub fn Repo.put_blob(r: Repo, bytes: [u8], base: str) -> str needs { std.sys.Fs,
         defer std.sys.Fs.close_quiet(move rec)
         let len = PACK_HEADER + write_record(rec, 0, id, slot, bytes, held, chosen)?
         BlobStore.put(id, rec, len)?
-        r.state.with { mut s => if !s.packed.contains(id) { copy_to_pack(r.pack, mut s, id, slot, rec, len)? } }
+        r.pack_end.with { mut end =>
+            if (r.state.with { mut s => wants(s, id)? }) {
+                r.copy_to_pack(end, rec, len)?
+                r.state.with { mut s => s.packed.insert(id.clone(), PackEntry { offset: end + PACK_HEADER, len: len - PACK_HEADER, base: slot.base.clone(), depth: slot.depth, seq: slot.seq }) }
+                end += len
+            }
+        }
         std.sys.Fs.remove(path)?
     } else {
-        r.state.with { mut s => if !s.packed.contains(id) { stream_pack(r.pack, mut s, id, slot, bytes, held, chosen)? } }
+        r.pack_end.with { mut end =>
+            if (r.state.with { mut s => wants(s, id)? }) {
+                let len = r.stream_pack(end, id, slot, bytes, held, chosen)?
+                r.state.with { mut s => s.packed.insert(id.clone(), PackEntry { offset: end + PACK_HEADER, len: len - PACK_HEADER, base: slot.base.clone(), depth: slot.depth, seq: slot.seq }) }
+                end += len
+            }
+        }
     }
     id
 }
@@ -120,21 +139,6 @@ priv fn write_record(fd: std.os.Fd, at: u64, id: str, slot: Slot, bytes: [u8], h
     for i in 0..8 { head.set(PACK_HEADER - 8 + i, ((written >> (8 * i)) & 255).to_u8()) }
     let _ = write_all_at(fd, at, head.view_of())?
     written
-}
-
-/// Writes a record after the end of the pack and syncs it. The caller holds the state lock.
-priv fn stream_pack(pack: std.os.Fd, mut s: State, id: str, slot: Slot, bytes: [u8], held: [u8], base: [Stored])
-    needs { std.sys.Fs, Squeeze }
-    fails { std.sys.IoError, Damaged, Broken }
-    requires slot.depth <= MAX_DELTA_DEPTH
-{
-    if s.broken { fail Broken { kind: .WriteFailed } }
-    s.broken = true
-    let written = write_record(pack, s.pack_end, id, slot, bytes, held, base)?
-    std.sys.Fs.sync(pack, std.os.SyncMode.Stable)?
-    s.packed.insert(id.clone(), PackEntry { offset: s.pack_end + PACK_HEADER, len: written, base: slot.base.clone(), depth: slot.depth, seq: slot.seq })
-    s.pack_end += PACK_HEADER + written
-    s.broken = false
 }
 
 priv fn write_all_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {

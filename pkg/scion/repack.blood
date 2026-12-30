@@ -34,10 +34,11 @@ pub fn repack(dir: str) -> Repacked
     let r = Repo.open(dir)?
     defer Repo.close(move r)
     let key = std.crypto.SipKey.random()?
-    let (held, chains, before) = r.state.with { mut s => {
+    let before = r.pack_end.with { mut end => end }
+    let (held, chains) = r.state.with { mut s => {
         let held: Vec<Held> = []
         for id in s.packed.keys_view() { if s.packed.get_cloned(id) is .Some(e) { held.push(Held { id: id.clone(), entry: e }) } }
-        (held, main_versions(mut s)?, s.pack_end)
+        (held, main_versions(mut s)?)
     } }
     held.sort_by { a, b => a.entry.offset.cmp(b.entry.offset) }
     let path = std.path.join(dir, REPACK_FILE)
