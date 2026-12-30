@@ -206,3 +206,23 @@ test "a deletion between versions of a path is skipped: the version before it is
         assert depth_of(r, ids[3]) == 0 && depth_of(r, ids[2]) == 1 && depth_of(r, ids[0]) == 3
     }
 }
+
+test "main_versions reads each path's blobs newest first, from the derived tree and the head, in path order" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open_with("/r", 2)?
+        defer Repo.close(move r)
+        let at = r.land(edits(r, "", [("a", "A1"), ("e", "E1"), ("c", "C1")])?)?
+        at = r.land(edits(r, at, [("b", "B2"), ("f", "F2"), ("d", "D2")])?)?
+        at = r.land(edits(r, at, [("a", ""), ("g", "G3")])?)?
+        at = r.land(edits(r, at, [("a", "A4"), ("b", "B4")])?)?
+        let _ = r.land(edits(r, at, [("b", "B5"), ("h", "H5")])?)?
+        let want: Vec<Vec<str>> = []
+        for texts in ["A4 A1", "B5 B4 B2", "C1", "D2", "E1", "F2", "G3", "H5"] {
+            let ids: Vec<str> = []
+            for t in texts.split(" ") { ids.push(put_text(r, t)?) }
+            want.push(ids)
+        }
+        let got = r.state.with { mut s => main_versions(mut s)? }
+        assert got == want
+    }
+}
