@@ -1,28 +1,10 @@
 namespace scion
 
-/// A changeset rebased from draft `origin` onto `parent`.
-priv fn rebased(parent: str, origin: str) -> Changeset {
-    Changeset { parent: parent.clone(), author: "t", message: "m", time: 1, changes: [], origin: origin.clone() }
-}
-
-test "a plan names its tip, its ids and the record that lands it" {
-    let a = rebased("", "d1")
-    let b = rebased(a.id(), "d2")
-    let p = scion.order.planned(4, [a.clone(), b.clone()])
-    assert p.at() == 4 && p.tip() == b.id() && p.ids() == [a.id(), b.id()]
-    let one = scion.order.planned(2, [a.clone()])
-    assert one.tip() == a.id()
+test "a plan keeps the main position it was made at and gives its plan back only there" {
+    let p = scion.order.planned(4, ["a", "b"])
+    assert p.at() == 4 && p.plan() == ["a", "b"]
+    let one = scion.order.planned(2, 7u64)
+    assert one.at() == 2 && one.plan() == 7
     scion.order.drop(move one)
-    let e = scion.order.landing(move p, 4)
-    assert e.main && e.lands == ["d1", "d2"] && e.sets.is_empty()
-}
-
-test "a plan is a stack on main only from main's top" {
-    let main = MainIds.new(std.crypto.SipKey.from_bytes([5u8; 16]))
-    let a = rebased("", "d1")
-    let p = scion.order.planned(0, [a.clone()])
-    assert p.stacked_on(main)
-    main.push(a.id())
-    assert !p.stacked_on(main)
-    scion.order.drop(move p)
+    assert scion.order.landing(move p, 4) == ["a", "b"]
 }

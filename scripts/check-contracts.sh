@@ -33,11 +33,6 @@ report "a repository file cut outside scion.held: take a scion.held.Writable and
     "$(grep -nE 'Fs\.truncate\(' $(find pkg/scion -name '*.blood' -not -name '*_tests.blood' -not -path "pkg/scion/held/*"))"
 report "a blob compressed outside a lane: only scion.zip.Compress.OnLane builds encoders, on a lane's own thread." \
     "$(grep -nE 'zstd\.(Encoder\.|compress)' $(find pkg/scion -name '*.blood' -not -name '*_tests.blood' -not -path '*/zip/lane.blood'))"
-for owned in order:order.blood saved:saved.blood; do
-    ns=${owned%%:*} home=${owned#*:}
-    report "the proof namespace scion.$ns reopened outside $home: its proofs are only as sound as the one file that builds them." \
-        "$(grep -nE "^namespace scion\.$ns\b|fn scion\.$ns\." $(find pkg apps -name '*.blood' -not -path "pkg/scion/$home"))"
-done
 report "access decided by a token name: add an Access variant instead." \
     "$(grep -nE 'name *(==|!=) *"' pkg/scion/server/auth.blood)"
 

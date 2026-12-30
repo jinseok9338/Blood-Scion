@@ -12,10 +12,11 @@ pub struct Synced {
 /// Shows nothing: true of every log.
 pub fn Synced.nothing() -> Synced { Synced { upto: scion.Shown { main: 0, end: 0 } } }
 
-/// Syncs `log`, which holds at least `upto`, and only then says so.
-pub fn sync(log: std.os.Fd, upto: scion.Shown) -> Synced needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.sync(log, std.os.SyncMode.Stable)?
-    Synced { upto }
+/// Syncs `log`, which holds at least `upto`, and only then says so: to reads, and to the derived
+/// saves that must follow the log on disk ([[scion.saved.LogSynced]]).
+pub fn sync(log: std.os.Fd, upto: scion.Shown) -> (Synced, scion.saved.LogSynced) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let on_disk = scion.saved.sync_log(log, upto.main)?
+    (Synced { upto }, on_disk)
 }
 
 pub fn Synced.upto(s: Synced) -> scion.Shown { s.upto }

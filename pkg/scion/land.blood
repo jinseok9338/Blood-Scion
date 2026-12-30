@@ -29,7 +29,7 @@ priv fn stack_count(mut s: State, st: Stack, name: str) -> i64 needs { std.sys.F
 /// where a directory with files is or under a file, or when a name would be spelled two ways
 /// differing only by case: in main, or in the stack before it. Cost depends on the files changed and the depth of the trees, not on the
 /// size of the repo.
-priv fn plan_landing(mut s: State, id: str) -> scion.order.Planned needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing, Invalid, Conflict } ensures { r => r.at() == s.index.main.len() && r.stacked_on(s.index.main_ids) } {
+priv fn plan_landing(mut s: State, id: str) -> scion.order.Planned<Vec<Changeset>> needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing, Invalid, Conflict } ensures { r => r.at() == s.index.main.len() && stacked_plan(r, s.index.main_ids) } {
     let c = s.index.chain(id)?
     if c.drafts.is_empty() || s.index.landed_at(id).is_some() { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
     let own: Set<u64> = Set.new()
@@ -84,6 +84,17 @@ pub fn stacked(sets: [Changeset], main: MainIds) -> bool {
     if sets.is_empty() || !main.is_last(sets[0].parent) { return false }
     for c in sets { if c.origin.is_empty() { return false } }
     true
+}
+
+/// The record that lands planned changesets `sets`: each names the draft it was rebased from.
+priv fn landing_entry(sets: [Changeset]) -> Entry requires !sets.is_empty() {
+    Entry { main: true, lands: [c.origin.clone() for c in sets] }
+}
+
+/// Whether plan `p` is a stack on top of `main`, as [[stacked]] says.
+priv fn stacked_plan(p: scion.order.Planned<Vec<Changeset>>, main: MainIds) -> bool {
+    let sets: Vec<Changeset> = p.plan()
+    stacked(sets, main)
 }
 
 /// One draft and the main id it became.
