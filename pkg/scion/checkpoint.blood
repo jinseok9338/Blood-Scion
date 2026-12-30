@@ -72,6 +72,19 @@ pub fn Index.write_drafts(x: Index, held: scion.held.Writable, gen: u64) -> (sci
     (rows.order()?, rows.len())
 }
 
+/// Puts back the drafts checkpoint `c` names, reading each from the log at its place.
+pub fn Index.restore_drafts(mut x: Index, held: scion.held.Writable, log: std.os.Fd, c: Checkpoint) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let rows = open_drafts(held, c.gen)?
+    defer scion.table.Rows.close(move rows)
+    if rows.len() < c.drafts { fail Broken { kind: .CorruptDerived, detail: drafts_file(c.gen) } }
+    for i in 0..c.drafts {
+        let row = rows.get(i)?
+        let place = Place { at: std.bytes.load_u64_le(row, 0), slot: std.bytes.load_u64_le(row, 8) }
+        let set = read_set(log, place)?
+        x.drafts.insert(set.id(), Draft { c: set, place })
+    }
+}
+
 priv fn open_drafts(held: scion.held.Writable, gen: u64) -> scion.table.Rows needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => r.width() == DRAFT_ROW } {
     scion.table.Rows.open(held, drafts_file(gen), DRAFT_ROW) catch {
         scion.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },

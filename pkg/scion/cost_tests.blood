@@ -1,7 +1,8 @@
 namespace scion
 
 /// The most bytes one landing may allocate on average, counted by `std.perf.heap_bytes`, in a
-/// repository of [[COST_PATHS]] paths, three changed per landing. Measured at about 40,000.
+/// repository of [[COST_PATHS]] paths, three changed per landing. Measured at 54,559 early and
+/// 57,854 late with main's ids, landed drafts and blobs in tables on disk.
 priv const HEAP_PER_LANDING: u64 = 60_000
 /// The most bytes one landing may add to `derived.pack` on average, in the same repository.
 /// Measured at 242 to 304: a root every [[ROOT_EVERY]] landings writes each touched node once.
