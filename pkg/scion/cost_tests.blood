@@ -6,6 +6,13 @@ priv const HEAP_PER_LANDING: u64 = 60_000
 /// The most bytes one landing may add to `derived.pack` on average, in the same repository.
 /// Measured at 242 to 304: a root every [[ROOT_EVERY]] landings writes each touched node once.
 priv const PACK_PER_LANDING: u64 = 450
+/// The most bytes reopening a repository may allocate per main position, its derived trees saved,
+/// in a repository of [[OPEN_POSITIONS]] landings of three changes. The count is exact on MemFs:
+/// measured 11,576; with the index's per-path history it was 13,531, and holding only each
+/// path's positions makes it 12,037.
+priv const OPEN_PER_POSITION: u64 = 11_800
+/// How many landings the reopen cost test makes.
+priv const OPEN_POSITIONS: u64 = 2048
 /// How many paths the cost test spreads its landings over.
 priv const COST_PATHS: u64 = 2000
 
@@ -34,5 +41,23 @@ test "a landing allocates and writes at most a stated amount, and no more as mai
         let (heap_late, pack_late) = land_window(r, 2048, 512)?
         assert heap_early <= HEAP_PER_LANDING && heap_late <= HEAP_PER_LANDING && heap_late <= heap_early + heap_early / 4
         assert pack_early <= PACK_PER_LANDING && pack_late <= PACK_PER_LANDING
+    }
+}
+
+/// A repository at `/r` with `n` landings, closed again.
+priv fn fill(n: u64) needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, Conflict, AlreadyOpen, Unsupported } {
+    let r = Repo.open("/r")?
+    defer Repo.close(move r)
+    let _ = land_window(r, 0, n)?
+}
+
+test "reopening allocates at most a stated amount per main position" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+        fill(OPEN_POSITIONS)?
+        let heap = std.perf.heap_bytes()
+        let again = Repo.open("/r")?
+        defer Repo.close(move again)
+        let spent = (std.perf.heap_bytes() - heap) / OPEN_POSITIONS
+        assert spent <= OPEN_PER_POSITION
     }
 }

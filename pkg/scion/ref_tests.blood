@@ -1,0 +1,77 @@
+namespace scion
+
+/// Main worked out the slow way from every changeset in order, the reference the derived trees,
+/// the head and the reads are checked against: `sets[n - 1]` is what main position `n` changed.
+priv struct Ref {
+    priv sets: Vec<Vec<Change>>
+}
+
+/// Main as the log at `log` holds it, read back one changeset at a time.
+priv fn main_ref(log: std.os.Fd, s: State) -> Ref needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    Ref { sets: [read_set(log, p)?.changes.clone() for p in s.index.main] }
+}
+
+/// What `ch` leaves at its path.
+priv fn left_by(ch: Change) -> Option<File> {
+    if ch.blob.is_empty() { .None } else { .Some(File { path: ch.path.clone(), blob: ch.blob.clone(), exec: ch.exec }) }
+}
+
+/// `path` at main position `pos` with the changes of `over` on top, oldest first.
+priv fn ref_file(r: Ref, pos: u64, over: [Vec<Change>], path: str) -> Option<File> {
+    let i = over.len()
+    while i > 0 {
+        i -= 1
+        for ch in over[i] { if ch.path == path { return left_by(ch) } }
+    }
+    let p = pos
+    while p > 0 {
+        p -= 1
+        for ch in r.sets[p] { if ch.path == path { return left_by(ch) } }
+    }
+    .None
+}
+
+/// Every path a change of main or of `over` named, in byte order.
+priv fn ref_paths(r: Ref, over: [Vec<Change>]) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    for set in r.sets { for ch in set { let _ = seen.insert(ch.path.clone()) } }
+    for set in over { for ch in set { let _ = seen.insert(ch.path.clone()) } }
+    let out = seen.items()
+    out.sort()
+    out
+}
+
+/// The files at main position `pos` with `over` on top that are `prefix` or lie under it.
+priv fn ref_list(r: Ref, pos: u64, over: [Vec<Change>], prefix: str) -> Vec<File> {
+    let out: Vec<File> = []
+    for path in ref_paths(r, over) {
+        if under(path, prefix) {
+            if ref_file(r, pos, over, path) is .Some(f) { out.push(f) }
+        }
+    }
+    out
+}
+
+/// The positions up to `upto` that changed `path`, newest first, at most `limit`.
+priv fn ref_changed(r: Ref, path: str, upto: u64, limit: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let p = upto
+    while p > 0 && out.len() < limit {
+        if (r.sets[p - 1].any { ch => ch.path == path }) { out.push(p) }
+        p -= 1
+    }
+    out
+}
+
+/// How many files live at main's head lie under the directory `name`, and how many lowercase
+/// to `low` or lie under the directory it names.
+priv fn ref_counts(r: Ref, name: str, low: str) -> (i64, i64) {
+    let (under_name, folded): (i64, i64) = (0, 0)
+    for path in ref_paths(r, []) {
+        if ref_file(r, r.sets.len(), [], path).is_none() { continue }
+        if path.starts_with("$name/") { under_name += 1 }
+        let p = path.lower()
+        if p == low || p.starts_with("$low/") { folded += 1 }
+    }
+    (under_name, folded)
+}

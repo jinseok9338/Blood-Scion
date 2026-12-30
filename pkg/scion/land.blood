@@ -1,85 +1,6 @@
-/// Landing: which changesets put a draft stack on main, or which paths stop it.
+/// Landing: which changesets put a draft stack on main, or which paths stop it, asked of the
+/// derived trees and the head.
 namespace scion
-
-priv fn Index.touched(x: Index, path: str) -> u64 {
-    if x.history.get_view(path) is .Some(ts) { ts[ts.len() - 1].pos } else { 0 }
-}
-
-/// The changesets that put draft `id` and its unlanded parents on top of main, or why not. A draft
-/// already landed is `Invalid` here: [[Repo.land]] answers it with its first result before asking.
-/// Cost depends on the files changed, not on the size of the repo.
-pub fn Index.plan_land(x: Index, id: str) -> Vec<Changeset> fails { Missing, Invalid, Conflict } ensures { r => stacked(r, x.main_ids) } {
-    let c = x.chain(id)?
-    if c.drafts.is_empty() || x.landed_at(id).is_some() { fail Invalid { kind: .NotADraft, paths: [id.clone()] } }
-    let own: Set<u64> = Set.new()
-    for d in c.drafts {
-        if x.landed_at(d) is .Some(pos) { let _ = own.insert(pos) }
-    }
-
-    let clash: Vec<str> = []
-    let sets: Vec<Changeset> = []
-    let over: std.SecureMap<str, bool> = std.SecureMap.with_key(x.key)
-    let delta: std.SecureMap<str, i64> = std.SecureMap.with_key(x.key)
-    let spelled: std.SecureMap<str, str> = std.SecureMap.with_key(x.key)
-    let parent = x.head()
-    for d in c.drafts {
-        if x.landed_at(d).is_some() { continue }
-        let .Some(.Open { c: draft, .. }) = x.drafts.get_view(d) else { fail Missing { kind: .Revision, name: d.clone() } }
-        for ch in draft.changes {
-            let last = x.touched(ch.path)
-            let live = over.get_cloned(ch.path) ?? x.at(ch.path, x.main.len()).is_some()
-            let keep = !ch.blob.is_empty()
-            let moved_since_base = last > c.base && !own.contains(last)
-            let deletes_missing = !keep && !live
-            if moved_since_base || deletes_missing {
-                clash.push(ch.path.clone())
-            }
-            if keep != live {
-                for dir in dirs_above(ch.path) {
-                    let n = delta.get_cloned(dir) ?? 0
-                    delta.insert(dir.clone(), if keep { n + 1 } else { n - 1 })
-                }
-            }
-            over.insert(ch.path.clone(), keep)
-        }
-        for ch in draft.changes {
-            if ch.blob.is_empty() { continue }
-            let inside = (x.dirs.get_cloned(ch.path) ?? 0).to_i64() + (delta.get_cloned(ch.path) ?? 0)
-            let blocked = inside > 0
-            for dir in dirs_above(ch.path) {
-                if over.get_cloned(dir) ?? x.at(dir, x.main.len()).is_some() { blocked = true }
-            }
-            let names = dirs_above(ch.path)
-            names.push(ch.path.clone())
-            for name in names {
-                let key = name.lower()
-                let other = spelled.get_cloned(key) ?? x.folded.get_cloned(key) ?? ""
-                if !other.is_empty() && other != name && x.alive(other, over, delta) { blocked = true }
-                spelled.insert(key, name.clone())
-            }
-            if blocked && !clash.contains(ch.path) { clash.push(ch.path.clone()) }
-        }
-        let next = Changeset { parent: parent.clone(), origin: d.clone(), ..draft.clone() }
-        parent = next.id()
-        sets.push(next)
-    }
-    if !clash.is_empty() { fail Conflict { paths: clash } }
-    sets
-}
-
-/// Whether `sets` is a non-empty stack on top of `main`: the first set's parent is main's top,
-/// and each set was rebased from a draft.
-pub fn stacked(sets: [Changeset], main: MainIds) -> bool {
-    if sets.is_empty() || !main.is_last(sets[0].parent) { return false }
-    for c in sets { if c.origin.is_empty() { return false } }
-    true
-}
-
-/// Whether `name` is a file or a non-empty directory once the stack so far has landed.
-priv fn Index.alive(x: Index, name: str, over: std.SecureMap<str, bool>, delta: std.SecureMap<str, i64>) -> bool {
-    let file = over.get_cloned(name) ?? x.at(name, x.main.len()).is_some()
-    file || (x.dirs.get_cloned(name) ?? 0).to_i64() + (delta.get_cloned(name) ?? 0) > 0
-}
 
 /// What the stack planned so far does to main's head: the paths it leaves live or deleted, and
 /// the live files it adds under each name as [[shift]] counts them. Under a lowercased name it
@@ -103,10 +24,10 @@ priv fn stack_count(mut s: State, st: Stack, name: str) -> i64 needs { std.sys.F
 
 /// The changesets that put draft `id` and its unlanded parents on top of main, planned against
 /// main as it is now, or why not. A draft already landed is `Invalid` here: [[Repo.land]]
-/// answers it with its first result before asking. A path clashes when main changed it after the stack's base, when the stack deletes a
-/// path that is not there, when a file would sit where a directory with files is or under a
-/// file, or when a name would be spelled two ways differing only by case: in main, or in the
-/// stack before it. Cost depends on the files changed and the depth of the trees, not on the
+/// answers it with its first result before asking. A path clashes when main changed it after
+/// the stack's base, when the stack deletes a path that is not there, when a file would sit
+/// where a directory with files is or under a file, or when a name would be spelled two ways
+/// differing only by case: in main, or in the stack before it. Cost depends on the files changed and the depth of the trees, not on the
 /// size of the repo.
 priv fn plan_landing(mut s: State, id: str) -> scion.order.Planned needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing, Invalid, Conflict } ensures { r => r.at() == s.index.main.len() && r.stacked_on(s.index.main_ids) } {
     let c = s.index.chain(id)?
@@ -155,6 +76,14 @@ priv fn plan_landing(mut s: State, id: str) -> scion.order.Planned needs { std.s
     }
     if !clash.is_empty() { fail Conflict { paths: clash } }
     scion.order.planned(s.index.main.len(), move sets)
+}
+
+/// Whether `sets` is a non-empty stack on top of `main`: the first set's parent is main's top,
+/// and each set was rebased from a draft.
+pub fn stacked(sets: [Changeset], main: MainIds) -> bool {
+    if sets.is_empty() || !main.is_last(sets[0].parent) { return false }
+    for c in sets { if c.origin.is_empty() { return false } }
+    true
 }
 
 /// One draft and the main id it became.

@@ -62,5 +62,5 @@ pub fn Id.hash(x: Id, key: std.crypto.SipKey) -> u64 {
 }
 
 /// The id of no blob, for a deletion. Never the parse of a real id's digits in practice, and
-/// never compared as one: [[Touch]] says deletion with its own flag.
+/// never compared as one: a [[Version]] says deletion with its own flag.
 pub fn Id.none() -> Id { Id { w0: 0, w1: 0, w2: 0, w3: 0 } }
