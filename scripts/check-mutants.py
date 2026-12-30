@@ -3,18 +3,22 @@
 
 For each changed line it makes small mutants (drop a call statement such as a sync or a lock,
 make an if condition false, flip a comparison, swap && and ||, move a bound by one, flip a
-boolean), then runs blood check, scripts/check-contracts.sh and the tests that reach the file.
-A mutant any of them refuses is killed. A mutant that passes all of them survived, and fails
-the check unless scripts/mutation-waivers.txt waives it:
+boolean). Each runs in its own copy of the tree, several at once, through blood check,
+scripts/check-contracts.sh, then the file's own tests (`blood test <file>`: its *_tests.blood and
+its direct callers' tests), then every test that reaches the function the line is in (every test
+that reaches the file when the line is outside a function). A mutant any of them refuses is killed.
+A mutant that passes them all survived. So did one that no step refuses within the time a mutant
+gets (killed mutants take 5-25 s; a survivor runs every reaching test, over 2 minutes in a cold
+copy). A survivor fails the check unless scripts/mutation-waivers.txt waives it:
 
     <path> <kind> <changed line, trimmed> -- <reason>
 
-Usage: scripts/check-mutants.py BASE [--max N] [--seconds S]  (defaults: 6 mutants, 270 s)
+Usage: scripts/check-mutants.py BASE [--max N] [--seconds S] [--each S] [--jobs J]
+(defaults: 8 mutants, start none after 90 s, 90 s per mutant, one job per CPU)
 """
-import functools, os, re, subprocess, sys, time
+import concurrent.futures, functools, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
 print = functools.partial(print, flush=True)
-
 ROOT = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
 WAIVERS = os.path.join(ROOT, "scripts", "mutation-waivers.txt")
 
@@ -27,11 +31,23 @@ OPS = [
 ]
 CALL = re.compile(r"^\s*[A-Za-z_][\w.]*(\[[^\]]*\])?(\.[A-Za-z_][\w.]*)*\(.*\)\??\s*$")
 IF = re.compile(r"^(\s*(?:\} else )?if )(.+?)( \{.*)$")
+FN = re.compile(r"^(?:pub |priv )?fn ([A-Za-z_][\w.]*)\s*[(<]")
 
 
-def run(cmd, timeout=600):
-    p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
-    return p.returncode, p.stdout + p.stderr
+# blood test runs about one test at a time unless BLOOD_JOBS is set (measured: 117 tests in 162 s
+# by default, 57 s with BLOOD_JOBS=4), so give every run all the CPUs.
+ENV = dict(os.environ, BLOOD_JOBS=os.environ.get("BLOOD_JOBS", str(os.cpu_count() or 2)))
+
+
+def run(cmd, cwd=ROOT, timeout=900):
+    """(exit code, output), or (None, output) when `cmd` and every process it started are stopped at `timeout`."""
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV, start_new_session=True)
+    try:
+        out = p.communicate(timeout=max(timeout, 1))[0]
+        return p.returncode, out
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        return None, p.communicate()[0]
 
 
 def changed_lines(base):
@@ -69,6 +85,18 @@ def mutants_of(text):
     return out
 
 
+def function_at(src, n):
+    """The full name of the top-level function line `n` is in, or None."""
+    space = next((l.split()[1] for l in src if l.startswith("namespace ")), None)
+    for i in range(n - 2, -1, -1):
+        if src[i].startswith("}"):
+            return None
+        m = FN.match(src[i])
+        if m:
+            return f"{space}.{m.group(1)}" if space else None
+    return None
+
+
 def waivers():
     keep = set()
     if os.path.exists(WAIVERS):
@@ -82,60 +110,120 @@ def waivers():
     return keep
 
 
+def pick(rows, cap):
+    """Spread over files first, then lines, then kinds (drops and conditions come first)."""
+    by_file = {}
+    for r in rows:
+        by_file.setdefault(r["path"], {}).setdefault(r["line"], []).append(r)
+    queues = {p: [m for rank in range(16) for ms in lines.values() for m in ms[rank:rank + 1]] for p, lines in by_file.items()}
+    picked = []
+    while len(picked) < cap and any(queues.values()):
+        for q in queues.values():
+            if q and len(picked) < cap:
+                picked.append(q.pop(0))
+    return picked
+
+
+def copy_tree(dest):
+    files = run(["git", "ls-files", "-z"])[1].split("\0")
+    for f in files:
+        if f and os.path.isfile(os.path.join(ROOT, f)):
+            os.makedirs(os.path.join(dest, os.path.dirname(f)), exist_ok=True)
+            shutil.copy2(os.path.join(ROOT, f), os.path.join(dest, f))
+
+
+def judge(m, tree, took, each):
+    """Why the mutant `m` is killed in `tree`, or None when nothing refused it within `each` seconds.
+    Appends each step's seconds to `took`."""
+    end = time.time() + each
+
+    def step(name, cmd):
+        t = time.time()
+        code = run(cmd, tree, end - t)[0]
+        took.append(f"{name} {time.time() - t:.0f}s" + (" (stopped: out of time)" if code is None else ""))
+        if code is None:
+            raise TimeoutError
+        return code != 0
+    full = os.path.join(tree, m["path"])
+    orig = open(full).read()
+    lines = orig.split("\n")
+    lines[m["line"] - 1] = m["new"]
+    open(full, "w").write("\n".join(lines))
+    try:
+        if step("check", ["blood", "check"]):
+            return "killed by blood check"
+        if step("contracts", ["./scripts/check-contracts.sh"]):
+            return "killed by check-contracts"
+        if step("file tests", ["blood", "test", "-x", m["path"]]):
+            return "killed by the file's tests"
+        target = [m["fn"]] if m["fn"] else ["--all-reaching", m["path"]]
+        if step("reaching tests", ["blood", "test", "-x", *target]):
+            return "killed by the tests that reach it"
+        return None
+    except TimeoutError:
+        return None
+    finally:
+        open(full, "w").write(orig)
+
+
 def main():
     args = sys.argv[1:]
     if not args:
         sys.exit(__doc__)
-    base, cap, seconds = args[0], 6, 270
-    if "--max" in args:
-        cap = int(args[args.index("--max") + 1])
-    if "--seconds" in args:
-        seconds = int(args[args.index("--seconds") + 1])
+    opt = lambda name, default: int(args[args.index(name) + 1]) if name in args else default
+    base, cap, seconds, jobs = args[0], opt("--max", 8), opt("--seconds", 90), opt("--jobs", os.cpu_count() or 2)
+    each = opt("--each", 90)
+    start = time.time()
     rows = []
     for path, nums in changed_lines(base).items():
         src = open(os.path.join(ROOT, path)).read().split("\n")
         for n in nums:
             if n - 1 < len(src):
                 for kind, new in mutants_of(src[n - 1]):
-                    rows.append((path, n, kind, src[n - 1], new))
-    picked, seen = [], set()
-    for rank in range(8):
-        for r in rows:
-            key = (r[0], r[1])
-            if len(picked) < cap and [x for x in rows if (x[0], x[1]) == key].index(r) == rank and r not in seen:
-                picked.append(r)
-                seen.add(r)
-    print(f"{len(rows)} mutants on {len({(r[0], r[1]) for r in rows})} changed lines; running {len(picked)}")
-    allowed, survivors, ran, start = waivers(), [], 0, time.time()
-    for path, n, kind, old, new in picked:
-        if time.time() - start > seconds:
-            print(f"time budget of {seconds}s spent: {len(picked) - ran} mutants not run")
-            break
-        full = os.path.join(ROOT, path)
-        orig = open(full).read()
-        lines = orig.split("\n")
-        lines[n - 1] = new
-        open(full, "w").write("\n".join(lines))
-        try:
-            verdict = None
-            if run(["blood", "check"])[0] != 0:
-                verdict = "killed by blood check"
-            elif run(["./scripts/check-contracts.sh"])[0] != 0:
-                verdict = "killed by check-contracts"
-            elif run(["blood", "test", "-x", "--all-reaching", path])[0] != 0:
-                verdict = "killed by tests"
-        finally:
-            open(full, "w").write(orig)
-        ran += 1
-        label = f"{path}:{n}: {kind}: {old.strip()}  ->  {new.strip() or '(dropped)'}"
-        if verdict:
-            print(f"{verdict}: {label}")
-        elif (path, kind, old.strip()) in allowed:
-            print(f"survived, waived: {label}")
-        else:
-            print(f"SURVIVED: {label}")
-            survivors.append(f"{path} {kind} {old.strip()} -- <reason>")
-    print(f"{ran} mutants in {time.time() - start:.0f}s")
+                    rows.append({"path": path, "line": n, "kind": kind, "old": src[n - 1], "new": new, "fn": function_at(src, n)})
+    picked = pick(rows, cap)
+    jobs = max(1, min(jobs, len(picked)))
+    print(f"{len(rows)} mutants on {len({(r['path'], r['line']) for r in rows})} changed lines in "
+          f"{len({r['path'] for r in rows})} files; running {len(picked)}, {jobs} at once")
+    allowed, survivors, skipped = waivers(), [], []
+    trees = []
+    lock = threading.Lock()
+    with tempfile.TemporaryDirectory(prefix="mutants-") as tmp:
+        if jobs == 1:
+            trees.append(ROOT)
+        for i in range(jobs if jobs > 1 else 0):
+            trees.append(os.path.join(tmp, f"t{i}"))
+            copy_tree(trees[-1])
+        free = list(trees)
+
+        def work(m):
+            with lock:
+                if time.time() - start > seconds:
+                    skipped.append(m)
+                    return
+                tree = free.pop()
+            took = []
+            try:
+                verdict = judge(m, tree, took, each)
+            finally:
+                with lock:
+                    free.append(tree)
+            label = f"{m['path']}:{m['line']}: {m['kind']}: {m['old'].strip()}  ->  {m['new'].strip() or '(dropped)'}  [{', '.join(took)}]"
+            key = (m["path"], m["kind"], m["old"].strip())
+            with lock:
+                if verdict:
+                    print(f"{verdict}: {label}")
+                elif key in allowed:
+                    print(f"survived, waived: {label}")
+                else:
+                    print(f"SURVIVED: {label}")
+                    survivors.append(f"{m['path']} {m['kind']} {m['old'].strip()} -- <reason>")
+
+        with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+            list(pool.map(work, picked))
+    if skipped:
+        print(f"time budget of {seconds}s spent: {len(skipped)} mutants not run")
+    print(f"{len(picked) - len(skipped)} mutants in {time.time() - start:.0f}s")
     if survivors:
         print("Mutants no check caught. Add a test or a contract that catches them, or waive each in scripts/mutation-waivers.txt:")
         print("\n".join(survivors))
