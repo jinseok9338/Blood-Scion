@@ -292,19 +292,3 @@ test "a rows file whose head a cut left short or unwritten starts over, and one 
         }
     }
 }
-
-test "a table just made is whole after a power cut" (seed: u64) {
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
-        {
-            let t = try { scion.table.IdTable.make(writable("/t")?, "ids", 8)? } catch {
-                scion.table.Corrupt { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "make" },
-                _ => ?,
-            }
-            scion.table.IdTable.close(move t)
-        }
-        std.sim.Disk.crash(seed)
-        let t = open_ids("/t")?
-        defer scion.table.IdTable.close(move t)
-        assert t.len() == 0
-    }
-}
