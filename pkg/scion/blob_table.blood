@@ -6,8 +6,11 @@ namespace scion
 pub const BLOBS_TABLE: str = "blobs.table"
 
 /// Bytes of one entry: the offset, stored length, version and delta depth as 8 bytes little-endian
-/// each, then the base's 32 bytes, zeros for a whole blob.
+/// each, then the base's 32 bytes, zeros for a whole blob. A tombstone's depth is [[REDACTED_DEPTH]].
 priv const BLOB_WIDTH: u64 = 64
+
+/// The depth a tombstone is kept under: no delta chain is this deep ([[MAX_DELTA_DEPTH]]).
+priv const REDACTED_DEPTH: u64 = 0xffff_ffff_ffff_ffff
 
 /// The key the table keeps its mark under. Every lookup of a blob refuses it.
 priv fn mark_key() -> Vec<u8> { [0u8 for _ in 0..32] }
@@ -28,14 +31,16 @@ priv fn entry_bytes(e: PackEntry) -> std.bytes.Bytes requires e.base.is_empty() 
     b.push_u64_le(e.offset)
     b.push_u64_le(e.len)
     b.push_u64_le(e.seq)
-    b.push_u64_le(e.depth)
+    b.push_u64_le(if e.redacted { REDACTED_DEPTH } else { e.depth })
     if e.base.is_empty() { for _ in 0..32 { b.push_byte(0) } } else { push_raw_id(mut b, e.base) }
     b
 }
 
 priv fn entry_of(v: [u8]) -> PackEntry requires v.len() == BLOB_WIDTH {
     let base = if all_zero(v[32..64]) { "" } else { Id.from_raw(v[32..64]).hex() }
-    PackEntry { offset: std.bytes.load_u64_le(v, 0), len: std.bytes.load_u64_le(v, 8), seq: std.bytes.load_u64_le(v, 16), depth: std.bytes.load_u64_le(v, 24), base }
+    let depth = std.bytes.load_u64_le(v, 24)
+    let redacted = depth == REDACTED_DEPTH
+    PackEntry { offset: std.bytes.load_u64_le(v, 0), len: std.bytes.load_u64_le(v, 8), seq: std.bytes.load_u64_le(v, 16), depth: if redacted { 0 } else { depth }, base, redacted }
 }
 
 /// The entry `t` keeps for blob `id`, if any.
@@ -128,7 +133,7 @@ priv fn scan_pack(pack: std.os.Fd, mut t: scion.table.IdTable, from: u64, last: 
         let .Some(h) = read_pack_header(std.sys.Fs.read_exact_at(pack, at, std.num.min(PACK_HEADER_V1, size - at))?) else { break }
         if size - at - h.size < h.len { break }
         let depth = if h.base.is_empty() { 0 } else { ((blob_entry(t, h.base)?) ?? PackEntry { offset: 0, len: 0, base: "", depth: 0 }).depth + 1 }
-        keep_entry(mut t, h.id, PackEntry { offset: at + h.size, len: h.len, base: h.base.clone(), depth, seq: h.seq })?
+        keep_entry(mut t, h.id, PackEntry { offset: at + h.size, len: h.len, base: h.base.clone(), depth, seq: h.seq, redacted: h.redacted })?
         start = at
         at = at + h.size + h.len
     }

@@ -156,14 +156,16 @@ test "a log in PostgreSQL keeps working beside its format mark, and is refused o
         provide { LogStore.Pg(TEST_PG, repo) } {
             provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } { lost_disk_comes_back("/r")? }
         }
-        let _ = mark_format(repo, 2)?
+        let _ = mark_format(repo, NEWEST_FORMAT)?
+        provide { LogStore.Pg(TEST_PG, repo) } { assert LogStore.read_from(0)?.len() > 0 }
+        let _ = mark_format(repo, NEWEST_FORMAT + 1)?
         let why = try {
             provide { LogStore.Pg(TEST_PG, repo) } { "" }
         } catch {
             Unsupported { found, supported } => "$found:$supported",
             _ => ?,
         }
-        assert why == "scion repository format 2:1"
+        assert why == "scion repository format 3:2"
     }
 }
 

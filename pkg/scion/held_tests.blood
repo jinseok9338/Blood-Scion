@@ -28,7 +28,8 @@ test "a new repository gets this build's format file, and only formats it reads 
         assert std.sys.Fs.read("/h/$FORMAT_FILE")? == std.bytes.of_str(format_line(FORMAT))
         assert !std.sys.Fs.exists("/h/$FORMAT_FILE.new")?
         assert format_answer(format_line(FORMAT))? == "/f"
-        assert format_answer(format_line(FORMAT + 1))? == "unsupported:${format_line(FORMAT + 1).trim()}"
+        assert format_answer(format_line(NEWEST_FORMAT))? == "/f"
+        assert format_answer(format_line(NEWEST_FORMAT + 1))? == "unsupported:${format_line(NEWEST_FORMAT + 1).trim()}"
         assert format_answer("nonsense")? == "unsupported:nonsense"
     }
 }

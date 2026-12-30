@@ -19,9 +19,13 @@ pub struct AlreadyOpen {
 /// Where [[scion.repack]] writes the new pack before it replaces `blobs.pack`.
 pub const REPACK_FILE: str = "blobs.pack.repack"
 
-/// The format this build writes and the newest it reads. Raise it in the change that alters how
-/// log or pack records are written; every older format stays readable.
+/// The format this build writes. Raise it in the change that alters how log or pack records are
+/// written; every older format stays readable.
 pub const FORMAT: u64 = 1
+/// The newest format this build reads. Format 2 is format 1 with redaction tombstones in the pack
+/// (`scion.tombstone_record`): whatever writes the first one raises the repository to 2, so a
+/// build that cannot honour them refuses the repository instead of serving or cutting it.
+pub const NEWEST_FORMAT: u64 = 2
 /// The file in the repository directory that names its format.
 pub const FORMAT_FILE: str = "format"
 
