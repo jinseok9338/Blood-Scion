@@ -1,0 +1,4 @@
+pack_bytes 523831
+log_bytes 699013
+peak_kb 16652
+index_kb 2740
