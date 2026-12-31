@@ -65,3 +65,11 @@ priv fn from_checkpoint(held: bloodline.held.Writable, log: std.os.Fd, size: u64
     let (index, end, count) = replay(log, c.log_end, c.count, size, move index, REPLAY_CHUNK)?
     (index, Opened { end, count, gen: c.gen })
 }
+
+/// Log tails cut off after power cuts, kept beside the log for anyone checking the disk. Never deleted here.
+pub fn torn_tails(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { return [] }
+    let out = [std.path.join(dir, e.name) for e in std.sys.Fs.list(dir)? if (e.name.starts_with("log.torn.") || e.name.starts_with("blobs.pack.torn."))]
+    out.sort()
+    out
+}

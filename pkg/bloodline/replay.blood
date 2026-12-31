@@ -42,3 +42,13 @@ priv fn replay(log: std.os.Fd, start: u64, start_count: u64, size: u64, move ind
     }
     (index, at, count)
 }
+
+/// A record as the log holds it: its length, the BLAKE3 of its JSON, then the JSON, as [[replay]] reads it.
+priv fn encode_record(e: Entry) -> std.bytes.Bytes {
+    let body = std.bytes.of_str(e.encode())
+    let out = std.bytes.Bytes.with_capacity(HEADER + body.len())
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(std.hash.blake3(body))
+    out.push_bytes(body)
+    out
+}
