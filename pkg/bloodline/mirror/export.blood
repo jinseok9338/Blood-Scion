@@ -1,14 +1,19 @@
-/// One-way export of the git mirror into a bare git repository. Each export adds one pack of the
-/// objects main's commits after the exported position need that no earlier pack holds, then its
-/// index, and only then moves `refs/heads/main`: the ref is how far the export got, so a cut
-/// leaves it naming a whole pack. The packs are disjoint, so a fetch may send them one after
-/// another under one head; the export then names its head in [[DISJOINT_FILE]].
+/// One-way export of the git mirror into a bare git repository. Each pack holds the objects main's
+/// commits after the exported position need that no earlier pack holds, at most about
+/// [[EXPORT_OBJECTS]] of them, so an export's memory does not grow with history: a longer run of
+/// positions goes in several packs. Each pack is written, then its index, and only then
+/// `refs/heads/main` moves: the ref is how far the export got, so a cut leaves it naming a whole
+/// pack. The packs are disjoint, so a fetch may send them one after another under one head; the
+/// export then names its head in [[DISJOINT_FILE]].
 namespace bloodline
 
 /// Bytes the export gathers before it writes them to the pack.
 priv const EXPORT_BUFFER: u64 = 1_048_576
 /// Most deltas an object is rebuilt through, as git's default `--depth`.
 priv const DELTA_DEPTH: u64 = 50
+/// Objects after which a pack takes no further position: a pack holds at most this many and the
+/// objects of one position more.
+pub const EXPORT_OBJECTS: u64 = 262_144
 
 /// The export directory's `refs/heads/main` names a commit the mirror does not hold: another
 /// history, or another generation of this one, was exported there.
@@ -87,26 +92,32 @@ pub fn GitExport.open(dir: str, m: GitMirror) -> GitExport needs { std.sys.Fs } 
 /// The main position the export's `refs/heads/main` names.
 pub fn GitExport.at(e: GitExport) -> u64 { e.at }
 
-/// Brings the mirror up to what reads see, then adds it to the export in `dir`.
-pub fn Repo.export_git(r: Repo, mut m: GitMirror, dir: str) -> Exported needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken, NotExported } {
+/// Brings the mirror up to what reads see, then adds it to the export in `dir`, in packs of about
+/// `most` objects each.
+pub fn Repo.export_git(r: Repo, mut m: GitMirror, dir: str, most: u64 = EXPORT_OBJECTS) -> Exported needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken, NotExported } requires most >= 1 {
     try {
         m.advance(r, r.shown())?
         let e = GitExport.open(dir, m)?
-        let start = e.at
-        r.export_from(m, mut e, start)?
+        let x = Exported { from: e.at, to: e.at, objects: 0, bytes: 0 }
+        while e.at < m.len() {
+            let start = e.at
+            let next = r.export_from(m, mut e, start, most)?
+            x = Exported { from: x.from, to: next.to, objects: x.objects + next.objects, bytes: x.bytes + next.bytes }
+        }
+        x
     } catch {
         Missing { name, .. } => fail Damaged { id: name.clone(), at: "a blob main holds is in no store" },
         _ => ?,
     }
 }
 
-/// Adds every main position the mirror holds after `start`, where the export stood, and moves
-/// its main to the last: the export ends exactly at the mirror's length, never before `start`.
-priv fn Repo.export_from(r: Repo, m: GitMirror, mut e: GitExport, start: u64) -> Exported needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires start == e.at && start <= m.len() ensures { x => e.at == m.len() && e.at >= start && x.from == start && x.to == e.at } {
-    let to = m.len()
-    if to == start { return Exported { from: start, to, objects: 0, bytes: 0 } }
+/// Adds one pack of the main positions the mirror holds after `start`, where the export stood, as
+/// many as fit in about `most` objects, and moves its main to the last: the export moves forward
+/// unless it already stood at the mirror's length, and never past it.
+pub fn Repo.export_from(r: Repo, m: GitMirror, mut e: GitExport, start: u64, most: u64) -> Exported needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires start == e.at && start <= m.len() && most >= 1 ensures { x => e.at <= m.len() && (e.at > start || start == m.len()) && x.from == start && x.to == e.at } {
+    if m.len() == start { return Exported { from: start, to: start, objects: 0, bytes: 0 } }
     let earlier = m.stored_packs(e.dir)?.filter { p => p.to <= start }
-    let wants = r.wants(m, start, to, earlier)?
+    let (wants, to) = r.wants(m, start, m.len(), earlier, most)?
     let head = m.commit(to)?
     let base = std.path.join(e.dir, "objects/pack/pack-${head.hex()}")
     let bytes: u64 = 0
@@ -127,11 +138,12 @@ priv fn Repo.export_from(r: Repo, m: GitMirror, mut e: GitExport, start: u64) ->
     Exported { from: start, to, objects: wants.len(), bytes }
 }
 
-/// What the pack of positions after `from` through `to` holds, each once and none that a pack of
-/// `earlier` holds: for each position the trees it wrote that the position before lacked, the
-/// blobs its changes put, and its commit. A path or directory may return to bytes an earlier
-/// export packed; a blob's git id is looked up only when there are earlier packs.
-priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64, earlier: [StoredPack]) -> Vec<Want> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires from < to && to <= m.len() ensures { w => bases_before(w) } {
+/// What the pack of positions after `from` holds, each once and none that a pack of `earlier`
+/// holds, and the position it ends at: no later than `to`, and the first at which it holds `most`
+/// objects. For each position, the trees it wrote that the position before lacked, the blobs its
+/// changes put, and its commit. A path or directory may return to bytes an earlier export packed;
+/// a blob's git id is looked up only when there are earlier packs.
+priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64, earlier: [StoredPack], most: u64) -> (Vec<Want>, u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires from < to && to <= m.len() ensures { w => bases_before(w.0) && w.1 > from && w.1 <= to } {
     let seen: Set<bloodline.git.Oid> = Set.new()
     let places: Map<bloodline.git.Oid, u64> = Map.new()
     let blobs: Set<str> = Set.new()
@@ -159,8 +171,9 @@ priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64, earlier: [StoredPa
         }
         let c = m.commit(pos)?
         if seen.insert(c) { out.push(.Stored { id: c, base: .None }) }
+        if out.len() >= most { return (out, pos) }
     }
-    out
+    (out, to)
 }
 
 /// Adds to `out` tree `now` and every tree under it that `was`, the same directory a position
