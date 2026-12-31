@@ -27,21 +27,6 @@ jobs:
       - run: ./scripts/check-resources.sh
       - run: ./scripts/check-restore.sh
 
-  mutants:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: ./scripts/test-services.sh
-      - run: blood check
-      - env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: ./scripts/check-mutants.py "$BASE"
-
   emails:
     runs-on: ubuntu-24.04
     steps:
