@@ -38,6 +38,22 @@ case_export() {
   git verify-pack -v reused/.git/objects/pack/*.idx | grep -q '^chain length = ' || fail "the clone did not get the stored pack's deltas"
 }
 
+# A file and its directory going back to bytes an earlier export packed: each export packs only
+# what no earlier pack holds, so a clone gets the three stored packs together, each object once
+# (transfer.fsckObjects).
+case_export_return() {
+  git init -q src; mkdir src/d
+  for v in one two one; do
+    echo "$v" > src/d/x.txt; echo "$v" > src/top.txt; (cd src && commit "x is $v")
+    serve; import src; halt
+    "$bl" export repo repo/git.export > /dev/null
+  done
+  [ "$(ls repo/git.export/objects/pack | grep -c '\.pack$')" -eq 3 ] || fail "three exports did not add three packs"
+  line src > want; serve
+  g clone -q "$url" reused 2> clone.err || { cat clone.err; fail "a clone of packs holding bytes a path went back to was refused"; }
+  same_history reused want; same_objects src HEAD reused HEAD
+}
+
 # git clone, clone --depth 1 and --depth 2, fetch, fetch --deepen and --unshallow, and ls-remote,
 # with a read token: each has the commits plain git has for the same request. Requests without a
 # token, older protocols and pushes are refused.

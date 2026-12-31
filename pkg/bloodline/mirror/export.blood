@@ -1,6 +1,8 @@
 /// One-way export of the git mirror into a bare git repository. Each export adds one pack of the
-/// objects main's commits after the exported position need, then its index, and only then moves
-/// `refs/heads/main`: the ref is how far the export got, so a cut leaves it naming a whole pack.
+/// objects main's commits after the exported position need that no earlier pack holds, then its
+/// index, and only then moves `refs/heads/main`: the ref is how far the export got, so a cut
+/// leaves it naming a whole pack. The packs are disjoint, so a fetch may send them one after
+/// another under one head.
 namespace bloodline
 
 /// Bytes the export gathers before it writes them to the pack.
@@ -103,7 +105,7 @@ pub fn Repo.export_git(r: Repo, mut m: GitMirror, dir: str) -> Exported needs { 
 priv fn Repo.export_from(r: Repo, m: GitMirror, mut e: GitExport, start: u64) -> Exported needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires start == e.at && start <= m.len() ensures { x => e.at == m.len() && e.at >= start && x.from == start && x.to == e.at } {
     let to = m.len()
     if to == start { return Exported { from: start, to, objects: 0, bytes: 0 } }
-    let wants = r.wants(m, start, to)?
+    let wants = r.wants(m, start, to, m.stored_packs(e.dir)?.filter { p => p.to <= start })?
     let head = m.commit(to)?
     let base = std.path.join(e.dir, "objects/pack/pack-${head.hex()}")
     let bytes: u64 = 0
@@ -122,9 +124,11 @@ priv fn Repo.export_from(r: Repo, m: GitMirror, mut e: GitExport, start: u64) ->
     Exported { from: start, to, objects: wants.len(), bytes }
 }
 
-/// What the pack of positions after `from` through `to` holds, each once: for each position the
-/// trees it wrote that the position before lacked, the blobs its changes put, and its commit.
-priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64) -> Vec<Want> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires from < to && to <= m.len() ensures { w => bases_before(w) } {
+/// What the pack of positions after `from` through `to` holds, each once and none that a pack of
+/// `earlier` holds: for each position the trees it wrote that the position before lacked, the
+/// blobs its changes put, and its commit. A path or directory may return to bytes an earlier
+/// export packed; a blob's git id is looked up only when there are earlier packs.
+priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64, earlier: [StoredPack]) -> Vec<Want> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires from < to && to <= m.len() ensures { w => bases_before(w) } {
     let seen: Set<bloodline.git.Oid> = Set.new()
     let places: Map<bloodline.git.Oid, u64> = Map.new()
     let blobs: Set<str> = Set.new()
@@ -135,6 +139,7 @@ priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64) -> Vec<Want> needs
         let trees: Vec<(bloodline.git.Oid, Option<bloodline.git.Oid>)> = []
         m.walk_trees(old, m.tree(pos)?, mut seen, mut trees)?
         for (t, was) in trees {
+            if held(earlier, t)? { continue }
             let base: Option<u64> = if was is .Some(w) { places.lookup(w) } else { .None }
             places.insert(t, out.len())
             out.push(.Stored { id: t, base })
@@ -144,6 +149,7 @@ priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64) -> Vec<Want> needs
             if ch.blob.is_empty() || ch.kind is .Some(.Gitlink { .. }) { continue }
             if !is_id(ch.blob) { fail Broken { kind: .CorruptLog, detail: "a main changeset names blob ${ch.blob}" } }
             if r.redacted(ch.blob)? || !blobs.insert(ch.blob.clone()) { continue }
+            if !earlier.is_empty() && m.blob_at(pos, ch.path)? is .Some(id) && held(earlier, id)? { continue }
             let base = paths.lookup(ch.path)
             paths.insert(ch.path.clone(), out.len())
             out.push(.Blob { id: ch.blob.clone(), base })
@@ -152,6 +158,12 @@ priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64) -> Vec<Want> needs
         if seen.insert(c) { out.push(.Stored { id: c, base: .None }) }
     }
     out
+}
+
+/// Whether a pack of `packs` holds `id`, read from each index a few ids at a time.
+priv fn held(packs: [StoredPack], id: bloodline.git.Oid) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for p in packs { if p.holds(id)? { return true } }
+    false
 }
 
 /// Adds to `out` tree `now` and every tree under it that `was`, the same directory a position
