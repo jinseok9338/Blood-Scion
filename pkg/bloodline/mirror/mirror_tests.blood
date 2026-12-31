@@ -110,7 +110,7 @@ test "a damaged checkpoint falls back to the other slot, and one that main does 
     }
 }
 
-test "a gitlink, a deletion and a redacted blob put no entry, and a symlink keeps its kind" {
+test "a deletion and a redacted blob put no entry, a gitlink puts its commit, and a symlink keeps its kind" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let secret = {
             let r = Repo.open("/r")?
@@ -124,7 +124,7 @@ test "a gitlink, a deletion and a redacted blob put no entry, and a symlink keep
         let gitlink = Change { path: "g", kind: .Some(.Gitlink { commit: FIRST_COMMIT }) }
         let puts = git_puts(r, [step_change(r, "x", "", false, false)?, link, Change { path: "s", blob: secret }, gitlink, step_change(r, "e", "run", true, false)?])?
         assert [p.path.clone() for p in puts] == ["e", "g", "l", "s", "x"]
-        assert puts[0].entry == .Some((bloodline.git.Mode.Exec, text_oid("run"))) && puts[1].entry.is_none()
+        assert puts[0].entry == .Some((bloodline.git.Mode.Exec, text_oid("run"))) && puts[1].entry == .Some((bloodline.git.Mode.Gitlink, bloodline.git.Oid.parse(FIRST_COMMIT)))
         assert puts[2].entry == .Some((bloodline.git.Mode.Symlink, text_oid("t"))) && puts[3].entry.is_none() && puts[4].entry.is_none()
     }
 }

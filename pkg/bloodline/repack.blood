@@ -109,7 +109,7 @@ priv fn chains_under(mut d: Derived, top: u64, mut out: Vec<(str, Vec<str>)>) ne
         let v = val / 2
         while v != 0 {
             let .Version { v: ver } = d.get(v)? else { fail Broken { kind: .CorruptDerived, at: v } }
-            if !ver.gone { blobs.push(ver.blob.hex()) }
+            if !ver.gone && ver.link is .None { blobs.push(ver.blob.hex()) }
             v = ver.prev
         }
         out.push((path, blobs))

@@ -141,3 +141,32 @@ test "a listing asked for in pages of any size is the whole listing" (seed: u64,
         assert listed_by(api, head, t.pick(whole.len() + 2) + 1)? == whole
     }
 }
+
+test "a clone leaves out a gitlink on main, so status does not see it deleted" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        seed(api, "README.md", "hello")?
+        let link = bloodline.Change { path: "sub", kind: .Some(.Gitlink { commit: std.text.repeat("a", 40) }) }
+        let _ = api.land(api.commit(bloodline.Changeset { parent: api.head()?, author: "t", message: "link", time: 1, changes: [link] }, .None)?, .None)?
+        clone(api, "/w")?
+        assert [f.path.clone() for f in load_state("/w")?.files] == ["README.md"]
+        assert !std.sys.Fs.exists("/w/sub")?
+        assert status("/w")?.is_empty()
+    }
+}
+
+test "a listed gitlink names a commit and no blob, and a listed file names a blob" {
+    let blob = std.text.repeat("b", 64)
+    let sha = std.text.repeat("a", 40)
+    let cases: Vec<(bloodline.File, bool)> = [
+        (bloodline.File { path: "f", blob: blob.clone() }, true),
+        (bloodline.File { path: "g", blob: "", gitlink: sha.clone() }, true),
+        (bloodline.File { path: "g", blob: blob.clone(), gitlink: sha.clone() }, false),
+        (bloodline.File { path: "g", blob: "", gitlink: "a" }, false),
+        (bloodline.File { path: "f", blob: "" }, false),
+    ]
+    for (f, ok) in cases {
+        let took = try { check_listed([f.clone()])?; true } catch { Refused { kind, .. } => kind != .CorruptBlob }
+        assert took == ok
+    }
+}

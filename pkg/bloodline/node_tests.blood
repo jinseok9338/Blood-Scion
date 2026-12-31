@@ -11,6 +11,7 @@ priv fn sample_nodes() -> Vec<Node> {
         Node.Version { v: Version { pos: 1_000_000, blob: blob_of("y"), exec: true, gone: false, prev: 12_345_678 } },
         Node.Version { v: Version { pos: 7, blob: Id.none(), exec: false, gone: true, prev: 99 } },
         Node.Version { v: Version { pos: 8, blob: Id.none(), exec: true, gone: true, prev: 0 } },
+        Node.Version { v: Version { pos: 9, blob: Id.none(), exec: false, gone: false, prev: 3, link: .Some(bloodline.git.Oid.parse(std.text.repeat("ab", 20))) } },
         Node.Cover { levels: [], runs: [], dirs: 0 },
         Node.Cover { levels: [2, 0, 0], runs: [20, 4_000, 1u64 << 50], dirs: 77 },
     ]
@@ -48,7 +49,7 @@ test "a path that is not UTF-8, or shares more than the path before it holds, is
 }
 
 test "a version with unknown flags or a varint past 64 bits is not a node" {
-    assert Node.decode([3u8, 1, 4, 0]) == .None
+    for flags in [5u8, 6, 7, 8] { assert Node.decode([3u8, 1, flags, 0]) == .None }
     assert Node.decode([3u8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2, 2, 0]) == .None
     assert Node.decode([3u8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1, 2, 0]) == .Some(Node.Version { v: Version { pos: std.u64.MAX, blob: Id.none(), exec: false, gone: true, prev: 0 } })
 }
@@ -75,6 +76,7 @@ priv fn drawn_node(mut t: std.Tape) -> Node {
             Node.Inner { kids: [t.pick_any() for _ in ks], lives: [t.pick_any() for _ in ks], keys: ks }
         },
         _ => {
+            if t.pick(4) == 0 { return Node.Version { v: Version { pos: t.pick_any(), blob: Id.none(), exec: false, gone: false, prev: t.pick_any(), link: .Some(bloodline.git.Oid.of(.Commit, std.bytes.of_str("${t.pick_any()}"))) } } }
             let gone = t.bool()
             let blob = if gone { Id.none() } else { Id.parse(hex_id(std.bytes.of_str("${t.pick_any()}"))) }
             Node.Version { v: Version { pos: t.pick_any(), blob, exec: t.bool(), gone, prev: t.pick_any() } }

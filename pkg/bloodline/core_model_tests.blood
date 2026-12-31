@@ -1,7 +1,8 @@
 namespace bloodline
 
 /// One draft as the model sees it: written on main (`on` 0, at main position `base`) or on draft
-/// `on - 1`, setting `path` to `content` (0 deletes), and the main position it `landed` at (0: not yet).
+/// `on - 1`, setting `path` to `content` (0 deletes, [[MODEL_LINK]] puts a gitlink), and the main
+/// position it `landed` at (0: not yet).
 @derive(Copy, Eq, Hash, Show)
 priv struct MDraft {
     on: u8
@@ -11,7 +12,7 @@ priv struct MDraft {
     landed: u64
 }
 
-/// Main as two files: its length, each file's content (0: absent) and the position that last
+/// Main as two files: its length, each file's content (0: absent, a gitlink occupies its path as a file does) and the position that last
 /// changed it, and every draft so far.
 @derive(Eq, Hash, Show)
 priv struct MState {
@@ -30,7 +31,7 @@ priv enum MAct {
 
 /// Pushrebase on two files, stated without the index: a stack lands when no file it changes
 /// moved on main since its base, other than by its own landed drafts, and it deletes only live
-/// files. Landing appends one position per unlanded draft. A restart changes nothing.
+/// files, a gitlink counting as one. Landing appends one position per unlanded draft. A restart changes nothing.
 @derive(Copy)
 priv struct CoreModel {
     max_drafts: u64
@@ -38,9 +39,17 @@ priv struct CoreModel {
 
 priv fn model_path(p: u8) -> str { if p == 0 { "a" } else { "b" } }
 
+/// The content that is a gitlink: it has no blob, yet its path is not empty.
+priv const MODEL_LINK: u8 = 3
+
 priv fn model_bytes(content: u8) -> Vec<u8> { std.bytes.of_str("c$content") }
 
-priv fn model_blob(content: u8) -> str { if content == 0 { "" } else { hex_id(model_bytes(content)) } }
+priv fn model_blob(content: u8) -> str { if content == 0 || content == MODEL_LINK { "" } else { hex_id(model_bytes(content)) } }
+
+priv fn model_change(path: u8, content: u8) -> Change {
+    if content == MODEL_LINK { return Change { path: model_path(path), kind: .Some(.Gitlink { commit: std.text.repeat("c", 40) }) } }
+    Change { path: model_path(path), blob: model_blob(content) }
+}
 
 /// The drafts from the oldest unlanded-or-landed ancestor of `k` down to `k`.
 priv fn model_chain(s: MState, k: u64) -> Vec<u64> {
@@ -88,7 +97,7 @@ impl verify.Model<MState, MAct> for CoreModel {
         if s.drafts.len() < m.max_drafts {
             for on in 0..s.drafts.len() + 1 {
                 for path in 0..2u64 {
-                    for content in 0..3u64 { out.push(MAct.Commit { on: on.to_u8(), path: path.to_u8(), content: content.to_u8() }) }
+                    for content in 0..MODEL_LINK.to_u64() + 1 { out.push(MAct.Commit { on: on.to_u8(), path: path.to_u8(), content: content.to_u8() }) }
                 }
             }
         }
@@ -118,7 +127,7 @@ priv fn observe_repo(r: Repo, made: [MDraft], ids: [str]) -> MState needs { std.
     for p in 0..2u64 {
         let f: Option<File> = try r.file_at("main", model_path(p.to_u8()))
         if f is .Some(f) {
-            s.files[p] = if f.blob == model_blob(1) { 1 } else if f.blob == model_blob(2) { 2 } else { 9 }
+            s.files[p] = if f.gitlink.len() == 40 && f.blob.is_empty() { MODEL_LINK } else if f.blob == model_blob(1) { 1 } else if f.blob == model_blob(2) { 2 } else { 9 }
         }
         let last = r.log(model_path(p.to_u8()), 1)?
         if !last.is_empty() { s.touched[p] = r.state.with { mut st => st.index.main_ids.find(last[0].id)? ?? 999 } }
@@ -140,7 +149,7 @@ priv fn observe_repo(r: Repo, made: [MDraft], ids: [str]) -> MState needs { std.
 /// The changeset a client sends for `Commit { on, path, content }` as its `n`th draft.
 priv fn model_changeset(head: str, ids: [str], n: u64, on: u8, path: u8, content: u8) -> Changeset {
     let parent = if on == 0 { head.clone() } else { ids[on.to_u64() - 1].clone() }
-    Changeset { parent, author: "m", message: "d$n", time: 1, changes: [Change { path: model_path(path), blob: model_blob(content) }] }
+    Changeset { parent, author: "m", message: "d$n", time: 1, changes: [model_change(path, content)] }
 }
 
 /// A repository on a fresh in-memory disk driven through `acts` from the start at every step,

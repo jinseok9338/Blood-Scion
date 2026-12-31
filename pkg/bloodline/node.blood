@@ -9,15 +9,17 @@ priv const INNER: u8 = 2
 priv const VERSION: u8 = 3
 priv const COVER: u8 = 4
 
-/// What main position `pos` did to one path: gave it `blob`, or deleted it when `gone` (then
-/// `blob` is [[Id.none]]). `prev` is the offset of the path's version before it, 0 for none.
-@derive(Copy, Eq, Show)
+/// What main position `pos` did to one path: gave it `blob`, put a gitlink to commit `link` there,
+/// or deleted it when `gone` (`blob` is [[Id.none]] for the last two). `prev` is the offset of the
+/// path's version before it, 0 for none.
+@derive(Eq, Show)
 pub struct Version {
     pub pos: u64
     pub blob: Id
     pub exec: bool
     pub gone: bool
     pub prev: u64
+    pub link: Option<bloodline.git.Oid> = .None
 }
 
 /// A node of the tree that maps every path main ever touched to its newest version.
@@ -59,8 +61,11 @@ pub fn Node.encode(n: Node) -> std.bytes.Bytes {
         .Version { v } => {
             out.push_byte(VERSION)
             push_uvar(mut out, v.pos)
-            out.push_byte((if v.exec { 1u8 } else { 0u8 }) + (if v.gone { 2u8 } else { 0u8 }))
-            if !v.gone { v.blob.push_raw(mut out) }
+            out.push_byte((if v.exec { 1u8 } else { 0u8 }) + (if v.gone { 2u8 } else { 0u8 }) + (if v.link is .Some(_) { 4u8 } else { 0u8 }))
+            match v.link {
+                .Some(c) => c.push_raw(mut out),
+                .None => if !v.gone { v.blob.push_raw(mut out) },
+            }
             push_uvar(mut out, v.prev)
         },
         .Cover { levels, runs, dirs } => {
@@ -124,6 +129,13 @@ priv fn read_keys(mut r: std.bytes.Reader, n: u64, mut nums: Vec<u64>, per: u64)
     .Some(keys)
 }
 
+/// Version `v` with the `prev` that ends `r`, or `.None` when `r` holds anything else.
+priv fn version_end(mut r: std.bytes.Reader, v: Version) -> Option<Node> {
+    let prev = read_uvar(mut r)?
+    if r.remaining() != 0 { return .None }
+    .Some(Node.Version { v: Version { prev, ..v } })
+}
+
 /// The node `body` holds, or `.None` when it is not one [[Node.encode]] wrote.
 pub fn Node.decode(body: [u8]) -> Option<Node> {
     let r = std.bytes.Reader.new(body)
@@ -131,7 +143,8 @@ pub fn Node.decode(body: [u8]) -> Option<Node> {
     let node = if kind == VERSION {
         let pos = read_uvar(mut r)?
         let flags = r.u8()?
-        if flags > 3 { return .None }
+        if flags > 4 { return .None }
+        if flags == 4 { return version_end(mut r, Version { pos, blob: Id.none(), exec: false, gone: false, prev: 0, link: .Some(bloodline.git.Oid.from_raw(r.take(20)?)) }) }
         let gone = flags >= 2
         let blob = if gone { Id.none() } else { Id.from_raw(r.take(32)?) }
         Node.Version { v: Version { pos, blob, exec: flags % 2 == 1, gone, prev: read_uvar(mut r)? } }

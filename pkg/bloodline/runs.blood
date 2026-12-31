@@ -147,8 +147,7 @@ pub fn Derived.list(mut d: Derived, top: u64, prefix: str, after: str, limit: u6
 priv fn files_of(mut d: Derived, runs: [u64], lo: str, hi: Option<str>, limit: u64, mut out: Vec<File>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires out.len() <= limit {
     let page = merged(mut d, runs, lo, hi, limit - out.len(), true)?
     for (path, val) in move page {
-        let v = version_node(mut d, val / 2)?
-        out.push(File { path, blob: v.blob.hex(), exec: v.exec })
+        if version_node(mut d, val / 2)?.file(path) is .Some(f) { out.push(f) }
     }
 }
 
@@ -179,10 +178,11 @@ pub fn Derived.grow_flips(mut d: Derived, top: u64, edits: Vec<Edit>, mut flips:
         } else {
             had = newest_in(mut d, c.runs, ch.path)? ?? 0
         }
-        let gone = ch.blob.is_empty()
+        let gone = !ch.keeps()
         if (had % 2 == 1) == gone { mine.push(Edit { pos: e.pos, change: Change { path: ch.path.clone(), blob: if gone { "" } else { "1" } } }) }
-        let blob = if gone { Id.none() } else { Id.parse(ch.blob) }
-        let v = d.put(Node.Version { v: Version { pos: e.pos, blob, exec: ch.exec, gone, prev: had / 2 } })?
+        let link: Option<bloodline.git.Oid> = if ch.kind is .Some(.Gitlink { commit }) { .Some(bloodline.git.Oid.parse(commit)) } else { .None }
+        let blob = if ch.blob.is_empty() { Id.none() } else { Id.parse(ch.blob) }
+        let v = d.put(Node.Version { v: Version { pos: e.pos, blob, exec: ch.exec, gone, prev: had / 2, link } })?
         ks.push(ch.path.clone())
         vs.push(2 * v + (if gone { 0 } else { 1 }))
     }

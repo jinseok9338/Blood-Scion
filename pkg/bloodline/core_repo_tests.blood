@@ -7,7 +7,7 @@ priv fn repo_step(r: Repo, mut ids: Vec<str>, mut made: Vec<MDraft>, a: MAct)
 {
     match a {
         MAct.Commit { on, path, content } => {
-            if content > 0 { let _ = r.put_blob(model_bytes(content), "")? }
+            if !model_blob(content).is_empty() { let _ = r.put_blob(model_bytes(content), "")? }
             ids.push(r.commit(model_changeset(r.head(), ids, made.len(), on, path, content))?)
             made.push(MDraft { on, base: 0, path, content, landed: 0 })
         },

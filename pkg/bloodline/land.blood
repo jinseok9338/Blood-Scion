@@ -48,7 +48,7 @@ priv fn plan_landing(mut s: State, id: str) -> bloodline.order.Planned<Vec<Chang
         for ch in draft.changes {
             let last = head_last(mut s, ch.path)?
             let live = st.over.get_cloned(ch.path) ?? last.live
-            let keep = !ch.blob.is_empty()
+            let keep = ch.keeps()
             if (last.pos > c.base && !own.contains(last.pos)) || (!keep && !live) { clash.push(ch.path.clone()) }
             if keep != live { shift_under(mut st.under, ch.path, if keep { 1 } else { -1 }) }
             if keep && !live { let _ = added.insert(ch.path.clone()) }
@@ -56,7 +56,7 @@ priv fn plan_landing(mut s: State, id: str) -> bloodline.order.Planned<Vec<Chang
             st.over.insert(ch.path.clone(), keep)
         }
         for ch in draft.changes {
-            if ch.blob.is_empty() { continue }
+            if !ch.keeps() { continue }
             if added.contains(ch.path) { shift_folded(mut st.folded, ch.path, 1) }
             let blocked = head_under(mut s, ch.path)? + (st.under.get_cloned(ch.path) ?? 0) > 0
             for dir in dirs_above(ch.path) {

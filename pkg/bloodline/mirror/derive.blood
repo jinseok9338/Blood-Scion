@@ -2,8 +2,8 @@
 namespace bloodline
 
 /// What `changes` do to their paths in git, by path: a file, an executable or a symlink takes the
-/// git id of its blob's bytes. A deletion removes the path, and so does a gitlink, which main does
-/// not hold as a path, and a redacted blob, which this generation derives without.
+/// git id of its blob's bytes, and a gitlink its commit. A deletion removes the path, and so does a
+/// redacted blob, which this generation derives without.
 priv fn git_puts(r: Repo, changes: [Change]) -> Vec<GitPut> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } ensures { p => puts_in_order(p) } {
     let sorted = changes.to_vec()
     sorted.sort_by { a, b => a.path.cmp(b.path) }
@@ -11,7 +11,7 @@ priv fn git_puts(r: Repo, changes: [Change]) -> Vec<GitPut> needs { std.sys.Fs, 
     for ch in sorted {
         if !out.is_empty() && !sorts_before(out[out.len() - 1].path, ch.path) { fail Broken { kind: .CorruptLog, detail: "a main changeset names ${ch.path} twice" } }
         let mode: bloodline.git.Mode = match ch.kind { .Some(.Symlink) => .Symlink, _ => if ch.exec { .Exec } else { .File } }
-        let entry: Option<(bloodline.git.Mode, bloodline.git.Oid)> = if ch.blob.is_empty() || ch.kind is .Some(.Gitlink { .. }) { .None } else {
+        let entry: Option<(bloodline.git.Mode, bloodline.git.Oid)> = if ch.kind is .Some(.Gitlink { commit }) { .Some((.Gitlink, bloodline.git.Oid.parse(commit))) } else if ch.blob.is_empty() { .None } else {
             try { .Some((mode, bloodline.git.Oid.of(.Blob, r.get_blob(ch.blob)?))) } catch {
                 Missing { kind: .Redacted, .. } => .None,
                 Invalid { .. } => fail Broken { kind: .CorruptLog, detail: "a main changeset names blob ${ch.blob}" },
