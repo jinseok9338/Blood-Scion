@@ -43,7 +43,7 @@ test "a fetch acknowledges haves on main, says NAK when it knows none, and repor
             (["want $c3", "have $other", "have $c1"], "0014acknowledgments\n0031ACK $c1\n000aready\n0001000dpackfile\n"),
             (["want $c3", "have $other"], "0014acknowledgments\n0008NAK\n0000"),
             (["want $c3", "deepen 1", "done"], "0011shallow-info\n0035shallow $c3\n0001000dpackfile\n"),
-            (["want $c3", "shallow $c3", "deepen 2", "deepen-relative", "done"], "0011shallow-info\n0037unshallow $c3\n0001000dpackfile\n"),
+            (["want $c3", "shallow $c3", "deepen 2", "deepen-relative", "done"], "0011shallow-info\n0035shallow $c1\n0037unshallow $c3\n0001000dpackfile\n"),
             (["want $c3", "done"], "000dpackfile\n"),
         ]
         for (args, want) in cases {
