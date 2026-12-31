@@ -16,7 +16,7 @@ pub enum Command {
         @cli.Command(positional: true, help: "Folder that holds the repository")
         dir: str,
     },
-    /// Adds main's git history to the bare git repository `out`, made if needed: one pack of what is new since the last export, then refs/heads/main. Stop the server first.
+    /// Adds main's git history to the bare git repository `out`, made if needed: packs of at most about 262,144 objects of what is new since the last export, each followed by refs/heads/main. Stop the server first.
     Export {
         @cli.Command(positional: true, help: "Folder that holds the repository")
         dir: str,

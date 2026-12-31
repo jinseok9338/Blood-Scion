@@ -207,3 +207,26 @@ test "an export after a file and a directory return to bytes an earlier export p
         assert same_set(all, reaches(m, 3)?)
     }
 }
+
+test "an export of at most a few objects a pack writes disjoint packs that one after another hold every object once and end at main" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        let x = r.export_git(mut m, "/x", 6)?
+        let packs = m.stored_packs("/x")?
+        assert x.from == 0 && x.to == 4 && packs.len() == 3 && m.disjoint_through("/x", packs)? == 4
+        let all: Vec<str> = []
+        let at: u64 = 0
+        for p in packs {
+            let ids: Vec<str> = pack_ids(p.pack[0..p.pack.len() - 5])? ?? []
+            assert p.from == at && ids.len() == p.count && ids.len() <= 6 + 9
+            at = p.to
+            all.append_move(ids)
+        }
+        assert at == 4 && x.objects == all.len() && same_set(all, reaches(m, 4)?)
+        assert std.sys.Fs.read_text("/x/refs/heads/main")? == "${STEP_COMMITS[3]}\n" && std.sys.Fs.read_text("/x/$DISJOINT_FILE")? == "${STEP_COMMITS[3]}\n"
+    }
+}
