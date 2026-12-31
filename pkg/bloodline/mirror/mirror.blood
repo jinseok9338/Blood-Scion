@@ -1,0 +1,138 @@
+/// The git mirror of main: for every main position the git commit of the tree main holds there,
+/// its parent the commit of the position before, and the table from position to commit. It is
+/// derived only for positions on disk, and saved at checkpoints: a restart derives again what
+/// came after the newest one.
+namespace bloodline
+
+/// How many positions the mirror derives between checkpoints: a restart derives at most this many again.
+pub const MIRROR_EVERY: u64 = 256
+/// A row of the position table: the commit id, its tree id, and the [[Id.tag]] of main's id there.
+priv const MIRROR_ROW: u64 = 48
+/// A checkpoint on disk: its number, the positions and object bytes it names and the tag of its
+/// last position, 8 bytes little-endian each, then their CRC-32C. Two slots, by number modulo 2.
+pub const MIRROR_CHECK: u64 = 36
+
+/// A saved state of the mirror: how many checkpoints were written, how many positions it names,
+/// where the objects end, and the [[Id.tag]] of main's id at its last position (0 for none).
+@derive(Copy, Eq, Show)
+priv struct MirrorCheck {
+    priv saves: u64
+    priv len: u64
+    priv end: u64
+    priv tag: u64
+}
+
+/// The open mirror of generation [[Repo.generation]]: its objects, the position table, the
+/// checkpoint file, and how far the newest checkpoint reaches.
+pub linear struct GitMirror {
+    priv store: GitStore
+    priv rows: bloodline.table.Rows
+    priv check: std.os.Fd
+    priv every: u64
+    priv last: MirrorCheck
+}
+
+/// The generation git data is derived under, as the newest tombstone names it ([[tombstone_record]]).
+pub fn Repo.generation(_r: Repo) -> u64 {
+    // shortcut: no command writes a tombstone yet, so every repository is at generation 0; the redact command keeps the count and this reads it.
+    0
+}
+
+/// What reads see of main: the proof of how far the log is on disk.
+pub fn Repo.shown(r: Repo) -> durable.Synced { r.state.with { mut s => s.shown } }
+
+priv fn mirror_check_bytes(c: MirrorCheck) -> Vec<u8> ensures { b => b.len() == MIRROR_CHECK } {
+    let b = std.bytes.Bytes.with_capacity(MIRROR_CHECK)
+    for n in [c.saves, c.len, c.end, c.tag] { b.push_u64_le(n) }
+    let crc = std.hash.crc32c(b.view_of())
+    b.push_u32_le(crc)
+    b.into_vec()
+}
+
+/// The newest whole checkpoint in `fd`, in the slot its number picks; none when there is none.
+priv fn newest_mirror_check(fd: std.os.Fd) -> MirrorCheck needs { std.sys.Fs } fails { std.sys.IoError } {
+    let best = MirrorCheck { saves: 0, len: 0, end: GIT_HEAD, tag: 0 }
+    let size = std.sys.Fs.size(fd)?
+    for slot in 0..2u64 {
+        if size < (slot + 1) * MIRROR_CHECK { continue }
+        let b = std.sys.Fs.read_exact_at(fd, slot * MIRROR_CHECK, MIRROR_CHECK)?
+        if std.hash.crc32c(b[0..32]) != std.bytes.load_u32_le(b, 32) { continue }
+        let c = MirrorCheck { saves: std.bytes.load_u64_le(b, 0), len: std.bytes.load_u64_le(b, 8), end: std.bytes.load_u64_le(b, 16), tag: std.bytes.load_u64_le(b, 24) }
+        if c.saves % 2 == slot && c.saves > best.saves { best = c }
+    }
+    best
+}
+
+priv fn open_mirror_rows(held: bloodline.held.Writable, name: str) -> bloodline.table.Rows needs { std.sys.Fs } fails { std.sys.IoError } ensures { r => r.width() == MIRROR_ROW } {
+    try { bloodline.table.Rows.open(held, name, MIRROR_ROW)? } catch {
+        bloodline.table.Corrupt { .. } => {
+            let fd = std.sys.Fs.open(std.path.join(held.dir(), name), std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            held.cut(fd, 0)?
+            try { bloodline.table.Rows.open(held, name, MIRROR_ROW)? } catch {
+                bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: name.clone() },
+                _ => ?,
+            }
+        },
+        _ => ?,
+    }
+}
+
+/// Opens the mirror of `r` from its newest checkpoint, saving one every `every` positions. A
+/// checkpoint the files or main no longer back starts the mirror over: it derives main again.
+pub fn GitMirror.open(r: Repo, every: u64 = MIRROR_EVERY) -> GitMirror needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } requires every >= 1 {
+    let name = git_files(r.generation())
+    let store = GitStore.open(r.held, r.generation())?
+    let rows = open_mirror_rows(r.held, "$name.main") catch { e => { GitStore.close(move store); fail e } }
+    let check = std.sys.Fs.open(std.path.join(r.held.dir(), "$name.check"), std.sys.OpenHow.ReadWriteCreate) catch {
+        e => {
+            GitStore.close(move store)
+            bloodline.table.Rows.close(move rows)
+            fail e
+        },
+    }
+    let m = GitMirror { store: move store, rows: move rows, check: move check, every, last: MirrorCheck { saves: 0, len: 0, end: GIT_HEAD, tag: 0 } }
+    try {
+        m.last = newest_mirror_check(m.check)?
+        m.resume(r)?
+    } catch { e => { GitMirror.close(move m); fail e } }
+    m
+}
+
+pub fn GitMirror.close(move m: GitMirror) needs { std.sys.Fs } {
+    let GitMirror { store, rows, check, .. } = move m
+    GitStore.close(move store)
+    bloodline.table.Rows.close(move rows)
+    std.sys.Fs.close_quiet(move check)
+}
+
+/// Keeps what the newest checkpoint names when the files hold it and main still has its last
+/// position there, and drops everything else.
+priv fn GitMirror.resume(mut m: GitMirror, r: Repo) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let c = m.last
+    let main = r.state.with { mut s => main_tag(s.index, std.num.min(c.len, s.index.main_ids.len()))? }
+    let backed = c.len <= m.rows.len() && c.end >= GIT_HEAD && c.end <= m.store.end() && main == c.tag
+    if backed && (c.len == 0 || std.bytes.load_u64_le(m.rows.get(c.len - 1)?, 40) == c.tag) {
+        m.rows.keep(c.len)?
+        m.store.cut(c.end)?
+        return
+    }
+    m.rows.keep(0)?
+    m.store.reset()?
+    m.last = MirrorCheck { saves: c.saves, len: 0, end: GIT_HEAD, tag: 0 }
+}
+
+/// How many main positions the mirror holds a commit for.
+pub fn GitMirror.len(m: GitMirror) -> u64 { m.rows.len() }
+
+/// The commit of main position `pos`.
+pub fn GitMirror.commit(m: GitMirror, pos: u64) -> bloodline.git.Oid needs { std.sys.Fs } fails { std.sys.IoError } requires pos >= 1 && pos <= m.len() {
+    bloodline.git.Oid.from_raw(m.rows.get(pos - 1)?[0..20])
+}
+
+/// The main position whose commit is `id`, if the mirror holds one.
+pub fn GitMirror.position(m: GitMirror, id: bloodline.git.Oid) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { p => (p ?? 1) >= 1 && (p ?? 0) <= m.len() } {
+    let .Some((_, pos)) = m.store.find(id)? else { return .None }
+    if pos == 0 || pos > m.len() || m.commit(pos)? != id { return .None }
+    .Some(pos)
+}

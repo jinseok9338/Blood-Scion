@@ -16,6 +16,20 @@ test "an object put twice is stored once and reads back as its kind and body" {
     }
 }
 
+test "a position kept with an object is found with it, and a later put names a new one" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let g = GitStore.open(writable("/r")?, 0)?
+        defer GitStore.close(move g)
+        let id = g.put(.Commit, std.bytes.of_str("c"), 7)?
+        let (at, pos) = g.find(id)? ?? (0, 0)
+        assert at == GIT_HEAD && pos == 7
+        let _ = g.put(.Commit, std.bytes.of_str("c"), 0)?
+        assert g.find(id)? == .Some((GIT_HEAD, 7))
+        let _ = g.put(.Commit, std.bytes.of_str("c"), 9)?
+        assert g.find(id)? == .Some((GIT_HEAD, 9))
+    }
+}
+
 test "objects past a cut are not found though the table still names them, and are written again" {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
         let g = GitStore.open(writable("/r")?, 0)?

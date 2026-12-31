@@ -66,6 +66,15 @@ pub fn GitStore.close(move g: GitStore) needs { std.sys.Fs } {
     bloodline.table.IdTable.close(move ids)
 }
 
+/// Drops every object.
+pub fn GitStore.reset(mut g: GitStore) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } ensures { _ => g.end() == GIT_HEAD } {
+    g.held.cut(g.fd, 0)?
+    let _ = write_all_at(g.fd, 0, git_head(g.gen).view_of())?
+    let ids = open_git_ids(g.held, "${git_files(g.gen)}.ids", true)?
+    bloodline.table.IdTable.close(std.mem.replace(mut g.ids, move ids))
+    g.end = GIT_HEAD
+}
+
 /// Where the next object goes.
 pub fn GitStore.end(g: GitStore) -> u64 { g.end }
 
@@ -137,4 +146,18 @@ pub fn GitStore.put(mut g: GitStore, k: bloodline.git.Kind, body: [u8], pos: u64
         _ => ?,
     }
     id
+}
+
+/// Orders the objects and their table on disk after the log `log` proves synced and the tables
+/// in `extra`, for a checkpoint that names them ([[bloodline.saved.put_roots]]).
+pub fn GitStore.order(mut g: GitStore, move log: bloodline.saved.LogSynced, move extra: Vec<bloodline.table.Ordered>) -> bloodline.saved.NodesOrdered needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ids = g.ids.order() catch {
+        e => {
+            for o in move extra { let _ = bloodline.table.spent(move o) }
+            bloodline.saved.unused(bloodline.saved.tables_ordered(move log, []))
+            fail e
+        },
+    }
+    extra.push(move ids)
+    bloodline.saved.order_nodes(g.fd, g.end, bloodline.saved.tables_ordered(move log, move extra))?
 }
