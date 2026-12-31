@@ -1,16 +1,52 @@
 /// What a changeset is, and which ones are well formed. No IO.
 namespace bloodline
 
-/// One file the changeset touches. An empty `blob` deletes the path.
+/// What a change puts at its path when it is not a regular file. A symlink points where its blob
+/// says. A gitlink is a git submodule: it names git commit `commit`, 40 lowercase hex, not a blob.
+@derive(Eq, Show, std.Json)
+pub enum Change.Kind { Symlink, Gitlink { commit: str } }
+
+/// One file the changeset touches. No `kind` is a regular file. An empty `blob` deletes the path,
+/// unless `kind` is a gitlink.
 @derive(std.Json)
 pub struct Change {
     pub path: str
     pub blob: str = ""
     pub exec: bool = false
+    @std.Json(omit_empty) pub kind: Option<Change.Kind> = .None
+}
+
+/// Who committed a changeset in git, written as `author` is, when, and in which time zone, as
+/// `author_tz` is.
+@derive(std.Json, Eq, Show)
+pub struct Committer {
+    pub name: str
+    pub time: u64
+    pub tz: str = ""
+}
+
+/// A header of a git commit that Bloodline does not model, such as `gpgsig`, kept verbatim.
+@derive(std.Json, Eq, Show)
+pub struct GitHeader {
+    pub name: str
+    pub value: str
+}
+
+/// The git commit an imported changeset was made from: its SHA-1, the parents dropped when its
+/// history was made a line, and its other headers in their order. `raw_message` is set only when
+/// the commit message was not UTF-8: its bytes in lowercase hex, `message` then shows it readably.
+@derive(std.Json, Eq, Show)
+pub struct GitOrigin {
+    pub sha: str
+    @std.Json(omit_empty) pub dropped: Vec<str> = []
+    @std.Json(omit_empty) pub headers: Vec<GitHeader> = []
+    @std.Json(omit_empty) pub raw_message: str = ""
 }
 
 /// Only the files that differ from `parent`. `parent` is "" for the empty root.
-/// `origin` is the draft a main changeset was rebased from.
+/// `origin` is the draft a main changeset was rebased from. `author_tz` is the author's time zone
+/// as git writes it, `+hhmm` or `-hhmm`, empty for `+0000`, so `-0000` stays apart. No `committer` means the author committed at `time` in
+/// `author_tz`. `git` is set only on changesets imported from git.
 @derive(std.Json)
 pub struct Changeset {
     pub parent: str
@@ -19,6 +55,9 @@ pub struct Changeset {
     pub time: u64
     pub changes: Vec<Change>
     pub origin: str = ""
+    @std.Json(omit_empty) pub author_tz: str = ""
+    @std.Json(omit_empty) pub committer: Option<Committer> = .None
+    @std.Json(omit_empty) pub git: Option<GitOrigin> = .None
 }
 
 /// Who wrote a log record, for the audit trail: the token's name, the person an agent acts for,
@@ -42,21 +81,12 @@ pub struct Entry {
     pub main: bool
     pub sets: Vec<Changeset> = []
     pub lands: Vec<str> = []
-    pub by: Option<Provenance> = .None
-}
-
-/// A record as written before `by`, so one without it keeps its bytes.
-@derive(std.Json)
-priv struct Unsigned {
-    pub main: bool
-    pub sets: Vec<Changeset>
-    pub lands: Vec<str>
+    @std.Json(omit_empty) pub by: Option<Provenance> = .None
 }
 
 /// The JSON a log record is written as: without a `by` field when no one is known.
 pub fn Entry.encode(e: Entry) -> str {
-    if e.by is .Some(_) { return std.json.encode(e) }
-    std.json.encode(Unsigned { main: e.main, sets: e.sets.clone(), lands: e.lands.clone() })
+    std.json.encode(e)
 }
 
 /// The SHA-256 of `bytes` in lowercase hex: a blob's id.
@@ -71,7 +101,8 @@ pub fn hex_id(bytes: [u8]) -> str ensures { r => is_id(r) } {
 pub fn Changeset.id(c: Changeset) -> str { hex_id(std.bytes.of_str(c.canonical())) }
 
 /// Version tag, then length-prefixed fields in a fixed order, with changes sorted by path.
-/// Changing this changes every id: bump the tag and keep the golden test honest.
+/// Changing this changes every id: bump the tag and keep the golden test honest. A changeset
+/// whose git fields are all unset encodes as it did before they were added, so its id stays.
 pub fn Changeset.canonical(c: Changeset) -> str {
     let out = "scion.changeset.v2\n"
     push_field(mut out, c.parent)
@@ -85,15 +116,62 @@ pub fn Changeset.canonical(c: Changeset) -> str {
     for ch in changes {
         push_field(mut out, ch.path)
         push_field(mut out, ch.blob)
-        push_field(mut out, if ch.exec { "1" } else { "0" })
+        push_field(mut out, ch.mode())
+        if ch.kind is .Some(.Gitlink { commit }) { push_field(mut out, commit) }
     }
+    if !c.is_plain() { push_git_fields(mut out, c) }
     out
+}
+
+/// A change's flag field: `0` or `1` for a regular file, as before kinds, and the kind's letter
+/// before it otherwise, which tells that a gitlink's commit follows.
+priv fn Change.mode(ch: Change) -> str ensures { r => ch.kind is .Some(_) || r == "0" || r == "1" } {
+    let exec = if ch.exec { "1" } else { "0" }
+    match ch.kind { .None => exec, .Some(.Symlink) => "l$exec", .Some(.Gitlink { .. }) => "g$exec" }
+}
+
+/// Whether the author zone is UTC and there is no committer or git origin: such a changeset
+/// encodes without the fields that hold them.
+pub fn Changeset.is_plain(c: Changeset) -> bool { c.author_tz.is_empty() && c.committer is .None && c.git is .None }
+
+/// After the changes: the author zone, then the committer and the git origin, each `0` when
+/// unset or `1` and its fields, lists after their length.
+priv fn push_git_fields(mut out: str, c: Changeset) {
+    push_field(mut out, c.author_tz)
+    match c.committer {
+        .None => push_field(mut out, "0"),
+        .Some(k) => {
+            push_field(mut out, "1")
+            push_field(mut out, k.name)
+            push_field(mut out, "${k.time}")
+            push_field(mut out, k.tz)
+        },
+    }
+    match c.git {
+        .None => push_field(mut out, "0"),
+        .Some(g) => {
+            push_field(mut out, "1")
+            push_field(mut out, g.sha)
+            push_field(mut out, "${g.dropped.len()}")
+            for p in g.dropped { push_field(mut out, p) }
+            push_field(mut out, "${g.headers.len()}")
+            for h in g.headers {
+                push_field(mut out, h.name)
+                push_field(mut out, h.value)
+            }
+            push_field(mut out, g.raw_message)
+        },
+    }
 }
 
 priv fn push_field(mut out: str, field: str) { out.push("${field.len()}:$field\n") }
 
-pub fn is_id(s: str) -> bool {
-    if s.len() != 64 { return false }
+pub fn is_id(s: str) -> bool { s.len() == 64 && is_lower_hex(s) }
+
+/// Whether `s` is a git object name: SHA-1 in 40 lowercase hex.
+pub fn is_git_sha(s: str) -> bool { s.len() == 40 && is_lower_hex(s) }
+
+priv fn is_lower_hex(s: str) -> bool {
     for i in 0..s.len() {
         let c = s.byte(i)
         if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
@@ -129,19 +207,73 @@ pub fn dirs_above(path: str) -> Vec<str> {
 pub const MAX_AUTHOR: u64 = 256
 /// The longest `message` a changeset may carry, in bytes.
 pub const MAX_MESSAGE: u64 = 65_536
+/// The most parents an imported changeset may list as dropped.
+pub const MAX_DROPPED: u64 = 1024
+/// The most bytes an imported changeset's git headers may hold, names and values together.
+pub const MAX_HEADERS: u64 = 1_048_576
+
+/// Whether `s` can be an author or committer: 1 to [[MAX_AUTHOR]] bytes without control characters.
+pub fn is_name(s: str) -> bool {
+    if s.is_empty() || s.len() > MAX_AUTHOR { return false }
+    for i in 0..s.len() { if s.byte(i) < 32 || s.byte(i) == 127 { return false } }
+    true
+}
+
+/// A symlink has a blob, a gitlink names a commit and has no blob, and neither is executable.
+pub fn Change.kind_fits(ch: Change) -> bool {
+    match ch.kind {
+        .None => true,
+        .Some(.Symlink) => !ch.blob.is_empty() && !ch.exec,
+        .Some(.Gitlink { commit }) => ch.blob.is_empty() && !ch.exec && is_git_sha(commit),
+    }
+}
 
 pub fn Changeset.check(c: Changeset) fails { Invalid } {
     if c.changes.is_empty() { fail Invalid { kind: .EmptyChangeset } }
-    if c.author.is_empty() || c.author.len() > MAX_AUTHOR { fail Invalid { kind: .BadAuthor } }
-    for i in 0..c.author.len() { if c.author.byte(i) < 32 || c.author.byte(i) == 127 { fail Invalid { kind: .BadAuthor } } }
+    if !is_name(c.author) { fail Invalid { kind: .BadAuthor } }
     if c.message.len() > MAX_MESSAGE { fail Invalid { kind: .LongMessage } }
     for ch in c.changes {
         if !is_safe_path(ch.path) { fail Invalid { kind: .BadPath, paths: [ch.path.clone()] } }
         if !ch.blob.is_empty() && !is_id(ch.blob) { fail Invalid { kind: .BadBlobId, paths: [ch.path.clone()] } }
+        if !ch.kind_fits() { fail Invalid { kind: .BadKind, paths: [ch.path.clone()] } }
     }
     let paths = [ch.path.clone() for ch in c.changes]
     paths.sort()
     for i in 1..paths.len() {
         if paths[i] == paths[i - 1] { fail Invalid { kind: .DuplicatePath, paths: [paths[i].clone()] } }
     }
+    c.check_git()?
+}
+
+/// Whether `tz` is a time zone as git writes it, other than `+0000`, which is left empty.
+priv fn fits_zone(tz: str) -> bool {
+    if tz.is_empty() { return true }
+    if tz.len() != 5 || tz == "+0000" || (tz.byte(0) != '+' && tz.byte(0) != '-') { return false }
+    for i in 1..5 { if tz.byte(i) < '0' || tz.byte(i) > '9' { return false } }
+    true
+}
+
+/// A header git writes itself, so an imported one may not repeat it, or one git could not read.
+priv fn is_header_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name == "tree" || name == "parent" || name == "author" || name == "committer" { return false }
+    for i in 0..name.len() { if name.byte(i) <= 32 || name.byte(i) >= 127 { return false } }
+    true
+}
+
+priv fn Changeset.check_git(c: Changeset) fails { Invalid } {
+    if !fits_zone(c.author_tz) { fail Invalid { kind: .BadZone } }
+    if c.committer is .Some(k) {
+        if !is_name(k.name) { fail Invalid { kind: .BadCommitter } }
+        if !fits_zone(k.tz) { fail Invalid { kind: .BadZone } }
+    }
+    let .Some(g) = c.git else { return }
+    if !is_git_sha(g.sha) || g.dropped.len() > MAX_DROPPED { fail Invalid { kind: .BadGitOrigin } }
+    for p in g.dropped { if !is_git_sha(p) { fail Invalid { kind: .BadGitOrigin } } }
+    let size: u64 = 0
+    for h in g.headers {
+        if !is_header_name(h.name) { fail Invalid { kind: .BadGitOrigin } }
+        size += h.name.len() + h.value.len()
+    }
+    if size > MAX_HEADERS { fail Invalid { kind: .BadGitOrigin } }
+    if g.raw_message.len() % 2 == 1 || g.raw_message.len() > 2 * MAX_MESSAGE || !is_lower_hex(g.raw_message) { fail Invalid { kind: .BadGitOrigin } }
 }
