@@ -1,0 +1,53 @@
+/// Environment pointers, such as `prod`: names that point at a main position and move by log
+/// records. No IO.
+namespace bloodline
+
+/// One move of an environment pointer: to `pos`, from `from` (0 on its first move), who moved it
+/// and why, and the log offset of its record.
+@derive(Eq, Show)
+pub struct Moved {
+    pub pos: u64
+    pub from: u64
+    pub by: Option<Provenance> = .None
+    pub why: str
+    pub at: u64
+}
+
+/// An environment pointer as a read finds it: the main position it points at.
+@derive(std.Json, Eq, Show)
+pub struct Pointer {
+    pub name: str
+    pub pos: u64
+}
+
+/// Where pointer `name` points, 0 when it never moved.
+priv fn pointer_at(x: Names, name: str) -> u64 {
+    let .Some(moves) = x.pointers.get_view(name) else { return 0 }
+    moves[moves.len() - 1].pos
+}
+
+/// Whether pointer `name` may move to `pos`: anywhere on its first move, then forward along main or
+/// back to a position it held before.
+priv fn may_move(x: Names, name: str, pos: u64) -> bool {
+    let .Some(moves) = x.pointers.get_view(name) else { return true }
+    if pos > moves[moves.len() - 1].pos { return true }
+    for m in moves { if m.pos == pos { return true } }
+    false
+}
+
+/// The moves of pointer `name` a read that sees the log before offset `end` finds, oldest first.
+pub fn Names.moves(x: Names, name: str, end: u64) -> Vec<Moved> {
+    let .Some(moves) = x.pointers.get_view(name) else { return [] }
+    [m.clone() for m in moves if (m.at < end)]
+}
+
+/// The pointers a read that sees the log before offset `end` finds, by name.
+pub fn Names.pointers(x: Names, end: u64) -> Vec<Pointer> {
+    let out: Vec<Pointer> = []
+    for k in x.pointers.keys_view() {
+        let moves = x.moves(k, end)
+        if !moves.is_empty() { out.push(Pointer { name: k.clone(), pos: moves[moves.len() - 1].pos }) }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}

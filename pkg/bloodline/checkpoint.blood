@@ -1,6 +1,6 @@
 /// Restart points. With each save of the derived roots the server writes down what its index held
 /// once the log up to some byte was folded in: main's length, the record count, the drafts not
-/// landed yet and the records that made the tags. A restart reads the newest whole one and folds in only the log after it.
+/// landed yet and the records that made the tags and pointers. A restart reads the newest whole one and folds in only the log after it.
 namespace bloodline
 
 /// One restart point. `gen` counts saves from 1; it picks the slot of [[CHECK_FILE]] and the
