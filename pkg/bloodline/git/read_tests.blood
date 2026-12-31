@@ -37,7 +37,7 @@ test "a person line splits into name, email, seconds and zone, or is not one" {
     for (line, want) in cases { assert Person.parse(line) == want }
 }
 
-test "a commit without a tree, author or committer, with two of one, or with a header that is not UTF-8 is not read" {
+test "a commit without a tree, author or committer, or with two of one, is not read" {
     let bad: Vec<Vec<u8>> = [
         std.bytes.of_str("author A <a> 1 +0000\ncommitter A <a> 1 +0000\n\nm"),
         std.bytes.of_str("tree c120b873c05e37863e3eb665030cca220a563956\ncommitter A <a> 1 +0000\n\nm"),
@@ -45,14 +45,15 @@ test "a commit without a tree, author or committer, with two of one, or with a h
         std.bytes.of_str("tree c120b873\nauthor A <a> 1 +0000\ncommitter A <a> 1 +0000\n\nm"),
         std.bytes.of_str("tree c120b873c05e37863e3eb665030cca220a563956\nauthor A <a> 1 +0000\nauthor A <a> 1 +0000\ncommitter A <a> 1 +0000\n\nm"),
     ]
-    let odd = std.bytes.of_str("tree c120b873c05e37863e3eb665030cca220a563956\nauthor A <a> 1 +0000\ncommitter A <a> 1 +0000\nx-")
-    odd.push(0xff)
-    odd.append_move(std.bytes.of_str("\n\nm"))
-    bad.push(odd)
     for body in bad { assert read_commit(body).is_none() }
 }
 
-test "a commit git would write differently reads back but is not exact" {
+test "a commit git would write differently, or with a header that is not UTF-8, reads back but is not exact" {
+    let odd = std.bytes.of_str("tree c120b873c05e37863e3eb665030cca220a563956\nauthor A <a> 1 +0000\ncommitter A <a> 1 +0000\nx-")
+    odd.push(0xff)
+    odd.append_move(std.bytes.of_str("\n\nm"))
+    let read = read_commit(odd) ?? fail std.Malformed { at: 0 }
+    assert !read.exact(odd) && read.commit.extra == [Header { key: "x-\u{fffd}", value: "" }]
     let cases = ["tree c120b873c05e37863e3eb665030cca220a563956\nauthor Ann<a@x> 5 +0100\ncommitter A <a> 1 +0000\n\nm", "tree c120b873c05e37863e3eb665030cca220a563956\nauthor A <a> 1 +0000\nx y\ncommitter A <a> 1 +0000\n\nm"]
     for text in cases {
         let r = read_commit(std.bytes.of_str(text)) ?? fail std.Malformed { at: 0 }

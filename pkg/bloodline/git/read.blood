@@ -37,8 +37,9 @@ pub fn Person.parse(line: str) -> Option<Person> {
 }
 
 /// The commit object whose body is `body`: headers until the first empty line, a line starting
-/// with a space continuing the header before it, then the message. `.None` without a tree, an
-/// author or a committer, with a header that is not UTF-8, or with a parent or tree that is no id.
+/// with a space continuing the header before it, then the message. A header that is not UTF-8
+/// reads with U+FFFD in place of its bad bytes, so the commit is not [[Read.exact]]. `.None`
+/// without a tree, an author or a committer, with two of one, or a parent or tree that is no id.
 pub fn read_commit(body: [u8]) -> Option<Read> {
     let tree: Option<Oid> = .None
     let parents: Vec<Oid> = []
@@ -48,8 +49,7 @@ pub fn read_commit(body: [u8]) -> Option<Read> {
     while at < body.len() && body[at] != '\n' {
         let end = at
         while end < body.len() && body[end] != '\n' { end += 1 }
-        let line: Option<str> = try { .Some(std.bytes.to_str(body[at..end])?) } catch { std.Malformed { .. } => .None }
-        let line = line?
+        let line = std.text.from_utf8_lossy(body[at..end])
         at = std.num.min(end + 1, body.len())
         if line.starts_with(" ") && !extra.is_empty() {
             let last = extra.len() - 1
