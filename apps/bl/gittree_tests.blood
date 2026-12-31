@@ -1,0 +1,58 @@
+namespace bl
+
+/// A stored tree entry: mode, space, name, NUL, then 20 bytes of id, each `fill`.
+priv fn entry_bytes(mode: str, name: str, fill: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$mode $name")
+    out.push_byte(0)
+    for _ in 0..20 { out.push_byte(fill) }
+    out.into_vec()
+}
+
+priv fn body_of(parts: [Vec<u8>]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for p in parts { out.push_bytes(p) }
+    out.into_vec()
+}
+
+test "a stored tree reads with each mode as written, such as 100664, and its names and ids" {
+    let body = body_of([entry_bytes("100664", "a", 0x11), entry_bytes("40000", "a.b", 0x22), entry_bytes("100755", "a0", 0xab)])
+    let got = raw_entries(body) ?? []
+    assert got.len() == 3
+    assert got[0] == RawEntry { mode: "100664", name: std.bytes.of_str("a"), id: std.text.repeat("11", 20) }
+    assert got[1].is_dir() && !got[0].is_dir() && got[2].id == std.text.repeat("ab", 20)
+    assert raw_entries([]) == .Some([])
+}
+
+test "a tree body that is cut short, has a mode that is not octal, an empty name, or entries out of git's order is refused" {
+    let whole = entry_bytes("100644", "x", 1)
+    let bad: Vec<Vec<u8>> = [
+        whole[0..whole.len() - 1].to_vec(),
+        entry_bytes("10064x", "x", 1),
+        entry_bytes("100644", "", 1),
+        body_of([entry_bytes("100644", "b", 1), entry_bytes("100644", "a", 1)]),
+        body_of([entry_bytes("100644", "a", 1), entry_bytes("100644", "a", 2)]),
+        body_of([entry_bytes("40000", "a", 1), entry_bytes("100644", "a.b", 1)]),
+    ]
+    for b in bad { assert raw_entries(b) is .None }
+}
+
+test "git's order puts a directory as if its name ended in a slash" {
+    let id = std.text.repeat("0", 40)
+    let rows: Vec<(str, str, str, str, i64)> = [
+        ("100644", "a", "100644", "a.b", -1),
+        ("40000", "a", "100644", "a.b", 1),
+        ("40000", "a", "100644", "a0", -1),
+        ("100644", "a", "40000", "a", -1),
+        ("100664", "a", "100644", "a", 0),
+        ("100644", "b", "100644", "a", 1),
+    ]
+    for (ma, a, mb, b, want) in rows {
+        assert git_order(RawEntry { mode: ma.clone(), name: std.bytes.of_str(a), id: id.clone() }, RawEntry { mode: mb.clone(), name: std.bytes.of_str(b), id: id.clone() }) == want
+    }
+}
+
+test "a regular file's mode reads as git reads it: executable when its owner may run it" {
+    let rows: Vec<(str, str)> = [("100644", "100644"), ("100664", "100644"), ("100600", "100644"), ("100755", "100755"), ("100775", "100755"), ("100744", "100755"), ("120000", "120000"), ("160000", "160000"), ("40000", "40000")]
+    for (mode, want) in rows { assert canonical_mode(mode) == want }
+}

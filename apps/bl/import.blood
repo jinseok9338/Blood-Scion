@@ -86,13 +86,16 @@ pub fn import(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64) -
     defer { let _ = try GitPipe.close(move objects) }
     let out = Imported { commits: 0, last: after.clone(), same: after.is_empty() || mirrored_as_is(api, after)? }
     let parent = head.clone()
+    let tree = if after.is_empty() { "" } else { tree_of(mut objects, after)? }
     while out.commits < limit {
         let .Some(sha) = commits.line()? else { break }
         let body = objects.object(sha, "commit")? ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "git cat-file gave no commit" }
         let r = bloodline.git.read_commit(body) ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "not a commit object" }
         let first = if r.commit.parents.is_empty() { "" } else { r.commit.parents[0].hex() }
         if first != out.last { fail NotImported { kind: .OtherHistory, commit: sha.clone(), detail: "main ends at ${if out.last.is_empty() { "no commit" } else { out.last.clone() }}" } }
-        let diffs = git_diff(repo, first, sha)? ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "git diff-tree failed" }
+        let diffs: Vec<GitDiff> = []
+        if !tree_diff(mut objects, tree, r.commit.tree.hex(), [], mut diffs)? { fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "a tree of it or its parent is missing or not a tree" } }
+        tree = r.commit.tree.hex()
         let set = imported_set(r.clone(), sha, parent, changes_of(api, mut objects, mut files, sha, diffs)?)?
         parent = api.land(api.commit(set, .None)?, .None)?.head
         if out.same && !mirrored_as_is(api, sha)? {
@@ -104,6 +107,13 @@ pub fn import(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64) -
         out.last = sha.clone()
     }
     out
+}
+
+/// The tree of commit `sha`, read through `objects`.
+priv fn tree_of(mut objects: GitPipe, sha: str) -> str fails { std.sys.IoError, NotImported } {
+    let body = objects.object(sha, "commit")? ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "git cat-file gave no commit" }
+    let r = bloodline.git.read_commit(body) ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "not a commit object" }
+    r.commit.tree.hex()
 }
 
 /// [[import]] `step` commits at a time until none is left, saying on stderr how far it got.

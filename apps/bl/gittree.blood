@@ -1,0 +1,115 @@
+/// Git trees read as git stores them, so each entry keeps the mode bytes it was written with, and
+/// what one tree changed against another, compared that way. No process of its own: objects come
+/// through the `git cat-file --batch` pipe the import already holds.
+namespace bl
+
+/// One entry of a stored git tree: its mode as written, such as `100664`, its name's bytes and its
+/// object in 40 hex.
+@derive(Eq, Show)
+pub struct RawEntry {
+    pub mode: str
+    pub name: Vec<u8>
+    pub id: str
+}
+
+/// Whether `e` names a tree.
+pub fn RawEntry.is_dir(e: RawEntry) -> bool { e.mode == "40000" || e.mode == "040000" }
+
+/// The mode `git diff-tree` reports for an entry written in `mode`: a regular file's is `100755`
+/// when its owner may run it and `100644` otherwise, as git reads it; any other mode as written.
+pub fn canonical_mode(mode: str) -> str {
+    if mode.len() == 6 && mode.starts_with("100") { if (mode.byte(3) - '0') % 2 == 1 { "100755" } else { "100644" } } else { mode.clone() }
+}
+
+priv fn is_octal(s: str) -> bool {
+    if s.is_empty() || s.len() > 6 { return false }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '7' { return false } }
+    true
+}
+
+/// Git's order of tree entries: names byte by byte, a tree's as if it ended in `/`. Below 0 when
+/// `a` comes first, 0 for the same name of the same kind.
+pub fn git_order(a: RawEntry, b: RawEntry) -> i64 {
+    let n = std.num.min(a.name.len(), b.name.len())
+    for i in 0..n {
+        if a.name[i] != b.name[i] { return if a.name[i] < b.name[i] { -1 } else { 1 } }
+    }
+    let x: u64 = if n < a.name.len() { a.name[n].to_u64() } else if a.is_dir() { 47 } else { 0 }
+    let y: u64 = if n < b.name.len() { b.name[n].to_u64() } else if b.is_dir() { 47 } else { 0 }
+    if x < y { -1 } else if x > y { 1 } else { 0 }
+}
+
+/// The entries of the tree whose stored body is `body`, in its order: `.None` when it is not a
+/// tree body, or its entries are not in git's order.
+pub fn raw_entries(body: [u8]) -> Option<Vec<RawEntry>> {
+    let out: Vec<RawEntry> = []
+    let at: u64 = 0
+    while at < body.len() {
+        let sp = std.bytes.find_byte(body, at, body.len(), ' ')
+        let nul = std.bytes.find_byte(body, std.num.min(sp + 1, body.len()), body.len(), 0)
+        if sp >= body.len() || nul + 21 > body.len() || nul == sp + 1 { return .None }
+        let mode = std.text.from_utf8_lossy(body[at..sp])
+        if !is_octal(mode) { return .None }
+        let id = ""
+        std.enc.push_hex(mut id, body[nul + 1..nul + 21], 20)
+        let e = RawEntry { mode, name: body[sp + 1..nul].to_vec(), id }
+        if !out.is_empty() && git_order(out[out.len() - 1], e) >= 0 { return .None }
+        out.push(e)
+        at = nul + 21
+    }
+    .Some(out)
+}
+
+/// The entries of tree `id`, none for "", from a `git cat-file --batch` pipe; `.None` when git
+/// has no such tree or it does not read as one.
+pub fn GitPipe.tree(mut p: GitPipe, id: str) -> Option<Vec<RawEntry>> fails { std.sys.IoError } {
+    if id.is_empty() { return .Some([]) }
+    let .Some(body) = p.object(id, "tree")? else { return .None }
+    raw_entries(body)
+}
+
+priv fn joined(prefix: [u8], name: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(prefix.len() + name.len())
+    out.push_bytes(prefix)
+    out.push_bytes(name)
+    out.into_vec()
+}
+
+priv const NO_OBJECT: str = "0000000000000000000000000000000000000000"
+
+/// Adds to `out` each path under `prefix` that tree `now` changes against tree `was` ("" for the
+/// empty tree), as `git diff-tree -r --raw --no-renames` lists them: a file, symlink or gitlink
+/// whose object or mode differs, one that appears, and one that goes (mode `000000`). A path that
+/// turns from a file into a directory goes and has its files appear. False when a tree is missing
+/// or not one.
+pub fn tree_diff(mut objects: GitPipe, was: str, now: str, prefix: [u8], mut out: Vec<GitDiff>) -> bool fails { std.sys.IoError } {
+    if was == now { return true }
+    let .Some(a) = objects.tree(was)? else { return false }
+    let .Some(b) = objects.tree(now)? else { return false }
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() || j < b.len() {
+        let c = if i == a.len() { 1 } else if j == b.len() { -1 } else { git_order(a[i], b[j]) }
+        let old: Option<RawEntry> = if c <= 0 { .Some(a[i].clone()) } else { .None }
+        let new: Option<RawEntry> = if c >= 0 { .Some(b[j].clone()) } else { .None }
+        if c <= 0 { i += 1 }
+        if c >= 0 { j += 1 }
+        let name = if new is .Some(e) { e.name.clone() } else if old is .Some(e) { e.name.clone() } else { [] }
+        let path = joined(prefix, name)
+        let was_dir = old is .Some(e) && e.is_dir()
+        if was_dir || new is .Some(e) && e.is_dir() {
+            let dir = joined(path, [47u8])
+            let from = if old is .Some(e) { e.id.clone() } else { "" }
+            let to = if new is .Some(e) { e.id.clone() } else { "" }
+            if !tree_diff(mut objects, from, to, dir, mut out)? { return false }
+            continue
+        }
+        match (old, new) {
+            (.Some(o), .Some(n)) => if o.id != n.id || canonical_mode(o.mode) != canonical_mode(n.mode) { out.push(GitDiff { path, mode: canonical_mode(n.mode), was: o.id.clone(), now: n.id.clone() }) },
+            (.Some(o), .None) => out.push(GitDiff { path, mode: "000000", was: o.id.clone(), now: NO_OBJECT }),
+            (.None, .Some(n)) => out.push(GitDiff { path, mode: canonical_mode(n.mode), was: NO_OBJECT, now: n.id.clone() }),
+            (.None, .None) => {},
+        }
+    }
+    true
+}
