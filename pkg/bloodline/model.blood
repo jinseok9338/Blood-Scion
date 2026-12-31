@@ -44,7 +44,8 @@ pub struct GitOrigin {
     @std.Json(omit_empty) pub raw_message: str = ""
 }
 
-/// Only the files that differ from `parent`. `parent` is "" for the empty root.
+/// Only the files that differ from `parent`, at least one unless imported from git, where a commit
+/// may change nothing. `parent` is "" for the empty root.
 /// `origin` is the draft a main changeset was rebased from. `author_tz` is the author's time zone
 /// as git writes it, `+hhmm` or `-hhmm`, empty for `+0000`, so `-0000` stays apart. No `committer` means the author committed at `time` in
 /// `author_tz`. `git` is set only on changesets imported from git. `signed_time` is set only for a
@@ -238,7 +239,7 @@ pub fn Change.kind_fits(ch: Change) -> bool {
 }
 
 pub fn Changeset.check(c: Changeset) fails { Invalid } {
-    if c.changes.is_empty() { fail Invalid { kind: .EmptyChangeset } }
+    if c.changes.is_empty() && c.git is .None { fail Invalid { kind: .EmptyChangeset } }
     if !is_name(c.author) { fail Invalid { kind: .BadAuthor } }
     if c.message.len() > MAX_MESSAGE { fail Invalid { kind: .LongMessage } }
     for ch in c.changes {

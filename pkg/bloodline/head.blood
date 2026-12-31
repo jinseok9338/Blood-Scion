@@ -101,7 +101,7 @@ priv fn derive_main(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { s
             for ch in s.head.sets[i] { edits.push(Edit { pos: pos - every + 1 + i, change: ch.clone() }) }
         }
         let flips: Vec<Edit> = []
-        let top = s.tree.grow_flips(s.head.root.top, edits, mut flips)?
+        let top = if edits.is_empty() { s.head.root.top } else { s.tree.grow_flips(s.head.root.top, edits, mut flips)? }
         let fold = if flips.is_empty() { s.head.root.fold } else { s.tree.tally(s.head.root.fold, [Edit { pos: f.pos, change: Change { path: f.change.path.lower(), blob: f.change.blob.clone() } } for f in flips])? }
         s.tree.push_root(top, fold, main_tag(s.index, pos)?)
         s.head = new_head(s.index.key, s.tree.root(s.tree.len())?)
