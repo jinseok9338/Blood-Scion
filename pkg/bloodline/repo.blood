@@ -232,38 +232,36 @@ priv fn name_record(r: Repo, n: Naming, by: Option<Provenance>) -> Option<NameCo
     refused
 }
 
-/// Rebases the draft and its unlanded parents onto main and moves main, all or nothing.
-pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
-    r.land_by(id, .None)?
-}
-
-/// Lands like [[Repo.land]], the landing's record naming `by` as who wrote it.
+/// Lands like [[Repo.land]], the landing's record naming `by` as who wrote it. A failure once its
+/// record may be written, or while a landing of `id` is not yet synced, is `LandUnknown`: a
+/// restart may find it on main or not, and landing `id` again answers which, landing it at most once.
 pub fn Repo.land_by(r: Repo, id: str, by: Option<Provenance>) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
     errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
-    let (landed, end) = r.state.with { mut s =>
+    let (landed, end, unsynced) = r.state.with { mut s =>
         if !s.index.knows(id)? { catch_up(r.log, mut s)? }
         let landed = ""
+        let unsynced = false
         while landed.is_empty() {
             if s.index.landed_at(id)? is .Some(pos) {
                 landed = s.index.main_ids.id(pos)?
+                unsynced = pos > s.shown.upto().main
             } else {
+                if s.broken { fail Broken { kind: .WriteFailed } }
                 let plan = plan_landing(mut s, id)?
                 let sets = bloodline.order.landing(move plan, s.index.main_ids.len())
                 let tip = sets[sets.len() - 1].id()
-                if record(r.log, mut s, landing_entry(sets, by))? { landed = tip } else { catch_up(r.log, mut s)? }
+                let took = record(r.log, mut s, landing_entry(sets, by)) catch { std.sys.IoError { kind, path } => fail unknown("${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown("$kind") }
+                if took { landed = tip; unsynced = true } else { catch_up(r.log, mut s)? }
             }
         }
-        (landed, s.end)
+        (landed, s.end, unsynced)
     }
-    r.wait_synced(end)?
+    if !unsynced { r.wait_synced(end)? } else { r.wait_synced(end) catch { std.sys.IoError { kind, path } => fail unknown("${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown("$kind") } }
     landed
 }
 
-/// Lands draft `id` like [[Repo.land_by]], answering with every draft of its stack now on main.
-pub fn Repo.land_stack(r: Repo, id: str, by: Option<Provenance>) -> Landed needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } {
-    let _ = r.land_by(id, by)?
-    r.state.with { mut s => Landed { head: s.shown_head.clone(), landed: s.index.landings(id, s.shown.upto())? } }
-}
+/// A landing whose record may be on disk failed for `why`: a restart may or may not find it on main.
+priv fn unknown(why: str) -> Broken { Broken { kind: .LandUnknown, detail: why.clone() } }
 
 /// Folds in what other servers sharing the [[LogStore]] wrote since this one last looked, so a
 /// read that follows a landing on any of them sees it, once it is on this disk too. The store is

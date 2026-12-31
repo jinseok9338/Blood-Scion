@@ -217,12 +217,17 @@ priv fn answer(op: str, status: u16, move p: bloodline.Problem) -> http.Answered
     http.Answered { answer: http.Response.json(status, p) }
 }
 
-/// A store or log failure: the client gets the generic reason, the audit log the cause.
+/// A store or log failure: the client gets the generic reason, the audit log the cause. A landing
+/// whose outcome is unknown also gets `Retry-After`: landing the same draft again is safe.
 priv fn answer_broken(op: str, kind: bloodline.Broken.Kind, at: u64, detail: str) -> http.Answered needs { Audit } {
     let p = bloodline.Broken { kind, at }.problem()
     Audit.record(Event { event: "failed", route: op.clone(), status: 503, detail: if detail.is_empty() { p.why.clone() } else { detail.clone() } })
-    http.Answered { answer: http.Response.json(503, p) }
+    let answer = http.Response.json(503, p)
+    http.Answered { answer: if kind == .LandUnknown { answer.with_header("retry-after", "$UNKNOWN_RETRY_SECS") } else { answer } }
 }
+
+/// Seconds a client waits before landing again a draft whose landing's outcome is unknown.
+pub const UNKNOWN_RETRY_SECS: u64 = 5
 
 /// A damaged stored blob: the client learns which blob, the audit log where.
 priv fn answer_damaged(op: str, id: str, at: str) -> http.Answered needs { Audit } {

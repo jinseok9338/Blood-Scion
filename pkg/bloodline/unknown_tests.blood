@@ -1,0 +1,50 @@
+namespace bloodline
+
+/// Opens a repository whose `k`th disk write or sync fails, dropping the file's unsynced pages if
+/// it is a sync, and lands three edits one on another until a landing fails. The draft of that
+/// landing, `unknown` or `failed` as it was answered, and how many positions main has once it is
+/// on main; no draft when nothing failed or a commit failed first.
+priv fn first_failed_land(k: u64) -> (str, str, u64) needs { Squeeze, std.sim.Disk, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/r")?
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 1 << 40, drop_dirty_on_sync_eio: true })
+    let opened: Option<Repo> = try Repo.open_with("/r", 1)
+    let .Some(r) = move opened else { return ("", "", 0) }
+    defer Repo.close(move r)
+    let parent = ""
+    let n: u64 = 0
+    for (path, text) in [("f", "1"), ("f", "2"), ("g", "3")] {
+        let made: Option<str> = try edit(r, parent, path, text)
+        let .Some(d) = made else { return ("", "", 0) }
+        n += 1
+        let answer = try { parent = r.land(d)?; "landed" } catch {
+            Broken { kind, .. } => if kind == .LandUnknown { "unknown" } else { "failed" },
+            std.sys.IoError { .. } | Invalid { .. } | Missing { .. } | Conflict { .. } => "failed",
+        }
+        if answer != "landed" { return (d, answer, n) }
+    }
+    ("", "", 0)
+}
+
+test "after a power cut a landing answered as failed is not on main, and one answered unknown lands once, where landing it again answers" {
+    let unknown: u64 = 0
+    for k in 1..160 {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            let (d, answer, n) = first_failed_land(k)?
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
+            std.sim.Disk.crash(k)
+            if !d.is_empty() {
+                let r = Repo.open_with("/r", 1)?
+                defer Repo.close(move r)
+                let was = r.state.with { mut s => s.index.landed_at(d)? }
+                assert answer == "unknown" || was.is_none()
+                if answer == "unknown" {
+                    unknown += 1
+                    let id = r.land(d)?
+                    assert r.head() == id && r.log("", 8)?.len() == n
+                    if was is .Some(pos) { assert r.state.with { mut s => s.index.main_ids.id(pos)? } == id }
+                }
+            }
+        }
+    }
+    assert unknown > 0
+}

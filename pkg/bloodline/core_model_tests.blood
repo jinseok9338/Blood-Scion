@@ -28,14 +28,19 @@ priv enum MAct {
     Commit { on: u8, path: u8, content: u8 },
     Land { k: u8 },
     Restart,
+    /// A landing of draft `k` answered as failed after its record was written, then a power cut
+    /// that keeps the record or drops it.
+    LandCut { k: u8, kept: bool },
 }
 
 /// Pushrebase on two files, stated without the index: a stack lands when no file it changes
 /// moved on main since its base, other than by its own landed drafts, and it deletes only live
 /// files, a gitlink counting as one. A draft that changes nothing lands wherever it is and takes a position all the same. Landing appends one position per unlanded draft. A restart changes nothing.
+/// With `cuts`, a landing whose answer failed is on main after the cut that follows exactly when the cut kept its record.
 @derive(Copy)
 priv struct CoreModel {
     max_drafts: u64
+    cuts: bool = false
 }
 
 /// The path that stands for no change at all.
@@ -109,6 +114,10 @@ impl verify.Model<MState, MAct> for CoreModel {
         }
         for k in 0..s.drafts.len() { out.push(MAct.Land { k: k.to_u8() }) }
         out.push(MAct.Restart)
+        if !m.cuts { return }
+        for k in 0..s.drafts.len() {
+            for kept in [true, false] { out.push(MAct.LandCut { k: k.to_u8(), kept }) }
+        }
     }
     fn step(m: Self, s: MState, a: MAct) -> Option<MState> {
         match a {
@@ -119,6 +128,7 @@ impl verify.Model<MState, MAct> for CoreModel {
             },
             MAct.Land { k } => .Some(model_land(s, k.to_u64())),
             MAct.Restart => .Some(s.clone()),
+            MAct.LandCut { k, kept } => .Some(if kept { model_land(s, k.to_u64()) } else { s.clone() }),
         }
     }
 }
@@ -175,14 +185,14 @@ pub layer Squeeze.Inline: Squeeze {
 
 /// What a client reads after `acts`; a state no model reaches when the repository fails.
 priv fn core_after(acts: [MAct]) -> MState {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Squeeze.Inline } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Squeeze.Inline } {
         let got: Option<MState> = try { core_sessions(acts)? }
         got ?? MState { len: 999, files: [], touched: [], drafts: [] }
     }
 }
 
 priv fn core_sessions(acts: [MAct]) -> MState
-    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore }
+    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore, std.sim.Disk }
     fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported }
 {
     let ids: Vec<str> = []
@@ -191,11 +201,12 @@ priv fn core_sessions(acts: [MAct]) -> MState
     loop {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
-        while at < acts.len() && !(acts[at] is MAct.Restart) {
+        while at < acts.len() && !ends_session(acts[at]) {
             repo_step(r, mut ids, mut made, acts[at])?
             at += 1
         }
         if at >= acts.len() { return observe_repo(r, made, ids)? }
+        if acts[at] is MAct.LandCut { k, kept } && !land_cut(r, ids[k.to_u64()], kept, at)? { return MState { len: 998, files: [], touched: [], drafts: [] } }
         at += 1
     }
 }
@@ -204,6 +215,14 @@ impl verify.Sut<MState, MAct> for CoreSut {
     fn reset(mut sut: Self) { sut.acts = [] }
     fn apply(mut sut: Self, a: MAct) fails { verify.Refused } { sut.acts.push(a) }
     fn observe(sut: Self) -> MState { core_after(sut.acts) }
+}
+
+test "a repository lands, refuses, replays and keeps or drops a landing a power cut cut short, for every sequence of two drafts on two files, as the model does" {
+    let sp = verify.spec<CoreModel, MState, MAct>(CoreModel { max_drafts: 2, cuts: true })
+    let space = sp.explore(.{ name: "core-cuts" })
+    let sut = CoreSut { acts: [] }
+    sp.conform(space, mut sut, .{ name: "core-cuts" })
+    assert space.states_len() > 200
 }
 
 test "a repository lands, refuses and replays every sequence of two drafts on two files as the model does" {

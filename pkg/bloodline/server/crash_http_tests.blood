@@ -72,3 +72,33 @@ test "a power cut at any disk operation during HTTP landings leaves a served pre
         assert s.passed()
     }
 }
+
+test "a land cut short after its record answers 503 unknown with Retry-After, and landing it again after a power cut answers where it is on main" (seed: u64) {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/r")?
+        let draft = {
+            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+                let api = bloodline.Api.Http.Client { base: "http://local" }
+                let v1 = land_over_http(api, "", "f", "1")?
+                let blob = api.put_blob(std.bytes.of_str("2"), .None)?
+                let d = api.commit(bloodline.Changeset { parent: v1, author: "t", message: "m", time: 1, changes: [bloodline.Change { path: "f", blob }] }, .None)?
+                let _ = std.sim.Disk.run(.Cut { at: 2, before: true })?
+                let (status, error, after) = try { let _ = api.land(d, .None)?; (200u16, "", "") } catch {
+                    http.ClientError.Response { status, body, headers, .. } => (status, (std.json.decode_bytes<bloodline.Problem>(body) ?? bloodline.Problem { error: "", why: "" }).error, headers.get("retry-after") ?? ""),
+                    _ => ?,
+                }
+                let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+                assert status == 503 && error == "unknown" && after == "$UNKNOWN_RETRY_SECS"
+                std.sim.Disk.crash(seed)
+                d
+            }
+        }
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            let landed = api.land(draft, .None)?
+            assert landed.head == api.head()? && api.log(.None, .None)?.len() == 2
+            assert landed.landed.len() == 1 && landed.landed[0].draft == draft && landed.landed[0].id == landed.head
+            assert api.get_blob(api.file("main", "f")?.blob)? == std.bytes.of_str("2")
+        }
+    }
+}

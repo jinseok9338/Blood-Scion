@@ -1,7 +1,8 @@
 namespace bloodline
 
 /// Lands a draft on a repository that saves a root at every landing, whose disk fails its `k`th
-/// operation from here on. Answers "ok" when nothing failed; when a write failed, what the next write is told.
+/// operation from here on. Answers "ok" when nothing failed; when the landing was answered
+/// `LandUnknown`, what the next write is told.
 priv fn after_failure(k: u64) -> str needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore, std.sim.Disk } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported, Conflict } {
     let r = Repo.open_with("/r", 1)?
     defer Repo.close(move r)
@@ -9,7 +10,7 @@ priv fn after_failure(k: u64) -> str needs { Squeeze, std.sys.Fs, std.sys.Random
     let second = edit(r, "", "b", "2")?
     std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 0 })
     let failed = try { r.land(first)? } catch {
-        std.sys.IoError { .. } => "the disk failed",
+        Broken { kind, at, detail } => if kind == .LandUnknown { "the disk failed" } else { fail Broken { kind, at, detail } },
         _ => ?,
     }
     if failed != "the disk failed" { return "ok" }
@@ -44,7 +45,7 @@ priv fn land_on_failing_disk(k: u64) -> (str, u64) needs { Squeeze, std.sys.Fs, 
         let second = edit(r, "", "b", "2")?
         std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 0 })
         let failed = try { let _ = r.land(first)?; false } catch {
-            std.sys.IoError { .. } => true,
+            Broken { kind, at, detail } => if kind == .LandUnknown { true } else { fail Broken { kind, at, detail } },
             _ => ?,
         }
         if !failed { return ("ok", 0) }
