@@ -41,8 +41,10 @@ pub fn mode_text(bits: u16) -> str {
 }
 
 /// Whether `a` sorts before `b` in a tree: names byte by byte, a directory's as if it ended in
-/// `/`. So `a.b` < `a/` < `a0` when `a` is a directory, and `a` < `a.b` when it is a file.
+/// `/`. So `a.b` < `a/` < `a0` when `a` is a directory, and `a` < `a.b` when it is a file. A name
+/// that keeps bytes that are not UTF-8 ([[path_text]]) sorts by those bytes, as git sorts it.
 pub fn Entry.before(a: Entry, b: Entry) -> bool {
+    if has_escape(a.name) || has_escape(b.name) { return kept_before(a.name, a.mode == .Dir, b.name, b.mode == .Dir) }
     let n = if a.name.len() < b.name.len() { a.name.len() } else { b.name.len() }
     for i in 0..n {
         let x = a.name.byte(i)
@@ -54,6 +56,21 @@ pub fn Entry.before(a: Entry, b: Entry) -> bool {
 
 priv fn after_name(e: Entry, at: u64) -> u64 {
     if at < e.name.len() { e.name.byte(at).to_u64() } else if e.mode == .Dir { 47 } else { 0 }
+}
+
+/// [[Entry.before]] for names `x` and `y` by the bytes they keep ([[path_bytes]]), each a
+/// directory's when `xd` or `yd`.
+priv fn kept_before(x: str, xd: bool, y: str, yd: bool) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    for _ in 0..x.len() + y.len() + 1 {
+        let a: u64 = if i < x.len() { kept_byte(x, i) } else if xd { 47 } else { 0 }
+        let b: u64 = if j < y.len() { kept_byte(y, j) } else if yd { 47 } else { 0 }
+        if a != b || i >= x.len() || j >= y.len() { return a < b }
+        i += if is_escape(x, i) { 3 } else { 1 }
+        j += if is_escape(y, j) { 3 } else { 1 }
+    }
+    false
 }
 
 /// Whether each entry sorts strictly before the next, as git requires of a tree.
@@ -90,7 +107,7 @@ pub fn tree_in_order(entries: [Entry]) -> Vec<u8> requires in_order(entries) {
     for e in entries {
         out.push_str(if e.raw == 0 { e.mode.octal() } else { mode_text(e.raw) })
         out.push_byte(' ')
-        out.push_str(e.name)
+        if has_escape(e.name) { out.push_bytes(path_bytes(e.name)) } else { out.push_str(e.name) }
         out.push_byte(0)
         e.id.push_raw(mut out)
     }
@@ -112,7 +129,7 @@ priv fn Mode.from_octal(s: [u8]) -> Option<Mode> {
 
 /// The entries of the tree object whose body is `body`, in its order, or `.None` when it is not a
 /// body [[tree]] writes: a mode it does not write (any regular file's it does, as `raw`), a bad
-/// name, or entries out of git's order.
+/// name, or entries out of git's order. A name that is not UTF-8 reads as [[path_text]] keeps it.
 pub fn entries(body: [u8]) -> Option<Vec<Entry>> {
     let out: Vec<Entry> = []
     let at: u64 = 0
@@ -126,8 +143,9 @@ pub fn entries(body: [u8]) -> Option<Vec<Entry>> {
         let raw: u16 = if known is .Some(_) { 0 } else { file_mode_bits(body[at..sp]) }
         if known is .None && raw == 0 { return .None }
         let mode = known ?? (if (raw & 0o100) != 0 { Mode.Exec } else { Mode.File })
-        let name: Option<str> = try std.bytes.Bytes.from_vec(body[sp + 1..nul].to_vec()).to_str()
-        let e = Entry { mode, name: name?, id: Oid.from_raw(body[nul + 1..nul + 21]), raw }
+        let utf8: Option<str> = try std.bytes.Bytes.from_vec(body[sp + 1..nul].to_vec()).to_str()
+        let name = match utf8 { .Some(s) => if has_escape(s) { path_text(body[sp + 1..nul]) } else { s }, .None => path_text(body[sp + 1..nul]) }
+        let e = Entry { mode, name, id: Oid.from_raw(body[nul + 1..nul + 21]), raw }
         if !is_name(e.name) || (!out.is_empty() && !out[out.len() - 1].before(e)) { return .None }
         out.push(e)
         at = nul + 21

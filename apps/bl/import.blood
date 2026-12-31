@@ -46,7 +46,7 @@ priv fn changes_of(api: bloodline.Api.Http.Client, mut objects: GitPipe, mut fil
 {
     let out: Vec<bloodline.Change> = []
     for d in diffs {
-        let path = std.bytes.to_str(d.path) catch { std.Malformed { .. } => fail NotImported { kind: .Unfit, commit: sha.clone(), detail: "a path is not UTF-8: ${std.text.from_utf8_lossy(d.path)}" } }
+        let path = bloodline.git.path_text(d.path)
         if d.mode == "000000" || d.mode == "160000" {
             files.remove(path)
             out.push(bloodline.Change { path: path.clone(), kind: if d.mode == "160000" { .Some(.Gitlink { commit: d.now.clone() }) } else { .None } })

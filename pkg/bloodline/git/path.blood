@@ -1,0 +1,77 @@
+/// Git paths whose bytes are not UTF-8, written as UTF-8 text without losing a byte. No IO.
+///
+/// Git keeps a path as bytes; Bloodline keeps it as UTF-8 text. A byte that is not part of a UTF-8
+/// character is written as the character U+F700 plus the byte (U+F780 to U+F7FF, in Unicode's
+/// private use area), and so is each byte of a character already in that range, so the bytes come
+/// back exactly. A path that is UTF-8 and holds none of those characters is written as it is.
+namespace bloodline.git
+
+/// How many bytes the UTF-8 character starting at `b[i]` takes, 0 when none starts there.
+priv fn utf8_len(b: [u8], i: u64) -> u64 ensures { r => r <= 4 && i + r <= b.len() } {
+    let c = b[i]
+    if c < 0x80 { return 1 }
+    let (n, lo, hi): (u64, u8, u8) = if c >= 0xc2 && c <= 0xdf { (2, 0x80, 0xbf) } else if c == 0xe0 { (3, 0xa0, 0xbf) } else if c == 0xed { (3, 0x80, 0x9f) } else if c >= 0xe1 && c <= 0xef { (3, 0x80, 0xbf) } else if c == 0xf0 { (4, 0x90, 0xbf) } else if c >= 0xf1 && c <= 0xf3 { (4, 0x80, 0xbf) } else if c == 0xf4 { (4, 0x80, 0x8f) } else { return 0 }
+    if i + n > b.len() || b[i + 1] < lo || b[i + 1] > hi { return 0 }
+    for k in i + 2..i + n { if b[k] < 0x80 || b[k] > 0xbf { return 0 } }
+    n
+}
+
+/// Whether the three bytes at `b[i]` are a character U+F780 to U+F7FF.
+priv fn escape_at(b: [u8], i: u64) -> bool { i + 2 < b.len() && b[i] == 0xef && (b[i + 1] == 0x9e || b[i + 1] == 0x9f) }
+
+/// Whether the character at byte `i` of `s` is one U+F780 to U+F7FF.
+pub fn is_escape(s: str, i: u64) -> bool { i + 2 < s.len() && s.byte(i) == 0xef && (s.byte(i + 1) == 0x9e || s.byte(i + 1) == 0x9f) }
+
+/// The byte that byte `i` of `s` starts: the one a character U+F780 to U+F7FF stands for, or itself.
+pub fn kept_byte(s: str, i: u64) -> u64 requires i < s.len() {
+    if is_escape(s, i) { ((s.byte(i + 1) & 0x3f).to_u64() << 6) + (s.byte(i + 2) & 0x3f).to_u64() - 0x700 } else { s.byte(i).to_u64() }
+}
+
+/// Whether `s` holds a character U+F780 to U+F7FF, so [[path_bytes]] is not its own bytes.
+pub fn has_escape(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) == 0xef && i + 1 < s.len() && (s.byte(i + 1) == 0x9e || s.byte(i + 1) == 0x9f) { return true } }
+    false
+}
+
+/// The text that keeps the bytes `b`, as this file's description says.
+pub fn path_text(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        let n = utf8_len(b, i)
+        let k: u64 = if n == 0 { 1 } else if escape_at(b, i) { 3 } else { 0 }
+        if k == 0 {
+            out.push_bytes(b[i..i + n])
+            i += n
+            continue
+        }
+        for j in i..i + k {
+            out.push_byte(0xef)
+            out.push_byte(0x9c + (b[j] >> 6))
+            out.push_byte(0x80 + (b[j] & 0x3f))
+        }
+        i += k
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The bytes the text `s` keeps: each character U+F780 to U+F7FF is the byte it stands for.
+pub fn path_bytes(s: str) -> Vec<u8> {
+    let b = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        if escape_at(b, i) {
+            out.push_byte(((((b[i + 1] & 0x3f).to_u64()) << 6) + (b[i + 2] & 0x3f).to_u64() - 0x700).to_u8())
+            i += 3
+        } else {
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    out.into_vec()
+}
+
+/// Whether `s` is the text [[path_text]] writes for its own [[path_bytes]]: a character U+F780 to
+/// U+F7FF only where it stands for a byte that is not UTF-8 there or for part of such a character.
+pub fn is_path_text(s: str) -> bool { !has_escape(s) || path_text(path_bytes(s)) == s }

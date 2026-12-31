@@ -1,0 +1,50 @@
+namespace bloodline.git
+
+priv fn bytes_of(parts: [u64]) -> Vec<u8> { [p.to_u8() for p in parts] }
+
+test "bytes that are not UTF-8 come back exactly from the text that keeps them, and UTF-8 stays as it is" {
+    let rows: Vec<Vec<u8>> = [
+        bytes_of([0x63, 0x61, 0x66, 0xe9]),
+        bytes_of([0xff, 0xfe, 0x2f, 0x80]),
+        bytes_of([0x61, 0xc3]),
+        bytes_of([0xc0, 0xaf]),
+        bytes_of([0xed, 0xa0, 0x80]),
+        bytes_of([0xf4, 0x90, 0x80, 0x80]),
+        bytes_of([0xe0, 0x80, 0x80]),
+        bytes_of([0xef, 0x9e, 0x80, 0xef, 0x9f, 0xbf]),
+        bytes_of([0xef, 0x9e]),
+    ]
+    for b in rows {
+        let t = path_text(b)
+        assert path_bytes(t) == b && is_path_text(t) && has_escape(t)
+    }
+    for s in ["", "plain/path.txt", "café/한글", "\u{f77f}", "\u{f800}", "\u{10ffff}"] {
+        assert path_text(std.bytes.of_str(s)) == s && path_bytes(s) == std.bytes.of_str(s) && is_path_text(s)
+    }
+    assert path_text(bytes_of([0x63, 0x61, 0x66, 0xe9])) == "caf\u{f7e9}"
+}
+
+test "text holding a character U+F780 to U+F7FF that stands for no byte path_text would keep is not a path's text" {
+    for s in ["\u{f7c3}\u{f7a9}", "x\u{f7e2}\u{f782}\u{f7ac}", "\u{f7f0}\u{f790}\u{f780}\u{f780}/y"] { assert has_escape(s) && !is_path_text(s) }
+    for s in ["\u{f780}", "a\u{f741}", "\u{f7ef}\u{f79e}\u{f780}", "\u{f7c3}"] { assert is_path_text(s) }
+    assert !bloodline.is_safe_path("dir/\u{f7c3}\u{f7a9}") && bloodline.is_safe_path("dir/caf\u{f7e9}")
+}
+
+test "random bytes come back exactly from the text that keeps them" (seed: u64, mut t: std.Tape) {
+    let picks: Vec<u64> = [0x61, 0x2f, 0x80, 0xbf, 0xc3, 0xa9, 0xe9, 0xed, 0xef, 0x9e, 0x9f, 0xf0, 0xf4, 0xff, 0xe2, 0x82, 0xac]
+    for _ in 0..64 {
+        let b: Vec<u8> = [picks[t.pick(picks.len())].to_u8() for _ in 0..t.pick(12)]
+        let text = path_text(b)
+        assert path_bytes(text) == b && is_path_text(text)
+    }
+}
+
+test "names that are not UTF-8 sort and write by their bytes, as git mktree does" {
+    let x = Oid.of(.Blob, std.bytes.of_str("x\n"))
+    let names: Vec<Vec<u8>> = [bytes_of([0x63, 0x61, 0x66, 0xe9]), std.bytes.of_str("a\u{e9}"), bytes_of([0x61, 0xc3])]
+    let body = tree([Entry { mode: .File, name: path_text(n), id: x } for n in names])?
+    assert Oid.of(.Tree, body).hex() == "60c71d4ab71202058318689e47e73769271ed690"
+    let back = entries(body) ?? []
+    assert back.len() == 3 && path_bytes(back[0].name) == names[2] && back[1].name == "a\u{e9}" && path_bytes(back[2].name) == names[0]
+    assert tree_in_order(back) == body
+}
