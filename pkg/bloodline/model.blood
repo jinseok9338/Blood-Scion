@@ -7,13 +7,15 @@ namespace bloodline
 pub enum Change.Kind { Symlink, Gitlink { commit: str } }
 
 /// One file the changeset touches. No `kind` is a regular file. An empty `blob` deletes the path,
-/// unless `kind` is a gitlink.
+/// unless `kind` is a gitlink. `git_mode` is set only on a regular file whose git tree wrote a mode
+/// other than `100644` or `100755`, such as `100664` in early git history: the mirror writes it again.
 @derive(std.Json)
 pub struct Change {
     pub path: str
     pub blob: str = ""
     pub exec: bool = false
     @std.Json(omit_empty) pub kind: Option<Change.Kind> = .None
+    @std.Json(omit_empty) pub git_mode: str = ""
 }
 
 /// Who committed a changeset in git, written as `author` is, when, and in which time zone, as
@@ -124,16 +126,17 @@ pub fn Changeset.canonical(c: Changeset) -> str {
         push_field(mut out, ch.blob)
         push_field(mut out, ch.mode())
         if ch.kind is .Some(.Gitlink { commit }) { push_field(mut out, commit) }
+        if !ch.git_mode.is_empty() { push_field(mut out, ch.git_mode) }
     }
     if !c.is_plain() { push_git_fields(mut out, c) }
     out
 }
 
 /// A change's flag field: `0` or `1` for a regular file, as before kinds, and the kind's letter
-/// before it otherwise, which tells that a gitlink's commit follows.
-priv fn Change.mode(ch: Change) -> str ensures { r => ch.kind is .Some(_) || r == "0" || r == "1" } {
+/// before it otherwise, which tells that a gitlink's commit follows; `m` tells a `git_mode` follows.
+priv fn Change.mode(ch: Change) -> str ensures { r => ch.kind is .Some(_) || (r.len() == (if ch.git_mode.is_empty() { 1 } else { 2 }) && r.ends_with(if ch.exec { "1" } else { "0" })) } {
     let exec = if ch.exec { "1" } else { "0" }
-    match ch.kind { .None => exec, .Some(.Symlink) => "l$exec", .Some(.Gitlink { .. }) => "g$exec" }
+    match ch.kind { .None => if ch.git_mode.is_empty() { exec } else { "m$exec" }, .Some(.Symlink) => "l$exec", .Some(.Gitlink { .. }) => "g$exec" }
 }
 
 /// Whether the author zone is UTC and there is no committer, git origin or time before 1970: such
@@ -204,15 +207,6 @@ pub fn is_safe_path(p: str) -> bool {
     true
 }
 
-/// The directories above `path`, nearest last: "a/b/c" gives "a", "a/b".
-pub fn dirs_above(path: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for i in 0..path.len() {
-        if path.byte(i) == '/' { out.push(path[0..i].clone()) }
-    }
-    out
-}
-
 /// The longest `message` a changeset may carry, in bytes: 256 KiB, over three times the longest
 /// commit message of the Linux kernel's history (74,204 bytes).
 pub const MAX_MESSAGE: u64 = 262_144
@@ -230,6 +224,15 @@ pub fn Change.kind_fits(ch: Change) -> bool {
     }
 }
 
+/// Whether `git_mode` is unset, or a regular file's mode git reads other than `100644` and
+/// `100755`, its owner's execute bit as `exec`.
+pub fn Change.git_mode_fits(ch: Change) -> bool {
+    let m = ch.git_mode
+    if m.is_empty() { return true }
+    if ch.kind is .Some(_) || ch.blob.is_empty() || bloodline.git.file_mode_bits(std.bytes.of_str(m)) == 0 || m == "100644" || m == "100755" { return false }
+    ((m.byte(3) - '0') % 2 == 1) == ch.exec
+}
+
 pub fn Changeset.check(c: Changeset) fails { Invalid } {
     if c.changes.is_empty() && c.git is .None { fail Invalid { kind: .EmptyChangeset } }
     if !c.takes_name(c.author) { fail Invalid { kind: .BadAuthor } }
@@ -238,6 +241,7 @@ pub fn Changeset.check(c: Changeset) fails { Invalid } {
         if !is_safe_path(ch.path) { fail Invalid { kind: .BadPath, paths: [ch.path.clone()] } }
         if !ch.blob.is_empty() && !is_id(ch.blob) { fail Invalid { kind: .BadBlobId, paths: [ch.path.clone()] } }
         if !ch.kind_fits() { fail Invalid { kind: .BadKind, paths: [ch.path.clone()] } }
+        if !ch.git_mode_fits() { fail Invalid { kind: .BadGitMode, paths: [ch.path.clone()] } }
     }
     let paths = [ch.path.clone() for ch in c.changes]
     paths.sort()

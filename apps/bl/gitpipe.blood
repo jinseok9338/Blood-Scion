@@ -85,10 +85,12 @@ pub fn git_has(repo: str, name: str) -> bool needs { std.sys.Process } fails { s
 
 /// One path a commit changed against its first parent, as `git diff-tree --raw` names it: the
 /// object it had and has, as 40 hex, and the mode it has now, `000000` once deleted ([[tree_diff]]).
+/// `raw` is the mode as the tree wrote it, such as `100664` where `mode` says `100644`.
 @derive(Eq, Show)
 pub struct GitDiff {
     pub path: Vec<u8>
     pub mode: str
+    pub raw: str = ""
     pub was: str
     pub now: str
 }

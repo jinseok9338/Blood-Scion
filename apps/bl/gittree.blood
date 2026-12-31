@@ -79,7 +79,8 @@ priv const NO_OBJECT: str = "0000000000000000000000000000000000000000"
 
 /// Adds to `out` each path under `prefix` that tree `now` changes against tree `was` ("" for the
 /// empty tree), as `git diff-tree -r --raw --no-renames` lists them: a file, symlink or gitlink
-/// whose object or mode differs, one that appears, and one that goes (mode `000000`). A path that
+/// whose object or mode differs, one that appears, and one that goes (mode `000000`). Unlike
+/// `diff-tree`, modes compare as written, so `100664` turning `100644` is a change. A path that
 /// turns from a file into a directory goes and has its files appear. False when a tree is missing
 /// or not one.
 pub fn tree_diff(mut objects: GitPipe, was: str, now: str, prefix: [u8], mut out: Vec<GitDiff>) -> bool fails { std.sys.IoError } {
@@ -105,9 +106,9 @@ pub fn tree_diff(mut objects: GitPipe, was: str, now: str, prefix: [u8], mut out
             continue
         }
         match (old, new) {
-            (.Some(o), .Some(n)) => if o.id != n.id || canonical_mode(o.mode) != canonical_mode(n.mode) { out.push(GitDiff { path, mode: canonical_mode(n.mode), was: o.id.clone(), now: n.id.clone() }) },
+            (.Some(o), .Some(n)) => if o.id != n.id || o.mode != n.mode { out.push(GitDiff { path, mode: canonical_mode(n.mode), raw: n.mode.clone(), was: o.id.clone(), now: n.id.clone() }) },
             (.Some(o), .None) => out.push(GitDiff { path, mode: "000000", was: o.id.clone(), now: NO_OBJECT }),
-            (.None, .Some(n)) => out.push(GitDiff { path, mode: canonical_mode(n.mode), was: NO_OBJECT, now: n.id.clone() }),
+            (.None, .Some(n)) => out.push(GitDiff { path, mode: canonical_mode(n.mode), raw: n.mode.clone(), was: NO_OBJECT, now: n.id.clone() }),
             (.None, .None) => {},
         }
     }

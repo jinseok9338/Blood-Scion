@@ -28,21 +28,19 @@ case_import_linear() {
   [ "$(git -C out.git fsck --strict 2>&1 | grep -c badDate)" = "$(git -C src fsck --strict 2>&1 | grep -c badDate)" ] || fail "git fsck finds other faults in the export than in the source"
 }
 
-# A tree written in the old mode 100664 (leftover of #198): the mirror writes it as 100644, so
-# commit ids differ from the first commit on, which bl import names. The clone is clean, holds the
-# tree git writes for the same file today, and checks out as plain git does.
+# Trees written in the old modes 100664 and 100775, as early git wrote them, then the same file
+# turned 100644 and nothing else (git diff-tree shows no change there): every commit keeps its id
+# and objects, through GET /git/sha, a clone and an export, and checks out as plain git does.
 case_old_mode() {
   git init -q src; cd src
   x=$(printf 'x\n' | git hash-object -w --stdin); p='A <a@example.com> 1 +0000'
-  c=$(raw "tree $(printf '100664 blob %s\tf\n' "$x" | git mktree)\nauthor $p\ncommitter $p\n\none\n")
-  git update-ref refs/heads/main "$(raw "tree $(git rev-parse "$c^{tree}")\nparent $c\nauthor $p\ncommitter $p\n\ntwo\n")"; cd ..
-  serve; import src
-  grep -q 'then new ones: .*old file mode like 100664' import.out || fail "bl import did not name the old mode: $(cat import.out)"
-  [ "$(sha 1)" != "$(line src | head -1)" ] || fail "main@1 kept its git id: #198's old-mode leftover is fixed, so make this case a roundtrip"
-  g clone -q "$url" clone; shas > want; same_history clone want
-  [ "$(git -C clone rev-parse HEAD^{tree})" = "$(printf '100644 blob %s\tf\n' "$x" | git -C src mktree)" ] || fail "the mirror's tree is not the one git writes for f"
-  git clone -q --no-local src plain; same_checkout plain clone
-  echo "reported: a tree in old mode 100664 gets new commit ids from its first commit on (#198)"
+  t=$(printf '100664 blob %s\tf\n100775 blob %s\trun\n' "$x" "$x" | git mktree)
+  c=$(raw "tree $t\nauthor $p\ncommitter $p\n\none\n")
+  c=$(raw "tree $t\nparent $c\nauthor $p\ncommitter $p\n\ntwo\n")
+  git update-ref refs/heads/main "$(raw "tree $(printf '100644 blob %s\tf\n100775 blob %s\trun\n' "$x" "$x" | git mktree)\nparent $c\nauthor $p\ncommitter $p\n\nmode only\n")"; cd ..
+  roundtrip src
+  while read -r c; do same_objects src "$c" clone "$c"; same_objects src "$c" out.git "$c"; done < want
+  grep -q 'gives each the id it has in src, up to' import.out || fail "bl import did not say the ids are kept: $(cat import.out)"
 }
 
 # A non-UTF-8 author (leftover of #198) is read lossily, so ids differ from that commit on; a

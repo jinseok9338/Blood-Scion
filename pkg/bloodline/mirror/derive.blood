@@ -2,7 +2,7 @@
 namespace bloodline
 
 /// What `changes` do to their paths in git, by path: a file, an executable or a symlink takes the
-/// git id of its blob's bytes, and a gitlink its commit. A deletion removes the path, and so does a
+/// git id of its blob's bytes, and a gitlink its commit. A file keeps its `git_mode`. A deletion removes the path, and so does a
 /// redacted blob, which this generation derives without.
 priv fn git_puts(r: Repo, changes: [Change]) -> Vec<GitPut> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } ensures { p => puts_in_order(p) } {
     let sorted = changes.to_vec()
@@ -18,7 +18,7 @@ priv fn git_puts(r: Repo, changes: [Change]) -> Vec<GitPut> needs { std.sys.Fs, 
                 _ => ?,
             }
         }
-        out.push(GitPut { path: ch.path.clone(), entry })
+        out.push(GitPut { path: ch.path.clone(), entry, raw: bloodline.git.file_mode_bits(std.bytes.of_str(ch.git_mode)) })
     }
     out
 }

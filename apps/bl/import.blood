@@ -15,11 +15,11 @@ pub struct Imported {
 }
 
 /// Why the mirror gives commit `r`, read from `body`, another id: it keeps only the first parent
-/// of a merge, writes the headers again from what it keeps, and writes trees in today's modes.
+/// of a merge, writes the headers again from what it keeps, and writes directories as `40000`.
 priv fn why_other(r: bloodline.git.Read, body: [u8]) -> str {
     if r.commit.parents.len() > 1 { "a merge, and the mirror keeps only its first parent" }
     else if !r.exact(body) { "its header is written in a way the mirror does not repeat" }
-    else { "its tree is written in a way the mirror does not repeat, such as an old file mode like 100664" }
+    else { "its tree is written in a way the mirror does not repeat, such as a directory in mode 040000" }
 }
 
 /// The git commit main's head was imported from, "" when main is empty.
@@ -59,7 +59,8 @@ priv fn changes_of(api: bloodline.Api.Http.Client, mut objects: GitPipe, mut fil
             bloodline.send_blob(api, bytes, base)?
         }
         files.insert(path.clone(), blob.clone())
-        out.push(bloodline.Change { path, blob, exec: d.mode == "100755", kind: if d.mode == "120000" { .Some(.Symlink) } else { .None } })
+        let git_mode = if d.raw.is_empty() || d.raw == d.mode { "" } else { d.raw.clone() }
+        out.push(bloodline.Change { path, blob, exec: d.mode == "100755", kind: if d.mode == "120000" { .Some(.Symlink) } else { .None }, git_mode })
     }
     out
 }

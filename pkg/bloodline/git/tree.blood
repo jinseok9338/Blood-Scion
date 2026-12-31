@@ -11,12 +11,33 @@ pub fn Mode.octal(m: Mode) -> str {
     match m { .File => "100644", .Exec => "100755", .Symlink => "120000", .Gitlink => "160000", .Dir => "40000" }
 }
 
-/// One name in a tree.
+/// One name in a tree. `raw` is set, to the mode's bits, only for a regular file written in
+/// another mode than [[Mode.octal]] gives, such as `100664`: `mode` is then how git reads it, and
+/// `raw` is what is written. 0 otherwise.
 @derive(Eq, Show)
 pub struct Entry {
     pub mode: Mode
     pub name: str
     pub id: Oid
+    pub raw: u16 = 0
+}
+
+/// The bits of a regular file's mode as a tree may write it, `100` and three octal digits, such as
+/// `100664`; 0 for any other text.
+pub fn file_mode_bits(s: [u8]) -> u16 ensures { r => r == 0 || (r >= 0o100000 && r <= 0o100777) } {
+    if s.len() != 6 || s[0] != '1' || s[1] != '0' || s[2] != '0' { return 0 }
+    let bits: u64 = 0o100000
+    for i in 3..6 {
+        if s[i] < '0' || s[i] > '7' { return 0 }
+        bits += (s[i] - '0').to_u64() << (3 * (5 - i))
+    }
+    bits.to_u16()
+}
+
+/// The octal text of mode bits `bits`, six digits as a tree writes a file's.
+pub fn mode_text(bits: u16) -> str {
+    let b = bits.to_u64()
+    "${(b >> 15) & 7}${(b >> 12) & 7}${(b >> 9) & 7}${(b >> 6) & 7}${(b >> 3) & 7}${b & 7}"
 }
 
 /// Whether `a` sorts before `b` in a tree: names byte by byte, a directory's as if it ended in
@@ -67,7 +88,7 @@ pub fn tree(entries: [Entry]) -> Vec<u8> fails { bloodline.Invalid } { tree_in_o
 pub fn tree_in_order(entries: [Entry]) -> Vec<u8> requires in_order(entries) {
     let out = std.bytes.Bytes.new()
     for e in entries {
-        out.push_str(e.mode.octal())
+        out.push_str(if e.raw == 0 { e.mode.octal() } else { mode_text(e.raw) })
         out.push_byte(' ')
         out.push_str(e.name)
         out.push_byte(0)
@@ -90,7 +111,8 @@ priv fn Mode.from_octal(s: [u8]) -> Option<Mode> {
 }
 
 /// The entries of the tree object whose body is `body`, in its order, or `.None` when it is not a
-/// body [[tree]] writes: a mode it does not write, a bad name, or entries out of git's order.
+/// body [[tree]] writes: a mode it does not write (any regular file's it does, as `raw`), a bad
+/// name, or entries out of git's order.
 pub fn entries(body: [u8]) -> Option<Vec<Entry>> {
     let out: Vec<Entry> = []
     let at: u64 = 0
@@ -100,9 +122,12 @@ pub fn entries(body: [u8]) -> Option<Vec<Entry>> {
         let nul = sp
         while nul < body.len() && body[nul] != 0 { nul += 1 }
         if nul + 21 > body.len() { return .None }
-        let mode = Mode.from_octal(body[at..sp])?
+        let known = Mode.from_octal(body[at..sp])
+        let raw: u16 = if known is .Some(_) { 0 } else { file_mode_bits(body[at..sp]) }
+        if known is .None && raw == 0 { return .None }
+        let mode = known ?? (if (raw & 0o100) != 0 { Mode.Exec } else { Mode.File })
         let name: Option<str> = try std.bytes.Bytes.from_vec(body[sp + 1..nul].to_vec()).to_str()
-        let e = Entry { mode, name: name?, id: Oid.from_raw(body[nul + 1..nul + 21]) }
+        let e = Entry { mode, name: name?, id: Oid.from_raw(body[nul + 1..nul + 21]), raw }
         if !is_name(e.name) || (!out.is_empty() && !out[out.len() - 1].before(e)) { return .None }
         out.push(e)
         at = nul + 21

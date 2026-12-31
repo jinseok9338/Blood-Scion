@@ -130,3 +130,12 @@ pub fn Repo.land_stack(r: Repo, id: str, by: Option<Provenance>) -> Landed needs
     let _ = r.land_by(id, by)?
     r.state.with { mut s => Landed { head: s.shown_head.clone(), landed: s.index.landings(id, s.shown.upto())? } }
 }
+
+/// The directories above `path`, nearest last: "a/b/c" gives "a", "a/b".
+pub fn dirs_above(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { out.push(path[0..i].clone()) }
+    }
+    out
+}

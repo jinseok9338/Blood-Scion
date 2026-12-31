@@ -2,10 +2,12 @@
 /// written again, every other subtree is named by the id it already had.
 namespace bloodline
 
-/// What one main position does to a path in git: the entry it puts there, or none to remove it.
+/// What one main position does to a path in git: the entry it puts there, or none to remove it,
+/// and the mode a regular file is written in when not the one its `Mode` gives ([[bloodline.git.Entry]]).
 pub struct GitPut {
     pub path: str
     pub entry: Option<(bloodline.git.Mode, bloodline.git.Oid)>
+    pub raw: u16 = 0
 }
 
 /// Whether the paths of `puts` rise strictly, so each is put once and a directory's puts are
@@ -60,7 +62,7 @@ priv fn GitStore.grow_dir(mut g: GitStore, at: Option<bloodline.git.Oid>, puts: 
         let name = p[from..slash].clone()
         let _ = touched.insert(name.clone())
         if slash == p.len() {
-            if puts[i].entry is .Some((mode, id)) { out.push(bloodline.git.Entry { mode, name, id }) }
+            if puts[i].entry is .Some((mode, id)) { out.push(bloodline.git.Entry { mode, name, id, raw: puts[i].raw }) }
             i += 1
             continue
         }
