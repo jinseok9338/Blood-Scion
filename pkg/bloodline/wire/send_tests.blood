@@ -107,6 +107,32 @@ test "an annotated tag object goes with the pack, counted in its head" {
     }
 }
 
+test "a blob larger than a step goes over several steps, none holding more than a step of pack" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let big = std.sys.Random.bytes(3 * SEND_STEP)?
+        let blob = r.put_blob(big, "")?
+        let _ = r.land(r.commit(Changeset { parent: r.head(), author: "Ann <ann@example.com>", message: "big\n", time: 1700000000, changes: [Change { path: "big", blob }] })?)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        r.mirror_all(mut m)?
+        let head = std.bytes.of_str("000dpackfile\n")
+        let s = r.pack_send(m, FetchPlan { to: 1, sends: .Since { from: 0 } }, [], head.clone())?
+        let out = std.bytes.Bytes.new()
+        let steps: u64 = 0
+        loop {
+            let before = out.len()
+            let done = r.send_step(m, mut s, mut out)?
+            assert out.len() - before <= head.len() + SEND_STEP + 64
+            steps += 1
+            if done { break }
+        }
+        let ids = sent_ids(out.view_of())? ?? []
+        assert steps > 3 && ids.len() == s.count() && ids.contains(bloodline.git.Oid.of(.Blob, big).hex())
+    }
+}
+
 test "blob keys read back as the ids they were made from and sort without repeats" {
     let ids = [std.text.repeat("b", 64), std.text.repeat("a", 64), std.text.repeat("b", 64), "0123456789abcdef${std.text.repeat("f", 48)}"]
     let keys = [BlobKey.of(id) for id in ids]
