@@ -1,0 +1,69 @@
+/// Git's smart HTTP read protocol, version 2 only: `GET /info/refs?service=git-upload-pack` and
+/// `POST /git-upload-pack`, so `git clone`, `git fetch` and `git ls-remote` read main, its tags
+/// and environment pointers. Pushes are refused.
+namespace bloodline.server
+
+/// The route id of `GET /info/refs`, past the ids the [[bloodline.Api]] routes take.
+pub const GIT_REFS_ROUTE: u32 = 1_000_001
+/// The route id of `POST /git-upload-pack`.
+pub const GIT_UPLOAD_ROUTE: u32 = 1_000_002
+/// The most a `POST /git-upload-pack` body may hold as sent.
+pub const GIT_UPLOAD_BODY: u64 = 4_194_304
+
+/// The git read protocol, answered from the repository the [[bloodline.Api]] serves.
+pub shareable service GitRead {
+    /// The protocol v2 capability advertisement.
+    fn advertise() -> http.Response
+    /// Answers the request `body`, sent with content encoding `encoding`: the whole answer, or
+    /// `.None` when a pack will follow in steps under `flight`.
+    fn upload(flight: u64, body: [u8], encoding: str) -> Option<http.Response>
+    /// Adds the next part of pack `flight` to `out`; true once it is whole or gone.
+    fn pull(flight: u64, mut out: std.bytes.Bytes) -> bool
+    /// Drops pack `flight`, sent or not.
+    fn forget(flight: u64)
+}
+
+/// Adds the git routes to `b`. A fetch is answered on a worker: planning a large pack reads much
+/// of the mirror before its first byte goes.
+pub fn git_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(http.Method.Get, "/info/refs", GIT_REFS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
+    b.add(http.Method.Post, "/git-upload-pack", GIT_UPLOAD_ROUTE, http.RoutePolicy { max_body: .Some(GIT_UPLOAD_BODY), body_plan: .Worker { max_bytes: .Some(GIT_UPLOAD_BODY) } })?
+}
+
+/// Whether the query `q` asks for `service=git-upload-pack`.
+pub fn asks_upload_pack(q: [u8]) -> bool {
+    for part in std.text.split(std.bytes.to_str(q) ?? "", "&") { if part == "service=git-upload-pack" { return true } }
+    false
+}
+
+/// Whether a `Git-Protocol` header `h` asks for version 2: its parameters are `:`-separated.
+pub fn asks_protocol_two(h: Option<str>) -> bool {
+    for part in std.text.split(h ?? "", ":") { if part == "version=2" { return true } }
+    false
+}
+
+/// The answer to `GET /info/refs`: the v2 capabilities, an `ERR` line for an older protocol, and
+/// 403 for any service but `git-upload-pack`, since this server takes no pushes.
+pub fn info_refs(req: http.Request) -> http.Response needs { GitRead } {
+    if !asks_upload_pack(req.query()) { return http.Response.text(403, "this server serves git-upload-pack only: it takes no pushes") }
+    if !asks_protocol_two(req.header("git-protocol")) { return git_body("advertisement", bloodline.git_v0_refusal()) }
+    GitRead.advertise()
+}
+
+/// A `200` answer of git service type `kind` (`advertisement` or `result`).
+pub fn git_body(kind: str, move b: Vec<u8>) -> http.Response {
+    http.Response.bytes(200, move b).with_header("content-type", "application/x-git-upload-pack-$kind")
+}
+
+/// What `POST /git-upload-pack` gets: the whole answer, or the head of a pack sent in steps.
+pub fn upload_pack(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { GitRead } {
+    if GitRead.upload(meta.request_id, req.body_bytes(), req.header("content-encoding") ?? "") is .Some(answer) { return http.Outcome.Reply(answer) }
+    let head = http.ResponseHead.new(200)
+    let _ = set_fixed(mut head, "content-type", "application/x-git-upload-pack-result")
+    http.Outcome.Pull { head, flight: http.FlightId.new(meta.request_id) }
+}
+
+/// The next part of pack `flight`.
+pub fn pull_pack(flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep needs { GitRead } {
+    if GitRead.pull(flight.raw(), mut out) { http.PullStep.Done } else { http.PullStep.More }
+}

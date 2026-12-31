@@ -77,10 +77,11 @@ priv layer Open: http.HeadGate {
 /// every answer, refusals included, carries headers that keep caches and browsers from storing,
 /// sniffing or framing it. Every request it answers is counted for `GET /metrics`, which it serves
 /// itself, and written to the [[Audit]] log as one `request` line.
-priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, Identity, Audit, std.sys.Clock } {
+priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRead, Identity, Audit, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         b.add(http.Method.Get, "/metrics", METRICS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
+        git_routes(mut b)?
     }
 
     fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
@@ -95,13 +96,18 @@ priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs
         }
     }
 
-    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
-        let answer = if req.route_id() == METRICS_ROUTE { http.Response.text(200, std.sync.Shared.with_mutex(counts, { mut c => c.text() })) } else { http.App.handle(mut req) }
+        if req.route_id() == GIT_UPLOAD_ROUTE { return counted(counts, req, start, upload_pack(meta, req)) }
+        let answer = if req.route_id() == METRICS_ROUTE { http.Response.text(200, std.sync.Shared.with_mutex(counts, { mut c => c.text() })) } else if req.route_id() == GIT_REFS_ROUTE { info_refs(req) } else { http.App.handle(mut req) }
         tally(counts, req, answer.status, start)
         let _ = std.mem.trim_heap()
         http.Outcome.Reply(move answer)
     }
+
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { pull_pack(flight, mut out) }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { GitRead.forget(meta.request_id) }
 
     fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
         for (name, value) in SECURITY_HEADERS { let _ = set_fixed(mut head, name, value) }
@@ -121,6 +127,12 @@ priv fn tally(counts: std.sync.Shared<Mutex<Counts>>, req: http.Request, status:
     let e = request_event(req, status, start)
     std.sync.Shared.with_mutex(counts, { mut c => c.add(e.route, e.status, e.took_us * 1000) })
     Audit.record(e)
+}
+
+/// Counts `outcome`, the answer to `req` begun at `start`: a pack sent in steps counts as `200`.
+priv fn counted(counts: std.sync.Shared<Mutex<Counts>>, req: http.Request, start: u64, move outcome: http.Outcome) -> http.Outcome needs { Identity, Audit, std.sys.Clock } {
+    tally(counts, req, if outcome is http.Outcome.Reply(r) { r.status } else { 200 }, start)
+    outcome
 }
 
 /// The `request` line for `req`, answered with `status`, that the server began on at `start`.
@@ -157,7 +169,7 @@ pub const WORKERS: u64 = 2
 /// answered on this thread; writes and uploads on a pool of worker threads, so no read waits
 /// behind a large blob.
 priv fn run(addr: u32, port: u16)
-    needs { std.sys.Fs, bloodline.Api, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Fs, bloodline.Api, GitRead, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
     let counts = std.sync.Shared.new_mutex(Counts.empty())
@@ -178,9 +190,10 @@ priv fn run(addr: u32, port: u16)
 /// like the rest; the time counted starts when a worker takes the request. Then it hands the
 /// process's freed heap back to the system: glibc keeps each thread's arena at the most it ever
 /// held, so without this every worker and the compression lane keep their peak.
-priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Api, Identity, Audit, std.sys.Clock } {
-    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Api, GitRead, Identity, Audit, std.sys.Clock } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
+        if req.route_id() == GIT_UPLOAD_ROUTE { return counted(counts, req, start, upload_pack(meta, req)) }
         let answer = provide { bloodline.Api.Http.App } { http.App.handle(mut req) }
         tally(counts, req, answer.status, start)
         let _ = std.mem.trim_heap()

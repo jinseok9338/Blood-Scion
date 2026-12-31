@@ -1,0 +1,65 @@
+namespace bloodline.server
+
+priv fn git_req(lines: [str]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    bloodline.git.push_line(mut b, lines[0])
+    if lines.len() > 1 { bloodline.git.push_delim(mut b) }
+    for l in lines[1..lines.len()] { bloodline.git.push_line(mut b, l) }
+    bloodline.git.push_flush(mut b)
+    b.into_vec()
+}
+
+priv fn post_git(body: [u8]) -> http.TestRes needs { http.Exchange } { http.call_exchange(http.TestReq.post("/git-upload-pack").header("content-type", "application/x-git-upload-pack-request").body_bytes(body)) }
+
+priv fn body_text(r: http.TestRes) -> str { std.bytes.to_str(r.body) ?? "" }
+
+test "a git service and protocol version are read from the query and the Git-Protocol header" {
+    let queries: Vec<(str, bool)> = [("service=git-upload-pack", true), ("a=b&service=git-upload-pack", true), ("service=git-receive-pack", false), ("", false), ("service=git-upload-packx", false)]
+    for (q, want) in queries { assert asks_upload_pack(std.bytes.of_str(q)) == want }
+    let headers: Vec<(Option<str>, bool)> = [(.Some("version=2"), true), (.Some("version=2:object-format=sha1"), true), (.Some("version=1"), false), (.Some("version=20"), false), (.None, false)]
+    for (h, want) in headers { assert asks_protocol_two(h) == want }
+}
+
+test "GET /info/refs advertises protocol v2, tells older protocols why not and refuses pushes" {
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Live("/r"), bloodline.Api.Http.App, Open, Hardened(counts) } {
+            let v2 = http.call_exchange(http.TestReq.get("/info/refs?service=git-upload-pack").header("git-protocol", "version=2"))
+            assert v2.status == 200 && v2.body == bloodline.git_capabilities("bloodline/$VERSION") && header_of(v2, "content-type") == "application/x-git-upload-pack-advertisement"
+            let v0 = http.call_exchange(http.TestReq.get("/info/refs?service=git-upload-pack"))
+            assert v0.status == 200 && v0.body == bloodline.git_v0_refusal()
+            assert http.call_exchange(http.TestReq.get("/info/refs?service=git-receive-pack").header("git-protocol", "version=2")).status == 403
+            assert http.call_exchange(http.TestReq.post("/git-receive-pack")).status == 404
+        }
+    }
+}
+
+test "POST /git-upload-pack lists refs, sends a pack for a want, reads gzip bodies and answers ERR for what it refuses" {
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Live("/r"), bloodline.Api.Http.App, Open, Hardened(counts) } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            assert post_git(git_req(["command=ls-refs"])).body == std.bytes.of_str("0000")
+            provide { http.Call.Loopback } { let _ = land_paths(api, ["a", "b/c"])? }
+            let head = provide { http.Call.Loopback } { api.git_sha(1)? }
+            let refs = post_git(git_req(["command=ls-refs", "symrefs"]))
+            assert body_text(refs) == "0050$head HEAD symref-target:refs/heads/main\n003d$head refs/heads/main\n0000"
+            let fetch = git_req(["command=fetch", "want $head", "no-progress", "done"])
+            let plain = post_git(fetch)
+            assert plain.status == 200 && header_of(plain, "content-type") == "application/x-git-upload-pack-result"
+            let n = plain.body.len()
+            assert n > 40 && plain.body[0..13] == std.bytes.of_str("000dpackfile\n")[..] && plain.body[n - 4..n] == std.bytes.of_str("0000")[..]
+            let zipped = http.call_exchange(http.TestReq.post("/git-upload-pack").header("content-encoding", "gzip").body_bytes(std.compress.gzip.compress(fetch)))
+            assert zipped.body == plain.body
+            let cases: Vec<(Vec<u8>, str)> = [
+                (git_req(["command=fetch", "want ${std.text.repeat("1", 40)}", "done"]), "ERR not our ref: ${std.text.repeat("1", 40)}"),
+                (git_req(["command=fetch", "want $head", "filter blob:none", "done"]), "ERR not supported by this server: filter blob:none"),
+                (git_req(["command=object-info"]), "ERR unknown command: object-info"),
+                (std.bytes.of_str("zz"), "ERR malformed pkt-line"),
+            ]
+            for (body, want) in cases { assert body_text(post_git(body)).contains(want) }
+        }
+    }
+}
