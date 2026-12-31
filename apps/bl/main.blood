@@ -70,8 +70,38 @@ pub enum Command {
         name: str,
         @cli.Command(help: "Allow reading only, not commit or land")
         read_only: bool,
+        @cli.Command(help: "Also allow deleting tags; wins over --read-only")
+        admin: bool,
         @cli.Command(help: "Days until it stops working", default: "90")
         days: u64,
+    },
+    /// Lists the tags, or tags a main position for good: `bl tag v1.2.0 main@42 -m "release"`.
+    /// With --delete and --why, an admin token deletes one; its name is never given again.
+    Tag {
+        @cli.Command(positional: true, help: "Tag name; leave out to list the tags", default: "")
+        name: str,
+        @cli.Command(positional: true, help: "What to tag: main, main@N or a changeset id on main", default: "main")
+        at: str,
+        @cli.Command(short: "m", help: "Message, which makes it an annotated git tag", default: "")
+        message: str,
+        @cli.Command(help: "Delete the tag (admin token)")
+        delete: bool,
+        @cli.Command(help: "Why it is deleted", default: "")
+        why: str,
+        @cli.Command(short: "C", help: "Working copy", default: ".")
+        dir: str,
+    },
+    /// Lists environment pointers, shows one's moves, or moves it: `bl env prod main@42 -m "deploy"`.
+    /// A pointer moves only forward along main or back to a position it held before.
+    Env {
+        @cli.Command(positional: true, help: "Pointer name, such as prod; leave out to list them", default: "")
+        name: str,
+        @cli.Command(positional: true, help: "Where to move it: main, main@N or a changeset id on main; leave out to show its moves", default: "")
+        at: str,
+        @cli.Command(short: "m", help: "Why it moves", default: "")
+        why: str,
+        @cli.Command(short: "C", help: "Working copy", default: ".")
+        dir: str,
     },
     /// Lists main's changesets, newest first, optionally only those touching one path.
     Log {
@@ -98,11 +128,12 @@ pub fn run(cmd: Command)
             let vars = bloodline.server.with_secret_files(std.sys.Env.vars())?
             bloodline.server.serve(dir, port, bloodline.server.s3_from_env(vars)?, bloodline.server.pg_from_env(vars)?, bloodline.server.access_from_env(vars)?)?
         },
-        .Token { name, read_only, days } => {
+        .Token { name, read_only, admin, days } => {
             if name.is_empty() || name.contains(" ") || days == 0 { fail Refused { kind: .BadTokenName, name: name.clone() } }
             let token = bloodline.server.new_token()?
             let expires = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + days * 86_400
-            let line = bloodline.server.token_line(token, if read_only { bloodline.server.Role.Read } else { bloodline.server.Role.Write }, name, expires)
+            let role = if admin { bloodline.server.Role.Admin } else if read_only { bloodline.server.Role.Read } else { bloodline.server.Role.Write }
+            let line = bloodline.server.token_line(token, role, name, expires)
             std.sys.Stdio.write_out(std.bytes.of_str("$token\n"))?
             std.sys.Stdio.eprintln("Give the token above to its user as BL_TOKEN; it is not shown again. Add this line to the server's BLOODLINE_TOKENS_FILE and restart it:\n$line")
         },
@@ -146,6 +177,16 @@ pub fn run(cmd: Command)
             let next = if r.conflicts.is_empty() { "commit and land again" } else { "fix the C files, then commit and land again" }
             std.sys.Stdio.write_out(std.bytes.of_str("now on main ${short(r.onto)}; your changes are uncommitted: $next\n"))?
         },
+        .Tag { name, at, message, delete, why, dir } => {
+            let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
+            let tagger = std.sys.Env.var_non_empty("USER") ?? "unknown"
+            let time = std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
+            for l in tag_lines(api, name, at, message, delete, why, tagger, time)? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+        },
+        .Env { name, at, why, dir } => {
+            let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
+            for l in env_lines(api, name, at, why)? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+        },
         .Log { path, limit, dir } => {
             let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
             for l in api.log(if path.is_empty() { .None } else { .Some(path.clone()) }, .Some(limit))? {
@@ -188,7 +229,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         bloodline.Unsupported { found, supported } => { std.sys.Stdio.eprintln("bl: ${bloodline.Unsupported { found, supported }.why()}"); 1 },
         std.os.Errno { .. } => { std.sys.Stdio.eprintln("bl: the system gave no random bytes"); 1 },
         bloodline.NotExported { sha } => { std.sys.Stdio.eprintln("bl: the export's refs/heads/main ($sha) is no commit of this repository"); 1 },
-        bloodline.server.BadTokens { line } => { std.sys.Stdio.eprintln("bl: BLOODLINE_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name> <expires, unix seconds>`"); 1 },
+        bloodline.server.BadTokens { line } => { std.sys.Stdio.eprintln("bl: BLOODLINE_TOKENS_FILE line $line is not `<sha256 hex> <read|write|admin> <name> <expires, unix seconds>`"); 1 },
         bloodline.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("bl: $setting $why"); 1 },
         bloodline.server.BadConfig { missing } => { std.sys.Stdio.eprintln("bl: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
         http.WorkerLimitExceeded { requested, limit } => { std.sys.Stdio.eprintln("bl: $requested worker threads asked, this machine allows $limit"); 1 },
@@ -206,7 +247,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
 pub fn server_said(status: u16, body: [u8]) -> str {
     let p = std.json.decode_bytes<bloodline.Problem>(body) ?? bloodline.Problem { error: "", why: "the server answered $status" }
     let said = if p.paths.is_empty() { p.why } else { "${p.why}: ${std.text.join(p.paths, ", ")}" }
-    if status == 409 { "$said (run bl rebase, fix them, then commit and land)" } else { said }
+    if status == 409 && p.error == "conflict" { "$said (run bl rebase, fix them, then commit and land)" } else { said }
 }
 
 priv fn show_pulled(p: Pulled) needs { std.sys.Stdio } fails { std.sys.IoError } {

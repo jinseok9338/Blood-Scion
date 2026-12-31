@@ -35,7 +35,7 @@ pub enum Access {
     Forbidden { name: str },
 }
 
-/// Parses the tokens file: one `<sha256 hex> <read|write> <name> <expires, unix seconds>` per
+/// Parses the tokens file: one `<sha256 hex> <read|write|admin> <name> <expires, unix seconds>` per
 /// line, as `bl token` prints them; blank lines and lines starting with `#` are skipped.
 pub fn Tokens.parse(text: str) -> Tokens fails { BadTokens } {
     let by_hash: Map<str, Grant> = Map.new()

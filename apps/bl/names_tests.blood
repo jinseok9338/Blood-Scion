@@ -1,0 +1,44 @@
+namespace bl
+
+test "bl tag, bl env and bl token --admin take their names, positions, messages and flags" {
+    let cases: Vec<(Vec<str>, str)> = [
+        (["tag"], "list"),
+        (["tag", "v1.2.0", "main@4", "-m", "release"], "v1.2.0 main@4 release false "),
+        (["tag", "v1", "--delete", "--why", "bad build"], "v1 main  true bad build"),
+        (["env"], "list"),
+        (["env", "prod"], "prod  "),
+        (["env", "prod", "main", "-m", "deploy"], "prod main deploy"),
+    ]
+    for (args, want) in cases {
+        let got = match cli.parse<Command>(args)? {
+            .Tag { name, at, message, delete, why, .. } => if name.is_empty() { "list" } else { "$name $at $message $delete $why" },
+            .Env { name, at, why, .. } => if name.is_empty() { "list" } else { "$name $at $why" },
+            _ => "other",
+        }
+        assert got == want
+    }
+    assert cli.parse<Command>(["token", "root", "--admin"])? is .Token { admin, read_only, .. } && admin && !read_only
+}
+
+test "bl tag makes, lists and deletes tags, and bl env moves a pointer and shows who moved it where and why" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        seed(api, "a", "1")?
+        seed(api, "b", "2")?
+        assert tag_lines(api, "", "main", "", false, "", "ann", 1)?.is_empty()
+        let plain = tag_lines(api, "v1", "main@1", "", false, "", "ann", 1)?
+        assert plain == ["tagged v1 main@1 git ${short(api.git_sha(1)?)}"]
+        let annotated = tag_lines(api, "v2", "main", "release", false, "", "ann", 1)?
+        assert annotated[0].starts_with("tagged v2 main@2 git ") && !annotated[0].ends_with(short(api.git_sha(2)?))
+        assert tag_lines(api, "", "main", "", false, "", "ann", 1)?.len() == 2
+        assert tag_lines(api, "v1", "main", "", true, "wrong build", "ann", 1)? == ["deleted v1 (main@1): wrong build"]
+        assert tag_lines(api, "", "main", "", false, "", "ann", 1)? == [annotated[0][7..].clone()]
+        let refused = try { let _ = tag_lines(api, "v2", "main@1", "", false, "", "ann", 1)?; "" } catch { http.ClientError.Response { status, body, .. } => server_said(status, body), _ => ? }
+        assert refused == "this tag already names another position or note, and a tag never moves: v2"
+        assert env_lines(api, "prod", "main@1", "first")? == ["prod now at main@1"]
+        assert env_lines(api, "prod", "main", "deploy")? == ["prod now at main@2"]
+        assert env_lines(api, "prod", "main@1", "rollback")? == ["prod now at main@1"]
+        assert env_lines(api, "", "", "")? == ["prod main@1"]
+        assert env_lines(api, "prod", "", "")? == ["main@1: first", "main@2 from main@1: deploy", "main@1 from main@2: rollback"]
+    }
+}
