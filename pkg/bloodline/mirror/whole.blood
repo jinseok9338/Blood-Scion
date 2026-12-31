@@ -1,0 +1,83 @@
+/// Whole (not deltified) entries of the packs an export published, so a fetch that cannot take
+/// the export's packs as they are can still send their entries for the objects it needs, already
+/// compressed.
+namespace bloodline
+
+/// Ids one read of an index takes while looking for many ids at once.
+priv const IDX_READ: u64 = 4_096
+/// Bytes of a pack read for an entry's header.
+priv const ENTRY_HEAD: u64 = 16
+
+/// Where the pack `pack` of a list of stored packs holds an object whole: the offset of its entry.
+@derive(Copy, Eq, Show)
+pub struct WholeAt {
+    pub pack: u64
+    pub at: u64
+}
+
+/// Whether `ids` rise strictly, as an index lists them.
+pub fn ids_rise_strictly(ids: [bloodline.git.Oid]) -> bool {
+    for i in 1..ids.len() { if !ids[i - 1].before(ids[i]) { return false } }
+    true
+}
+
+/// For each of `ids`, where a pack of `packs` holds it whole, if one does: each index is read once,
+/// [[IDX_READ]] ids at a time, beside the ids, so many ids cost one pass over each index.
+pub fn whole_entries(packs: [StoredPack], ids: [bloodline.git.Oid]) -> Vec<Option<WholeAt>> needs { std.sys.Fs } fails { std.sys.IoError } requires ids_rise_strictly(ids) ensures { r => r.len() == ids.len() } {
+    let out: Vec<Option<WholeAt>> = [.None for _ in 0..ids.len()]
+    for k in 0..packs.len() { packs[k].find_whole(k, ids, mut out)? }
+    out
+}
+
+/// Fills in `out` where pack `k`, `p`, holds one of `ids` whole and no earlier pack was found to.
+priv fn StoredPack.find_whole(p: StoredPack, k: u64, ids: [bloodline.git.Oid], mut out: Vec<Option<WholeAt>>) needs { std.sys.Fs } fails { std.sys.IoError } requires ids.len() == out.len() {
+    let idx = std.sys.Fs.open("${p.pack[0..p.pack.len() - 5]}.idx", std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move idx)
+    let pack = std.sys.Fs.open(p.pack, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move pack)
+    let n = std.bytes.load_u32_be(std.sys.Fs.read_exact_at(idx, 8 + 255 * 4, 4)?, 0).to_u64()
+    let (at, i) = (0u64, 0u64)
+    while at < n && i < ids.len() {
+        let many = std.num.min(n - at, IDX_READ)
+        let chunk = std.sys.Fs.read_exact_at(idx, 8 + 256 * 4 + 20 * at, 20 * many)?
+        let offs = std.sys.Fs.read_exact_at(idx, 8 + 256 * 4 + 24 * n + 4 * at, 4 * many)?
+        for j in 0..many {
+            let x = bloodline.git.Oid.from_raw(chunk[20 * j..20 * j + 20])
+            while i < ids.len() && ids[i].before(x) { i += 1 }
+            if i == ids.len() { return }
+            if ids[i] != x || out[i].is_some() { continue }
+            let off = idx_offset(idx, n, std.bytes.load_u32_be(offs, 4 * j).to_u64())?
+            if off + ENTRY_HEAD <= p.bytes && bloodline.git.entry_head(std.sys.Fs.read_exact_at(pack, off, ENTRY_HEAD)?).is_some() { out[i] = .Some(WholeAt { pack: k, at: off }) }
+        }
+        at += many
+    }
+}
+
+/// The pack offset `small`, as index `idx` of `n` objects lists it: from its 8-byte table when large.
+priv fn idx_offset(idx: std.os.Fd, n: u64, small: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if small < bloodline.git.BIG_OFFSET { return small }
+    std.bytes.load_u64_be(std.sys.Fs.read_exact_at(idx, 8 + 256 * 4 + 28 * n + 8 * (small - bloodline.git.BIG_OFFSET), 8)?, 0)
+}
+
+/// Adds to `out` the whole entries `reused` names from `from` on, as stored, while they are in
+/// pack `k`, `p`, and `out` holds fewer than `budget` bytes; answers how many it added. Each zlib
+/// stream is inflated only to find where it ends and that it holds as many bytes as its header says.
+pub fn StoredPack.push_whole(p: StoredPack, k: u64, reused: [WholeAt], from: u64, budget: u64, mut out: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires from < reused.len() && reused[from].pack == k ensures { n => n >= 1 } {
+    let fd = std.sys.Fs.open(p.pack, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let end = p.bytes - bloodline.git.PACK_SUM
+    let body: Vec<u8> = []
+    let i = from
+    while i < reused.len() && reused[i].pack == k && (i == from || out.len() < budget) {
+        let at = reused[i].at
+        if at < bloodline.git.PACK_HEAD || at + ENTRY_HEAD > end { fail Broken { kind: .CorruptDerived, at, detail: "${p.pack}: an entry past its end" } }
+        let .Some((_, size, head)) = bloodline.git.entry_head(std.sys.Fs.read_exact_at(fd, at, ENTRY_HEAD)?) else { fail Broken { kind: .CorruptDerived, at, detail: "${p.pack}: not a whole entry" } }
+        let b = std.sys.Fs.read_exact_at(fd, at, std.num.min(head + size + size / 8 + 64, end - at))?
+        body.clear()
+        let got = try { std.compress.deflate.inflate_zlib_consumed_into(b[head..b.len()], std.compress.deflate.Options { max_out: size }, mut body)? } catch { std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated | std.compress.deflate.Error.OutputTooLarge | std.compress.deflate.Error.ChecksumMismatch | std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => fail Broken { kind: .CorruptDerived, at, detail: "${p.pack}: an entry that does not inflate" } }
+        if got.written != size { fail Broken { kind: .CorruptDerived, at, detail: "${p.pack}: an entry of another size" } }
+        out.push_bytes(b[0..head + got.consumed])
+        i += 1
+    }
+    i - from
+}

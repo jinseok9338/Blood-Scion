@@ -53,6 +53,8 @@ case_export_return() {
   line src > want; serve
   g clone -q "$url" reused 2> clone.err || { cat clone.err; fail "a clone of packs holding bytes a path went back to was refused"; }
   same_history reused want; same_objects src HEAD reused HEAD
+  g clone -q --depth 1 "$url" shallow 2> clone.err || { cat clone.err; fail "a depth-1 clone sent from whole entries of the export's packs was refused"; }
+  [ "$(git -C shallow rev-parse HEAD^{tree})" = "$(git -C src rev-parse HEAD^{tree})" ] || fail "a depth-1 clone from the export's packs has another tree"
   halt
   x=repo/git.export; head=$(git -C "$x" rev-parse main)
   { echo "$head"; git -C "$x" rev-parse "$head^{tree}"; git -C "$x" ls-tree -r -t "$head" | awk '$2 != "commit" { print $3 }'; } | git -C "$x" pack-objects -q --delta-base-offset --stdout > older.pack

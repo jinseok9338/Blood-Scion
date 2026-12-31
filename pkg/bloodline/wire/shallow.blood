@@ -1,0 +1,86 @@
+/// A fetch of one main position whole, as `git clone --depth 1` asks: every tree and blob main
+/// holds there and its commit. Those the export in [[Repo.git_packs]] holds whole go as its stored
+/// entries; only the rest is compressed while sending.
+namespace bloodline
+
+/// Adds to `out` the git id of each file and symlink under tree `tree`.
+priv fn GitMirror.file_ids(m: GitMirror, tree: bloodline.git.Oid, mut out: Vec<bloodline.git.Oid>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    for e in m.store.tree_of(tree)? {
+        match e.mode {
+            .Dir => m.file_ids(e.id, mut out)?,
+            .Gitlink => (),
+            _ => out.push(e.id),
+        }
+    }
+}
+
+/// Adds to `out` the path, after `prefix`, of each file and symlink under tree `tree` whose id
+/// `found` has no entry for: `found[i]` answers `ids[i]`, and `ids` hold every such id.
+priv fn GitMirror.unfound_paths(m: GitMirror, tree: bloodline.git.Oid, prefix: str, ids: [bloodline.git.Oid], found: [Option<WholeAt>], mut out: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires ids.len() == found.len() {
+    for e in m.store.tree_of(tree)? {
+        let path = if prefix.is_empty() { e.name.clone() } else { "$prefix/${e.name}" }
+        match e.mode {
+            .Dir => m.unfound_paths(e.id, path, ids, found, mut out)?,
+            .Gitlink => (),
+            _ => if found[place_of(ids, e.id)].is_none() { let _ = out.insert(path) },
+        }
+    }
+}
+
+/// Where `id` is in `ids`, which rise strictly and hold it ([[sort_oids]]).
+priv fn place_of(ids: [bloodline.git.Oid], id: bloodline.git.Oid) -> u64 requires !ids.is_empty() ensures { i => i < ids.len() } {
+    let (lo, hi) = (0u64, ids.len())
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if id.before(ids[mid]) { hi = mid } else { lo = mid }
+    }
+    lo
+}
+
+/// Sorts `ids` and drops repeats.
+priv fn sort_oids(mut ids: Vec<bloodline.git.Oid>) ensures { _ => ids_rise_strictly(ids) } {
+    ids.sort_by { a, b => if a.before(b) { .Less } else if b.before(a) { .Greater } else { .Equal } }
+    let w: u64 = 0
+    for i in 0..ids.len() {
+        if w == 0 || ids[w - 1] != ids[i] {
+            ids[w] = ids[i]
+            w += 1
+        }
+    }
+    ids.truncate(w)
+}
+
+/// Lists in `s` what main position `pos` alone needs, when the export has packs: its trees and
+/// commit from the mirror, and the blob of each file. Each object a pack holds whole goes as that
+/// entry. The mirror's tree leaves out redacted blobs and gitlinks, so its files are the blobs to
+/// send. False, listing nothing, when there are no packs.
+pub fn Repo.list_snapshot(r: Repo, m: GitMirror, pos: u64, mut seen: Set<bloodline.git.Oid>, mut s: PackSend) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires pos >= 1 && pos <= m.len() {
+    let holders = m.stored_packs(r.git_packs())?
+    if holders.is_empty() { return false }
+    s.holders = holders
+    m.new_trees(.None, m.tree(pos)?, mut seen, mut s.stored)?
+    s.stored.push(m.commit(pos)?)
+    let ids = s.stored.clone()
+    m.file_ids(m.tree(pos)?, mut ids)?
+    sort_oids(mut ids)
+    let found = whole_entries(s.holders, ids)?
+    for f in found { if f is .Some(w) { s.reused.push(w) } }
+    s.reused.sort_by { a, b => if a.pack != b.pack { a.pack.cmp(b.pack) } else { a.at.cmp(b.at) } }
+    s.stored = s.stored.filter { id => found[place_of(ids, id)].is_none() }
+    let fresh: Set<str> = Set.new()
+    m.unfound_paths(m.tree(pos)?, "", ids, found, mut fresh)?
+    r.blobs_at(pos, fresh, mut s.blobs)?
+    true
+}
+
+/// Adds to `out` the blob of each file at `paths` in main position `pos`.
+priv fn Repo.blobs_at(r: Repo, pos: u64, paths: Set<str>, mut out: Vec<BlobKey>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let rev = r.state.with { mut s => s.index.main_ids.id(pos)? }
+    let after = ""
+    while !paths.is_empty() {
+        let page = r.list_page(rev, "", after, LIST_PAGE) catch { Missing { .. } => fail Broken { kind: .CorruptDerived, at: pos, detail: "main lost a position" }, _ => ? }
+        for f in page { if paths.contains(f.path) && is_id(f.blob) { out.push(BlobKey.of(f.blob)) } }
+        if page.len() < LIST_PAGE { return }
+        after = page[page.len() - 1].path.clone()
+    }
+}
