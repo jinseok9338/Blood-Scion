@@ -1,0 +1,53 @@
+namespace bloodline
+
+priv const FIRST_COMMIT: str = "790ffb0a70660679206b077936c9f0df02607658"
+
+priv fn ann_at(time: u64, message: str) -> Changeset { Changeset { parent: "", author: "Ann <ann@example.com>", message: message.clone(), time, changes: [] } }
+
+priv fn commit_hex(c: Changeset, parent: Option<str>) -> str {
+    let p: Option<bloodline.git.Oid> = if parent is .Some(s) { .Some(bloodline.git.Oid.parse(s)) } else { .None }
+    bloodline.git.Oid.of(.Commit, git_commit_body(c, bloodline.git.Oid.parse(EMPTY_TREE), p)).hex()
+}
+
+test "a mirrored commit's id matches what git commit-tree and hash-object print for the same commit" {
+    let native = ann_at(1700000000, "first\n")
+    let imported = ann_at(1700000000, "caf?\n")
+    imported.author_tz = "-0130"
+    imported.committer = .Some(Committer { name: "Bob <bob@example.com>", time: 1700000100, tz: "+0900" })
+    imported.git = .Some(GitOrigin { sha: FIRST_COMMIT, raw_message: "636166e90a" })
+    let signed = ann_at(1700000000, "signed\n")
+    signed.git = .Some(GitOrigin { sha: FIRST_COMMIT, headers: [GitHeader { name: "gpgsig", value: "-----BEGIN PGP SIGNATURE-----\n\niQEz\n-----END PGP SIGNATURE-----" }] })
+    let plain = Changeset { parent: "", author: "t", message: "m", time: 1, changes: [] }
+    let cases: Vec<(Changeset, Option<str>, str)> = [
+        (native, .None, FIRST_COMMIT),
+        (imported, .Some(FIRST_COMMIT), "9d9082ebf07278f28e7dda196fb6f1027c659b61"),
+        (plain, .None, "ea76826619f1c3187bb02915bf05422e61e6174a"),
+        (signed, .Some(FIRST_COMMIT), "7b4c5a65d303a5b87cfbfa49e2315d9afcf15745"),
+    ]
+    for (c, parent, want) in cases { assert commit_hex(c, parent) == want }
+}
+
+test "a name splits into name and email only in the form Name <email>, and git never sees an angle bracket elsewhere" {
+    let cases: Vec<(str, str, str)> = [
+        ("Ann <ann@example.com>", "Ann", "ann@example.com"),
+        ("t", "t", ""),
+        ("a<b>c", "abc", ""),
+        ("Ann<ann@example.com>", "Annann@example.com", ""),
+        ("x <y> <z>", "x y z", ""),
+        ("<e>", "e", ""),
+        ("Ann <>", "Ann", ""),
+    ]
+    for (name, who, email) in cases {
+        let p = git_person(name, 5, "-0000")
+        assert p.name == who && p.email == email && p.secs == 5 && p.zone == "-0000"
+    }
+    assert git_person("t", std.u64.MAX, "").secs == std.i64.MAX && git_person("t", 0, "").zone == "+0000"
+}
+
+test "an imported header git cannot write is left out, and the others keep their order" {
+    let c = ann_at(1, "m")
+    c.git = .Some(GitOrigin { sha: FIRST_COMMIT, headers: [GitHeader { name: "mergetag", value: "a" }, GitHeader { name: "a b", value: "x" }, GitHeader { name: "a<", value: "x" }, GitHeader { name: "nul", value: "x\u{0}" }, GitHeader { name: "encoding", value: "latin1" }] })
+    let body = git_commit_body(c, bloodline.git.Oid.parse(EMPTY_TREE), .None)
+    let want = "tree $EMPTY_TREE\nauthor Ann <ann@example.com> 1 +0000\ncommitter Ann <ann@example.com> 1 +0000\nmergetag a\nencoding latin1\n\nm"
+    assert body == std.bytes.of_str(want)
+}
