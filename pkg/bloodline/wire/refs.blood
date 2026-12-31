@@ -1,0 +1,94 @@
+/// The refs the git read protocol advertises: `HEAD` and `refs/heads/main` at main's last
+/// position, `refs/heads/env/<name>` for each environment pointer and `refs/tags/<name>` for each
+/// tag. Nothing else: refs the server keeps for itself live under [[HIDDEN_REFS]] and are never listed.
+namespace bloodline
+
+/// Where refs the server keeps for itself would live, so no advertised name may start with it.
+pub const HIDDEN_REFS: str = "refs/bloodline/"
+
+/// An advertised ref: its name, the object it names, and the commit an annotated tag peels to.
+@derive(Eq, Show)
+pub struct GitRef {
+    pub name: str
+    pub id: bloodline.git.Oid
+    pub peeled: Option<bloodline.git.Oid> = .None
+}
+
+/// Whether `s` starts with `p`, byte by byte.
+priv fn has_prefix(s: str, p: str) -> bool {
+    if s.len() < p.len() { return false }
+    for i in 0..p.len() { if s.byte(i) != p.byte(i) { return false } }
+    true
+}
+
+priv fn is_head(s: str) -> bool { s.len() == 4 && has_prefix(s, "HEAD") }
+
+/// Whether `name` is one the protocol may advertise: `HEAD`, a branch or a tag, never a hidden ref.
+pub fn advertisable(name: str) -> bool {
+    !has_prefix(name, HIDDEN_REFS) && (is_head(name) || has_prefix(name, "refs/heads/") || has_prefix(name, "refs/tags/"))
+}
+
+/// Whether `refs` start with `HEAD` and list advertisable names in byte order after it, each once.
+pub fn refs_in_order(refs: [GitRef]) -> bool {
+    for i in 0..refs.len() {
+        if !advertisable(refs[i].name) || (i == 0) != is_head(refs[i].name) { return false }
+        if i > 1 && !sorts_before(refs[i - 1].name, refs[i].name) { return false }
+    }
+    true
+}
+
+/// The refs of `r` as reads see it, once `m` holds every position reads see: none while main
+/// is empty. Tags and pointers are read before the mirror catches up, so each names a position
+/// the mirror holds.
+pub fn Repo.git_refs(r: Repo, mut m: GitMirror) -> Vec<GitRef> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } ensures { refs => refs_in_order(refs) } {
+    let tags = r.tags()
+    let pointers = r.pointers()
+    r.mirror_all(mut m)?
+    if m.len() == 0 { return [] }
+    let head = m.commit(m.len())?
+    let out = [GitRef { name: "HEAD", id: head }]
+    for p in pointers { out.push(GitRef { name: "refs/heads/env/${p.name}", id: m.commit(p.pos)? }) }
+    out.push(GitRef { name: "refs/heads/main", id: head })
+    for t in tags { out.push(tag_ref(t, m.commit(t.pos)?)?) }
+    out
+}
+
+/// The ref of tag `t` whose position's commit is `commit`: the annotated tag object, peeling to
+/// the commit, when it has a note; else the commit.
+pub fn tag_ref(t: Tagged, commit: bloodline.git.Oid) -> GitRef fails { Broken } {
+    let id = git_tag_oid(t, commit) catch { Invalid { .. } => fail Broken { kind: .CorruptLog, detail: "tag ${t.name} cannot be a git tag" } }
+    GitRef { name: "refs/tags/${t.name}", id, peeled: if t.note.is_some() { .Some(commit) } else { .None } }
+}
+
+/// The capability advertisement of protocol v2, `agent` naming the server.
+pub fn git_capabilities(agent: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for line in ["version 2", "agent=$agent", "ls-refs", "fetch=shallow", "object-format=sha1"] { bloodline.git.push_line(mut b, line) }
+    bloodline.git.push_flush(mut b)
+    b.into_vec()
+}
+
+/// The answer to `ls-refs` asked `l` of `refs`: one line per ref it lists, `HEAD` naming its
+/// target when asked for symrefs and annotated tags their commit when asked to peel, then a flush.
+pub fn ls_refs_answer(refs: [GitRef], l: bloodline.git.LsRefs) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for g in refs {
+        if !l.lists(g.name) { continue }
+        let line = "${g.id.hex()} ${g.name}"
+        if l.symrefs && g.name == "HEAD" { line = "$line symref-target:refs/heads/main" }
+        if l.peel && g.peeled is .Some(c) { line = "$line peeled:${c.hex()}" }
+        bloodline.git.push_line(mut b, line)
+    }
+    bloodline.git.push_flush(mut b)
+    b.into_vec()
+}
+
+/// What a client that asked without protocol v2 gets: the smart HTTP service line, then an `ERR`
+/// line its git prints, as this server speaks only version 2.
+pub fn git_v0_refusal() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    bloodline.git.push_line(mut b, "# service=git-upload-pack")
+    bloodline.git.push_flush(mut b)
+    bloodline.git.push_line(mut b, "ERR this server speaks git protocol version 2 only: use git 2.18 or newer with protocol.version=2")
+    b.into_vec()
+}

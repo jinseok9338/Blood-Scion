@@ -1,0 +1,82 @@
+namespace bloodline
+
+/// Lands `n` positions on `r`, each writing file `f`.
+priv fn land_n(r: Repo, n: u64) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken } {
+    for i in 0..n {
+        let blob = r.put_blob(std.bytes.of_str("v$i\n"), "")?
+        let _ = r.land(r.commit(Changeset { parent: r.head(), author: "Ann <ann@example.com>", message: "step $i\n", time: 1700000000 + i, changes: [Change { path: "f", blob }] })?)?
+    }
+}
+
+/// Three positions, annotated tag `v1` on 1, lightweight `v2` on 3, `prod` on 2 and `staging` on 3.
+priv fn named_repo(r: Repo) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, NameConflict } {
+    land_n(r, 3)?
+    let note = TagNote { tagger: Committer { name: "Ann <ann@example.com>", time: 1700000100, tz: "+0900" }, message: "first\n" }
+    let _ = r.tag("v1", "main@1", .Some(note), .None)?
+    let _ = r.tag("v2", "main@3", .None, .None)?
+    let _ = r.move_pointer("staging", "main@3", "try", .None)?
+    let _ = r.move_pointer("prod", "main@2", "ship", .None)?
+}
+
+test "the refs are HEAD, the pointers as env branches, main and the tags, each at its position's commit" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        assert r.git_refs(mut m)?.is_empty()
+        named_repo(r)?
+        let refs = r.git_refs(mut m)?
+        let c = [m.commit(p)? for p in 1..4u64]
+        let v1 = refs[4].id
+        assert refs == [
+            GitRef { name: "HEAD", id: c[2] },
+            GitRef { name: "refs/heads/env/prod", id: c[1] },
+            GitRef { name: "refs/heads/env/staging", id: c[2] },
+            GitRef { name: "refs/heads/main", id: c[2] },
+            GitRef { name: "refs/tags/v1", id: v1, peeled: .Some(c[0]) },
+            GitRef { name: "refs/tags/v2", id: c[2] },
+        ][..]
+        assert v1 != c[0] && v1.hex() == r.tag_line(mut m, r.tag_named("v1")?)?.git
+    }
+}
+
+test "ls-refs lists the refs a prefix asks for, HEAD's target and peeled tags only when asked" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        named_repo(r)?
+        let refs = r.git_refs(mut m)?
+        let head = refs[0].id.hex()
+        let v1 = refs[4].id.hex()
+        let c1 = m.commit(1)?.hex()
+        let cases: Vec<(Vec<str>, str)> = [
+            (["ref-prefix HEAD"], "0032$head HEAD\n0000"),
+            (["symrefs", "ref-prefix HEAD"], "0050$head HEAD symref-target:refs/heads/main\n0000"),
+            (["ref-prefix refs/tags/v1"], "003a$v1 refs/tags/v1\n0000"),
+            (["peel", "ref-prefix refs/tags/v1"], "006a$v1 refs/tags/v1 peeled:$c1\n0000"),
+            (["ref-prefix refs/bloodline/"], "0000"),
+        ]
+        for (args, want) in cases { assert std.bytes.to_str(ls_refs_answer(refs, bloodline.git.ls_refs_args(args)?))? == want }
+        let all = std.bytes.to_str(ls_refs_answer(refs, bloodline.git.LsRefs {}))?
+        assert std.text.lines(all).len() == 7 && !all.contains(HIDDEN_REFS)
+    }
+}
+
+test "no ref under refs/bloodline is ever advertisable, nor one outside HEAD, branches and tags" {
+    let cases: Vec<(str, bool)> = [("HEAD", true), ("refs/heads/main", true), ("refs/heads/env/prod", true), ("refs/tags/v1", true), ("refs/bloodline/drafts", false), ("refs/bloodline/", false), ("refs/notes/x", false), ("HEADS", false), ("", false)]
+    for (name, want) in cases { assert advertisable(name) == want }
+    let id = bloodline.git.Oid.of(.Blob, [])
+    assert !refs_in_order([GitRef { name: "HEAD", id }, GitRef { name: "refs/bloodline/x", id }])
+    assert !refs_in_order([GitRef { name: "refs/heads/main", id }])
+    assert !refs_in_order([GitRef { name: "HEAD", id }, GitRef { name: "refs/tags/b", id }, GitRef { name: "refs/tags/a", id }])
+    assert refs_in_order([GitRef { name: "HEAD", id }, GitRef { name: "refs/heads/main", id }, GitRef { name: "refs/tags/a", id }])
+}
+
+test "the advertisement offers ls-refs, fetch with shallow and SHA-1, and older protocols hear why not" {
+    assert std.bytes.to_str(git_capabilities("bloodline/1.2.3"))? == "000eversion 2\n001aagent=bloodline/1.2.3\n000cls-refs\n0012fetch=shallow\n0017object-format=sha1\n0000"
+    let v0 = std.bytes.to_str(git_v0_refusal())?
+    assert v0.starts_with("001e# service=git-upload-pack\n0000") && v0.contains("ERR this server speaks git protocol version 2 only")
+}
