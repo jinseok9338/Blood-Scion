@@ -8,9 +8,94 @@ pub const SPARE_FDS: u64 = 64
 pub const DEFAULT_FILES: u64 = 256
 
 /// How many connections a process allowed `files` open descriptors holds at once: all but
-/// [[SPARE_FDS]], or half when the limit is that small. A connection past it is closed at once.
+/// [[SPARE_FDS]], or half when the limit is that small. A connection past it is closed at once;
+/// before it, from [[busy_at]], requests are answered 503.
 pub fn max_conns(files: u64) -> u64 ensures { n => n > 0 && (n < files || files < 2) } {
     if files > SPARE_FDS * 2 { files - SPARE_FDS } else { std.num.max(files / 2, 1) }
+}
+
+/// How many of the connections a server holds are kept for answers: once the process's
+/// descriptors reach them, a request is answered 503 with `Retry-After` unless it continues an
+/// upload, so a client over the cap hears why and an upload in progress goes on.
+pub const ANSWER_SLOTS: u64 = 16
+
+/// The lowest free descriptor number from which a process allowed `files` open descriptors turns
+/// requests away: [[ANSWER_SLOTS]] below [[max_conns]], or a quarter below it when that is small.
+/// Every descriptor under a free one is open, so the cap is reached only after this.
+pub fn busy_at(files: u64) -> u64 ensures { n => n > 0 && n <= max_conns(files) } {
+    let held = max_conns(files)
+    held - std.num.min(ANSWER_SLOTS, held / 4)
+}
+
+/// Whether a request on `route` continues an upload already started (its size, a part or its end).
+pub fn continues_upload(route: str) -> bool { route.starts_with("/uploads/") }
+
+/// The answer to a request turned away while the server is near its open-file limit.
+pub fn busy() -> http.Response {
+    let why = "the server holds as many connections as it can; try again after Retry-After seconds"
+    http.Response.json(503, bloodline.Problem { error: "busy", why }).with_header("retry-after", "1").with_header("connection", "close")
+}
+
+/// Whether the process is so near its open-file limit that new requests are turned away.
+pub service Room {
+    /// Whether a request on connection `conn` (its [[http.ConnId.raw]]) is turned away.
+    fn full(conn: u64) -> bool
+}
+
+/// Never full: for servers in tests, which open no sockets.
+pub layer Room.Plenty: Room {
+    fn full(_conn: u64) -> bool { false }
+}
+
+/// How long one look at the descriptors stands for requests on connections seen before, in
+/// milliseconds. A look opens and closes a socket: made for every request it cost 10% of the reads
+/// a second at 64 readers (#191), so it is made for each new connection and then at most this often.
+pub const LOOK_MS: u64 = 10
+
+/// Full while the lowest free descriptor number is `busy_at` or more, or none is free.
+pub layer Room.Descriptors(busy_at: u64): Room needs { std.sys.Net, std.sys.Clock } {
+    let seen: Mutex<Seen> = Mutex.new(Seen {})
+    fn full(conn: u64) -> bool {
+        let ms = std.sys.Clock.now() / 1_000_000
+        seen.with { mut s =>
+            let first = s.first(conn)
+            if first || ms >= s.at_ms + LOOK_MS {
+                s.full = lowest_free() >= busy_at
+                s.at_ms = ms
+            }
+            s.full
+        }
+    }
+}
+
+/// The connection last seen in each reactor slot, and the last look at the descriptors.
+pub struct Seen {
+    pub conns: Vec<u64> = []
+    pub at_ms: u64 = 0
+    pub full: bool = false
+}
+
+/// Whether `conn` is new: not the connection last seen in its slot. Notes it as that one.
+pub fn Seen.first(mut s: Seen, conn: u64) -> bool ensures { _ => s.last_in(conn) == conn } {
+    if s.last_in(conn) == conn { return false }
+    let slot = conn & 0xffff_ffff
+    if s.conns.len() <= slot { s.conns.reserve(slot + 1 - s.conns.len()); while s.conns.len() <= slot { s.conns.push(0) } }
+    s.conns[slot] = conn
+    true
+}
+
+/// The connection last seen in the slot of `conn`, 0 if none: a connection's generation is never 0.
+pub fn Seen.last_in(s: Seen, conn: u64) -> u64 {
+    let slot = conn & 0xffff_ffff
+    if slot < s.conns.len() { s.conns[slot] } else { 0 }
+}
+
+/// The number the next descriptor would get: the kernel gives the lowest free one, so every
+/// descriptor below it is open. [[std.u64.MAX]] when none is free.
+pub fn lowest_free() -> u64 needs { std.sys.Net } {
+    let s = std.sys.Net.socket(.V4, .Stream) catch { std.sys.IoError { .. } => return std.u64.MAX }
+    defer { std.sys.Net.close(move s) ?? () }
+    s.borrow().raw_fd().to_u64()
 }
 
 /// This process's soft open-file limit, from `/proc/self/limits` on Linux, else [[DEFAULT_FILES]].
@@ -49,4 +134,23 @@ test "the soft open-file limit is read from the Max open files line" {
         ("", .None),
     ]
     for (text, want) in cases { assert soft_file_limit(text) == want }
+}
+
+test "requests are turned away below the connection cap, a quarter of it at most" {
+    for (files, at) in [(1048576u64, 1048496u64), (1024, 944), (256, 176), (128, 48), (10, 4), (2, 1), (1, 1), (0, 1)] {
+        assert busy_at(files) == at
+    }
+}
+
+test "only requests that go on with an upload already started pass a full server" {
+    let cases = [("/uploads/{id}", true), ("/uploads/{id}/blob", true), ("/uploads", false), ("/head", false), ("/blobs", false), ("", false)]
+    for (route, passes) in cases { assert continues_upload(route) == passes }
+}
+
+test "a connection counts as new the first time it is seen in its slot" {
+    let s = Seen {}
+    let slot1 = (1u64 << 32) | 1
+    let again = (2u64 << 32) | 1
+    let steps: [(u64, bool); 6] = [(slot1, true), (slot1, false), ((1u64 << 32) | 2, true), (again, true), (again, false), (slot1, true)]
+    for (conn, first) in steps { assert s.first(conn) == first }
 }

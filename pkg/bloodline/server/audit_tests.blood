@@ -6,7 +6,7 @@ test "each request is one line with who, route and status; refusals add why; the
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem, std.sys.Clock.Fixed } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.FromTokens(t), Live("/r"), bloodline.Api.Http.App, Gate(t, 50), Hardened(counts) } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.FromTokens(t), Live("/r"), bloodline.Api.Http.App, Gate(t, 50), Room.Plenty, Hardened(counts) } {
             assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer $token")).status == 200
             assert http.call_exchange(http.TestReq.get("/head")).status == 401
             assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer bl_nope")).status == 401

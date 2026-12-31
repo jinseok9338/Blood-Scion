@@ -76,16 +76,21 @@ priv layer Open: http.HeadGate {
 /// The API as an [[http.Exchange]]: heads pass the [[http.HeadGate]] before any body is read, and
 /// every answer, refusals included, carries headers that keep caches and browsers from storing,
 /// sniffing or framing it. Every request it answers is counted for `GET /metrics`, which it serves
-/// itself, and written to the [[Audit]] log as one `request` line.
-priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRead, Identity, Audit, std.sys.Clock } {
+/// itself, and written to the [[Audit]] log as one `request` line. While the [[Room]] is full, a
+/// request that does not continue an upload is answered [[busy]] before anything else looks at it.
+priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRead, Room, Identity, Audit, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         b.add(http.Method.Get, "/metrics", METRICS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
         git_routes(mut b)?
     }
 
-    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
         let start = std.sys.Clock.now()
+        if Room.full(meta.conn_id.raw()) && !continues_upload(req.route_pattern() ?? "") {
+            tally(counts, req, 503, start)
+            return http.ExchangeHeadVerdict.Reply(busy())
+        }
         match http.HeadGate.check_head(req) {
             http.HeadVerdict.Proceed => http.ExchangeHeadVerdict.ProceedNoContinue,
             http.HeadVerdict.ContinueThenProceed => http.ExchangeHeadVerdict.Proceed,
@@ -174,14 +179,15 @@ priv fn run(addr: u32, port: u16)
 {
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
-    provide { Writes(counts), http.SseHub.None } {
+    let files = open_file_limit()?
+    provide { Writes(counts), http.SseHub.None, Room.Descriptors(busy_at(files)) } {
         let pool = http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: WRITE_QUEUE, retry_after_secs: .Some(1) } })?
         defer pool.release()
         scope {
             let workers = fork { pool.run() }
             defer std.tasks.Task.join_ok(move workers)
             defer pool.close()
-            provide { Hardened(counts), http.Ticker.None, http.WorkerLane.FromPool(pool), http.PipeLane.None } { run_exchange(addr, port)? }
+            provide { Hardened(counts), http.Ticker.None, http.WorkerLane.FromPool(pool), http.PipeLane.None } { run_exchange(addr, port, files)? }
         }
     }
 }
@@ -201,8 +207,8 @@ priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler ne
     }
 }
 
-priv fn run_exchange(addr: u32, port: u16)
-    needs { std.sys.Fs, http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+priv fn run_exchange(addr: u32, port: u16, files: u64)
+    needs { http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict }
 {
     let router = http.compile_exchange()?
@@ -212,9 +218,8 @@ priv fn run_exchange(addr: u32, port: u16)
     defer std.sys.Net.close_quiet(move listener)
     let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
     defer { std.sys.Signals.close(move signals) ?? () }
-    let files = open_file_limit()?
     let conns = max_conns(files)
-    std.sys.Stdio.eprintln("connections: at most $conns, the open-file limit $files less $SPARE_FDS kept for the repository's files")
+    std.sys.Stdio.eprintln("connections: at most $conns, the open-file limit $files less $SPARE_FDS kept for the repository's files; from descriptor ${busy_at(files)} on, requests that do not continue an upload are answered 503")
     let options = http.ServeOptions { config: http.Config { max_body: bloodline.MAX_BLOB }, max_conns: conns, drain_ms: DRAIN_MS }
     let (cycle, reactor, transport) = http.SignalCycle.open(listener, signals, options)?
     defer { cycle.close(mut reactor); reactor.close_sockets(transport) }

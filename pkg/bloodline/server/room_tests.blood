@@ -1,0 +1,47 @@
+namespace bloodline.server
+
+/// A server whose descriptors are full while `full` holds.
+priv layer Switched(full: std.sync.Shared<std.sync.Atomic<bool>>): Room {
+    fn full(_conn: u64) -> bool { full.with { a => a.load(.SeqCst) } }
+}
+
+priv fn header_in(r: http.TestRes, name: str) -> str {
+    for (k, v) in r.headers { if k.lower() == name { return v.clone() } }
+    ""
+}
+
+test "a full server answers 503 with Retry-After and closes, while an upload already started goes on" {
+    let full = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move full)
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Live("/r"), bloodline.Api.Http.App, Open, Switched(full), Hardened(counts) } {
+            let started = http.call_exchange(http.TestReq.post("/uploads"))
+            assert started.status == 201
+            let id = started.body_text()?
+            full.with { a => a.store(true, .SeqCst) }
+            let refused = [http.call_exchange(http.TestReq.get("/head")), http.call_exchange(http.TestReq.post("/uploads"))]
+            for r in refused {
+                assert r.status == 503 && r.closed
+                assert header_in(r, "retry-after") == "1"
+                assert r.body_text()? == std.json.encode(bloodline.Problem { error: "busy", why: "the server holds as many connections as it can; try again after Retry-After seconds" })
+            }
+            let part = http.call_exchange(http.TestReq.put("/uploads/$id?offset=0").body_bytes(std.bytes.of_str("abc")))
+            assert part.status == 200 && part.body_text()? == "3"
+            assert http.call_exchange(http.TestReq.get("/uploads/$id")).status == 200
+            full.with { a => a.store(false, .SeqCst) }
+            assert http.call_exchange(http.TestReq.get("/head")).status == 200
+        }
+    }
+    assert std.sync.Shared.with_mutex(counts, { mut c => c.text() }).contains("bloodline_request_seconds_count{route=\"/head\",status=\"503\"} 1\n")
+}
+
+test "the room is full once the lowest free descriptor number reaches busy_at" {
+    provide { std.sys.Host } {
+        let cases: [(u64, bool); 2] = [(0, true), (std.u64.MAX, false)]
+        for (at, full) in cases {
+            provide { Room.Descriptors(at) } { assert Room.full(1) == full }
+        }
+    }
+}
