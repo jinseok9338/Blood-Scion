@@ -1,0 +1,97 @@
+/// Local drafts: what `bl commit` records in `.bl` without the server, and `bl submit` uploading it.
+namespace bl
+
+/// A draft as the working copy keeps it. `set` sits on the draft below it, or on `base` when it
+/// is the first; `id` is `set`'s id; `was` holds the files its changes replaced; `sent` is the
+/// server's id for it once `bl submit` uploaded it, "" while it is only local.
+@derive(std.Json)
+pub struct Draft {
+    pub id: str
+    pub set: bloodline.Changeset
+    pub was: Vec<bloodline.File> = []
+    pub sent: str = ""
+}
+
+/// Where a working copy keeps the blobs of its drafts until they land, inside `.bl` so they are never committed.
+pub fn blobs_dir(dir: str) -> str { std.path.join(std.path.join(dir, STATE_DIR), "blobs") }
+
+/// What the next draft sits on: the top draft, or `base` when there is none.
+pub fn State.top(s: State) -> str {
+    if s.drafts.is_empty() { s.base.clone() } else { s.drafts[s.drafts.len() - 1].id.clone() }
+}
+
+/// Whether every blob `set` names is among `kept`.
+pub fn kept_all(set: bloodline.Changeset, kept: [bloodline.kept.Kept]) -> bool {
+    for ch in set.changes {
+        if ch.blob.is_empty() { continue }
+        let found = false
+        for k in kept { if k.is(ch.blob) { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+/// Whether `parent` is the top of `s`: the top draft, or `base` when there is none.
+pub fn on_top(s: State, parent: str) -> bool {
+    if s.drafts.is_empty() { parent == s.base } else { parent == s.drafts[s.drafts.len() - 1].id }
+}
+
+/// Puts `set` on top of the stack as a local draft and answers its id. Its blobs must be kept
+/// first, so a state saved after this never names a blob a power cut could lose.
+pub fn State.stack(mut s: State, move set: bloodline.Changeset, move was: Vec<bloodline.File>, kept: [bloodline.kept.Kept]) -> str
+    requires on_top(s, set.parent) && kept_all(set, kept)
+{
+    let start = s.drafts.len()
+    s.stack_from(move set, move was, start)
+}
+
+priv fn State.stack_from(mut s: State, move set: bloodline.Changeset, move was: Vec<bloodline.File>, start: u64) -> str
+    requires start == s.drafts.len()
+    ensures { _ => s.drafts.len() == start + 1 }
+{
+    let id = set.id()
+    s.drafts.push(Draft { id: id.clone(), set, was })
+    id
+}
+
+/// Saves `s` with no drafts, and only then removes the blobs the dropped drafts named.
+pub fn State.forget_drafts(mut s: State, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } ensures { _ => s.drafts.is_empty() } {
+    s.drafts = []
+    s.save(dir)?
+    let blobs = blobs_dir(dir)
+    if std.sys.Fs.exists(blobs)? { std.sys.Fs.remove_tree(blobs)? }
+}
+
+/// Uploads every draft not sent yet, oldest first, each on the server id of the one below, and
+/// saves each server id as soon as it has it. Drafts sent before are not sent again, and one
+/// sent again after a crash gets the same id: the server names a draft by its content.
+pub fn submit(dir: str) -> Vec<Draft>
+    needs { http.Call, std.sys.Fs }
+    fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
+{
+    let s = load_state(dir)?
+    if s.drafts.is_empty() { fail Refused { kind: .NothingToSubmit, name: dir.clone() } }
+    let api = bloodline.Api.Http.Client { base: s.server.clone() }
+    let now: Vec<Draft> = []
+    let parent = s.base.clone()
+    for i in 0..s.drafts.len() {
+        if s.drafts[i].sent.is_empty() {
+            let d = s.drafts[i].clone()
+            let was: Map<str, str> = Map.new()
+            for f in d.was { was.insert(f.path.clone(), f.blob.clone()) }
+            for ch in d.set.changes {
+                if ch.blob.is_empty() { continue }
+                let bytes = std.sys.Fs.read(std.path.join(blobs_dir(dir), ch.blob))?
+                if bloodline.hex_id(bytes) != ch.blob { fail Refused { kind: .CorruptBlob, name: ch.blob.clone() } }
+                let _ = bloodline.send_blob(api, bytes, was.get_cloned(ch.path))?
+            }
+            let set = d.set.clone()
+            set.parent = parent.clone()
+            s.drafts[i].sent = api.commit(set, .None)?
+            s.save(dir)?
+            now.push(s.drafts[i].clone())
+        }
+        parent = s.drafts[i].sent.clone()
+    }
+    now
+}

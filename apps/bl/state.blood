@@ -3,13 +3,13 @@ namespace bl
 
 pub const STATE_DIR: str = ".bl"
 
-/// `base` is the main id the files came from; `drafts` are unlanded drafts, oldest first;
-/// `files` is the tree as of the last clone, commit or pull, sorted by path.
+/// `base` is the main id the files came from; `drafts` are the local drafts not landed yet, oldest
+/// first; `files` is the tree as of the last clone, commit or pull, sorted by path.
 @derive(std.Json)
 pub struct State {
     pub server: str
     pub base: str
-    pub drafts: Vec<str> = []
+    pub drafts: Vec<Draft> = []
     pub files: Vec<bloodline.File> = []
     /// What each file looked like on disk when bl last knew its content matched `files`.
     pub stamps: Map<str, Stamp> = Map.new()
@@ -52,7 +52,7 @@ pub struct Refused {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToLand, DraftsPending, LocalChanges, BadTokenName, BadListing }
+pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadListing }
 
 pub fn Refused.why(e: Refused) -> str {
     match e.kind {
@@ -62,6 +62,7 @@ pub fn Refused.why(e: Refused) -> str {
         .CorruptBlob => "blob ${e.name} does not match its id",
         .NothingToCommit => "nothing changed in ${e.name}",
         .NothingToLand => "no drafts to land in ${e.name}: run bl commit first",
+        .NothingToSubmit => "no drafts to submit in ${e.name}: run bl commit first",
         .DraftsPending => "${e.name} has drafts that are not on main yet: run bl land, or bl rebase if it was refused",
         .LocalChanges => "main changed files you changed too, commit or undo them first: ${e.name}",
         .BadListing => "the server listed files out of order at ${e.name}",

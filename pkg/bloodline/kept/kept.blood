@@ -1,0 +1,27 @@
+/// Proof that a working copy stored a draft's blob on disk before its state names the draft. It
+/// lives in its own package, so no other package can build one (Blood seals a struct to its
+/// package and namespace, not its file).
+namespace bloodline.kept
+
+/// Blob `id`, the SHA-256 of its bytes in lowercase hex, is on disk in a working copy's blob
+/// folder and survives a power cut. Only [[keep]] makes one.
+pub struct Kept {
+    priv id: str
+}
+
+/// Stores `bytes` as `dir/<id>`: the folder made and flushed into its parent, the file replaced
+/// atomically and flushed with its folder. Only then answers that the blob is kept.
+pub fn keep(dir: str, bytes: [u8]) -> Kept needs { std.sys.Fs } fails { std.sys.IoError } ensures { k => k.id.len() == 64 } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(dir) ?? dir))?
+    let id = ""
+    std.enc.push_hex(mut id, std.crypto.sha256(bytes), 32)
+    std.sys.Fs.write_durable(std.path.join(dir, id), bytes, std.os.SyncMode.Stable)?
+    Kept { id }
+}
+
+/// The kept blob's id.
+pub fn Kept.id(k: Kept) -> str { k.id.clone() }
+
+/// Whether the kept blob is `id`.
+pub fn Kept.is(k: Kept, id: str) -> bool { k.id == id }

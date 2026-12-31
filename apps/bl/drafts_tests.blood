@@ -1,0 +1,125 @@
+namespace bl
+
+/// A working copy of an empty main on a server that is never called, holding `f` = "one".
+priv fn offline_copy() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/w/.bl")?
+    for d in ["/", "/w", "/w/.bl"] { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(d))? }
+    State { server: "http://nowhere", base: "" }.save("/w")?
+    write("/w/f", "one")?
+}
+
+test "commit stacks drafts with no server, keeping each blob in .bl" {
+    provide { std.sys.MemFs } {
+        offline_copy()?
+        let first = commit("/w", "add f", "ada", 1)?
+        write("/w/f", "two")?
+        write("/w/g", "three")?
+        let second = commit("/w", "edit f, add g", "ada", 2)?
+        let s = load_state("/w")?
+        assert [d.id.clone() for d in s.drafts] == [first.clone(), second.clone()]
+        assert s.drafts[0].set.parent == "" && s.drafts[1].set.parent == first && s.drafts[1].sent.is_empty()
+        assert [f.path.clone() for f in s.drafts[1].was] == ["f"]
+        for text in ["one", "two", "three"] {
+            let blob = bloodline.hex_id(std.bytes.of_str(text))
+            assert std.sys.Fs.read_text(std.path.join(blobs_dir("/w"), blob))? == text
+        }
+        assert status("/w")?.is_empty()
+    }
+}
+
+test "a power cut anywhere in a commit leaves no draft, or one whose blobs are all on disk" (seed: u64) {
+    let whole: u64 = 0
+    for k in 1u64..24 {
+        provide { std.sim.SimDisk(), std.sys.SimFs } {
+            offline_copy()?
+            write("/w/g", "two")?
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 0 })
+            let _: Option<str> = try commit("/w", "add f and g", "ada", 1)
+            std.sim.Disk.crash(seed ^ k)
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            let s = load_state("/w")?
+            assert s.drafts.len() <= 1
+            for d in s.drafts {
+                whole += 1
+                for ch in d.set.changes {
+                    assert bloodline.hex_id(std.sys.Fs.read(std.path.join(blobs_dir("/w"), ch.blob))?) == ch.blob
+                }
+            }
+        }
+    }
+    assert whole > 0
+}
+
+test "submit sends each draft once, on the server id below it, and sends nothing the second time" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        seed(api, "f", "0")?
+        clone(api, "/w")?
+        write("/w/f", "1")?
+        let _ = commit("/w", "one", "ada", 1)?
+        let first = submit("/w")?
+        assert first.len() == 1
+        write("/w/f", "2")?
+        let _ = commit("/w", "two", "ada", 2)?
+        let second = submit("/w")?
+        assert second.len() == 1 && second[0].sent == second[0].id
+        assert api.get_blob(api.file(second[0].sent, "f")?.blob)? == std.bytes.of_str("2")
+        assert submit("/w")?.is_empty()
+        assert [d.sent.clone() for d in load_state("/w")?.drafts] == [first[0].sent.clone(), second[0].sent.clone()]
+        let (landed, _) = land("/w")?
+        assert [l.draft.clone() for l in landed.landed] == [first[0].sent.clone(), second[0].sent.clone()]
+    }
+}
+
+test "a draft sent again after its id was lost gets the same server id" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        seed(api, "f", "0")?
+        clone(api, "/w")?
+        write("/w/f", "1")?
+        let _ = commit("/w", "one", "ada", 1)?
+        let sent = submit("/w")?[0].sent.clone()
+        let s = load_state("/w")?
+        s.drafts[0].sent = ""
+        s.save("/w")?
+        assert submit("/w")?[0].sent == sent
+        let (landed, _) = land("/w")?
+        assert landed.landed.len() == 1 && landed.landed[0].draft == sent
+        assert !std.sys.Fs.exists(blobs_dir("/w"))? && load_state("/w")?.drafts.is_empty()
+    }
+}
+
+test "land with nothing submitted sends the whole stack and lands it" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        seed(api, "f", "0")?
+        clone(api, "/w")?
+        write("/w/f", "1")?
+        let _ = commit("/w", "one", "ada", 1)?
+        write("/w/g", "2")?
+        let _ = commit("/w", "two", "ada", 2)?
+        let (landed, _) = land("/w")?
+        assert landed.landed.len() == 2
+        assert api.get_blob(api.file("main", "g")?.blob)? == std.bytes.of_str("2")
+        let nothing = try { let _ = submit("/w")?; false } catch { Refused { kind, .. } => kind == .NothingToSubmit, _ => ? }
+        assert nothing
+    }
+}
+
+test "a draft goes on the stack only on its top and only with every blob it names kept" {
+    provide { std.sys.MemFs } {
+        let kept = [bloodline.kept.keep("/b", std.bytes.of_str("x"))?]
+        let x = bloodline.hex_id(std.bytes.of_str("x"))
+        let y = bloodline.hex_id(std.bytes.of_str("y"))
+        let s = State { server: "", base: "m" }
+        for (parent, blob, top, all) in [
+            ("m", x.clone(), true, true),
+            ("x", x.clone(), false, true),
+            ("m", y.clone(), true, false),
+            ("m", "", true, true),
+        ] {
+            let set = bloodline.Changeset { parent: parent.clone(), author: "a", message: "m", time: 1, changes: [bloodline.Change { path: "p", blob: blob.clone() }] }
+            assert on_top(s, set.parent) == top && kept_all(set, kept) == all
+        }
+    }
+}

@@ -28,14 +28,19 @@ pub enum Command {
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
     },
-    /// Records what changed as a draft on the server. Main does not move until `bl land`.
+    /// Records what changed as a draft in the working copy, without the server. Drafts stack; main does not move until `bl land`.
     Commit {
         @cli.Command(short: "m", help: "What the change does")
         message: str,
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
     },
-    /// Puts your drafts on main, then updates the working copy to main.
+    /// Uploads the drafts not uploaded yet, so others and CI can see them. Main does not move.
+    Submit {
+        @cli.Command(positional: true, help: "Working copy", default: ".")
+        dir: str,
+    },
+    /// Submits your drafts if needed, puts them on main, then updates the working copy to main.
     Land {
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
@@ -73,7 +78,7 @@ pub enum Command {
 pub fn run(cmd: Command)
     needs { bloodline.Squeeze, http.Call, http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks }
     fails {
-        http.ClientError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, Refused,
+        http.ClientError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, Refused, bloodline.Invalid,
         bloodline.Broken, bloodline.Damaged, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded, bloodline.server.BadConfig, bloodline.server.BadTokens, bloodline.server.Insecure,
     }
 {
@@ -109,6 +114,9 @@ pub fn run(cmd: Command)
             let time = std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
             let id = commit(find_root(dir)?, message, author, time)?
             std.sys.Stdio.write_out(std.bytes.of_str("draft $id\n"))?
+        },
+        .Submit { dir } => {
+            for d in submit(find_root(dir)?)? { std.sys.Stdio.write_out(std.bytes.of_str("submitted ${short(d.id)} as ${short(d.sent)}\n"))? }
         },
         .Land { dir } => {
             let (landed, pulled) = land(find_root(dir)?)?
@@ -156,6 +164,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             1
         },
         bloodline.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("bl: ${bloodline.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"); 1 },
+        bloodline.Invalid { kind, paths } => {
+            let why = bloodline.Invalid { kind, paths: paths.clone() }.problem().why
+            std.sys.Stdio.eprintln("bl: ${if paths.is_empty() { why } else { "$why: ${std.text.join(paths, ", ")}" }}")
+            1
+        },
         bloodline.Damaged { id, at } => { std.sys.Stdio.eprintln("bl: blob $id is damaged ($at); nothing was rewritten"); 1 },
         bloodline.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("bl: $dir is already served by another process"); 1 },
         bloodline.Unsupported { found, supported } => { std.sys.Stdio.eprintln("bl: ${bloodline.Unsupported { found, supported }.why()}"); 1 },

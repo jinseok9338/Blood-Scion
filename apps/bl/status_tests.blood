@@ -25,7 +25,7 @@ test "status shows added, modified and deleted files and ignores .bl and .git" {
     }
 }
 
-test "commit records a draft on the server, stacks the next one on it, and leaves main alone" {
+test "commit records a local draft, stacks the next one on it, and submit shows both to the server without moving main" {
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "a.txt", "1")?
@@ -35,10 +35,14 @@ test "commit records a draft on the server, stacks the next one on it, and leave
         let first = commit("/w", "edit a", "ada", 7)?
         write("/w/b.txt", "3")?
         let second = commit("/w", "add b", "ada", 8)?
-        assert load_state("/w")?.drafts == [first.clone(), second.clone()]
+        let s = load_state("/w")?
+        assert [d.id.clone() for d in s.drafts] == [first.clone(), second.clone()]
+        assert s.drafts[0].set.parent == head && s.drafts[1].set.parent == first
         assert status("/w")?.is_empty()
-        assert api.get_blob(api.file(second, "a.txt")?.blob)? == std.bytes.of_str("2")
-        assert api.file(second, "b.txt")?.path == "b.txt"
+        let sent = [d.sent.clone() for d in submit("/w")?]
+        assert sent.len() == 2
+        assert api.get_blob(api.file(sent[1], "a.txt")?.blob)? == std.bytes.of_str("2")
+        assert api.file(sent[1], "b.txt")?.path == "b.txt"
         assert api.head()? == head
         let refused = try { let _ = commit("/w", "again", "ada", 9)?; false } catch { Refused { kind, .. } => kind == .NothingToCommit, _ => ? }
         assert refused
@@ -52,7 +56,8 @@ test "a deletion is committed as a change with no blob" {
         seed(api, "b.txt", "2")?
         clone(api, "/w")?
         std.sys.Fs.remove("/w/a.txt")?
-        let draft = commit("/w", "drop a", "ada", 1)?
+        let _ = commit("/w", "drop a", "ada", 1)?
+        let draft = submit("/w")?[0].sent.clone()
         assert [f.path.clone() for f in api.list(draft, .None, .None, .None)?] == ["b.txt"]
     }
 }

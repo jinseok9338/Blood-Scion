@@ -1,11 +1,12 @@
 #!/bin/sh
-# The order proofs (bloodline.order.Planned, bloodline.saved.LogSynced/TablesOrdered/NodesOrdered and
-# bloodline.table.Ordered) are
+# The order proofs (bloodline.order.Planned, bloodline.saved.LogSynced/TablesOrdered/NodesOrdered,
+# bloodline.table.Ordered and bloodline.kept.Kept) are
 # sealed by their packages: Blood seals a struct to its package and namespace, never its file
 # (blood #8547), so any file of a package that holds them could build one. For each proof
 # package this fails if
-#   1. code in package bloodline that declares into the proof's namespace can build a proof (it
-#      writes three forge forms into a scratch file and expects blood check to refuse each),
+#   1. code in a package that uses the proof (bloodline, or bl for bloodline.kept) and declares into
+#      the proof's namespace can build a proof (it writes three forge forms into a scratch file and
+#      expects blood check to refuse each),
 #   2. a file outside the package enters its namespace, or
 #   3. the package gains a file not listed here: every file there can build the proofs.
 # scripts/check-held.sh does the same for bloodline.held.
@@ -14,7 +15,8 @@ cd "$(dirname "$0")/.."
 bad=0
 
 forge=pkg/bloodline/zz_forge_proofs.blood
-trap 'rm -f "$forge"' EXIT
+forge_bl=apps/bl/zz_forge_proofs.blood
+trap 'rm -f "$forge" "$forge_bl"' EXIT
 cat > "$forge" <<'BLOOD'
 namespace bloodline
 
@@ -44,17 +46,28 @@ namespace bloodline.table
 
 pub fn forge_reopened(len: u64) -> Ordered { Ordered { name: "ids", len } }
 BLOOD
+cat > "$forge_bl" <<'BLOOD'
+namespace bl
+
+pub fn bloodline.kept.forge(id: str) -> bloodline.kept.Kept { bloodline.kept.Kept { id: id.clone() } }
+
+pub fn bloodline.kept.Kept.mint(id: str) -> bloodline.kept.Kept { bloodline.kept.Kept { id: id.clone() } }
+
+namespace bloodline.kept
+
+pub fn forge_reopened(id: str) -> Kept { Kept { id: id.clone() } }
+BLOOD
 out=$(blood check 2>&1)
-rm -f "$forge"
-for name in bloodline.order.forge bloodline.order.Planned.mint bloodline.order.forge_reopened bloodline.saved.forge bloodline.saved.LogSynced.mint bloodline.saved.forge_tables bloodline.saved.forge_reopened bloodline.table.forge bloodline.table.Ordered.mint bloodline.table.forge_reopened; do
+rm -f "$forge" "$forge_bl"
+for name in bloodline.kept.forge bloodline.kept.Kept.mint bloodline.kept.forge_reopened bloodline.order.forge bloodline.order.Planned.mint bloodline.order.forge_reopened bloodline.saved.forge bloodline.saved.LogSynced.mint bloodline.saved.forge_tables bloodline.saved.forge_reopened bloodline.table.forge bloodline.table.Ordered.mint bloodline.table.forge_reopened; do
   if ! printf '%s\n' "$out" | grep -q "privacy_violation.*($name)"; then
     echo "a proof built outside its package was not refused: $name"
     bad=1
   fi
 done
-[ "$bad" -eq 0 ] && echo "ok: blood check refuses all ten forged order proofs (privacy_violation)"
+[ "$bad" -eq 0 ] && echo "ok: blood check refuses all thirteen forged order proofs (privacy_violation)"
 
-for owned in "order:order.blood package.blood" "saved:saved.blood package.blood" "table:bulk.blood idtable.blood package.blood rows.blood table.blood"; do
+for owned in "kept:kept.blood package.blood" "order:order.blood package.blood" "saved:saved.blood package.blood" "table:bulk.blood idtable.blood package.blood rows.blood table.blood"; do
   ns=${owned%%:*}
   files=${owned#*:}
   home=pkg/bloodline/$ns
