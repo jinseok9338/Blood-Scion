@@ -1,7 +1,7 @@
 #!/bin/sh
 # Exports a landed history with bl export and checks it with real git: git fsck --strict is clean,
 # and git log lists, oldest first, the commits GET /git/sha/<N> answers for every main position.
-# The history has files, an executable, a symlink, nested directories, deletions, a committer in
+# The history has files, an executable, a symlink, nested directories, deletions, a gitlink, a committer in
 # another zone, a signed commit and a message that is not UTF-8. A second export after more
 # landings must add one pack and pass the same checks, and a fresh export of the whole history
 # must name the same main.
@@ -54,9 +54,11 @@ check() {
 
 start
 readme=$(blob 'hello\n'); run=$(blob '#!/bin/sh\necho hi\n'); deep=$(blob 'deep\n'); target=$(blob 'README')
+sub=fedcba9876543210fedcba9876543210fedcba98
 land 'files, an executable, a symlink and nested directories\n' 1700000001 \
   "{\"path\":\"README\",\"blob\":\"$readme\"},{\"path\":\"bin/run\",\"blob\":\"$run\",\"exec\":true},{\"path\":\"link\",\"blob\":\"$target\",\"kind\":\"Symlink\"},{\"path\":\"a/b/c/deep.txt\",\"blob\":\"$deep\"}"
-land 'deletions, and a committer in another zone\n' 1700000002 "{\"path\":\"README\"},{\"path\":\"a/b/c/deep.txt\"}" \
+land 'deletions, a submodule, and a committer in another zone\n' 1700000002 \
+  "{\"path\":\"README\"},{\"path\":\"a/b/c/deep.txt\"},{\"path\":\"vendor/lib\",\"kind\":{\"Gitlink\":{\"commit\":\"$sub\"}}}" \
   ",\"author_tz\":\"-0700\",\"committer\":{\"name\":\"Bo <bo@example.com>\",\"time\":1700000100,\"tz\":\"+0530\"}"
 sig='-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCAAdFiEE0000000000000000000000000000000000000000\n=abcd\n-----END PGP SIGNATURE-----'
 land 'signed\n' 1700000003 "{\"path\":\"signed.txt\",\"blob\":\"$(blob 'signed\n')\"}" \
@@ -72,6 +74,7 @@ check "$tmp/out.git" "$tmp/want"
 git -C "$tmp/out.git" ls-tree -r main > "$tmp/tree"
 grep -q "^100755 blob .*	bin/run$" "$tmp/tree" || fail "bin/run is not executable: $(cat "$tmp/tree")"
 grep -q "^120000 blob .*	link$" "$tmp/tree" || fail "link is not a symlink: $(cat "$tmp/tree")"
+grep -q "^160000 commit $sub	vendor/lib$" "$tmp/tree" || fail "vendor/lib is not a gitlink to $sub: $(cat "$tmp/tree")"
 [ "$(git -C "$tmp/out.git" cat-file blob main:link)" = README ] || fail "link does not point at README"
 git -C "$tmp/out.git" cat-file commit main~1 | grep -q '^gpgsig -----BEGIN PGP SIGNATURE-----' || fail "the signed commit lost its gpgsig header"
 git -C "$tmp/out.git" cat-file commit main | tail -c 5 | od -An -tx1 | tr -d ' \n' | grep -qx 636166e90a || fail "the message bytes are not the ones imported"
