@@ -18,8 +18,40 @@ priv fn tree_reaches(m: GitMirror, id: bloodline.git.Oid, mut out: Set<str>) nee
     }
 }
 
+/// The kind and body of the entry at `at` in `pack`, rebuilt through its chain of deltas; `.None`
+/// when an entry does not inflate to its stated length or a delta does not rebuild from its base.
+priv fn object_at(pack: [u8], at: u64) -> Option<(bloodline.git.Kind, Vec<u8>)> fails { std.compress.deflate.Error } {
+    let end = pack.len() - 20
+    let (whole, size, head): (Option<bloodline.git.Kind>, u64, u64) = match bloodline.git.entry_head(pack[at..end]) {
+        .Some((k, n, h)) => (.Some(k), n, h),
+        .None => {
+            let .Some((back, n, h)) = bloodline.git.delta_head(pack[at..end]) else { return .None }
+            if back > at - 12 { return .None }
+            (.None, n, h)
+        },
+    }
+    let body: Vec<u8> = []
+    let _ = std.compress.deflate.inflate_zlib_consumed_into(pack[at + head..end], std.compress.deflate.Options.default(), mut body)?
+    if body.len() != size { return .None }
+    if whole is .Some(k) { return .Some((k, body)) }
+    let .Some((back, _, _)) = bloodline.git.delta_head(pack[at..end]) else { return .None }
+    let .Some((k, from)) = object_at(pack, at - back)? else { return .None }
+    let .Some(rebuilt) = bloodline.git.apply_delta(from, body) else { return .None }
+    .Some((k, rebuilt))
+}
+
+/// How many entries of the pack at `base` its index points at that are deltas.
+priv fn deltas_in(base: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pack = std.sys.Fs.read("$base.pack")?
+    let index = std.sys.Fs.read("$base.idx")?
+    let n = std.bytes.load_u32_be(index, 8 + 255 * 4).to_u64()
+    let count: u64 = 0
+    for i in 0..n { if bloodline.git.delta_head(pack[std.bytes.load_u32_be(index, 1032 + 24 * n + 4 * i).to_u64()..pack.len()]).is_some() { count += 1 } }
+    count
+}
+
 /// The ids, in hex, that the pack and index at `base` hold, when both sums check out, the index
-/// names the pack's sum, and every entry it points at inflates to an object of its id; else `.None`.
+/// names the pack's sum, and every entry it points at rebuilds to an object of its id; else `.None`.
 priv fn pack_ids(base: str) -> Option<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, std.compress.deflate.Error } {
     let pack = std.sys.Fs.read("$base.pack")?
     let index = std.sys.Fs.read("$base.idx")?
@@ -32,10 +64,8 @@ priv fn pack_ids(base: str) -> Option<Vec<str>> needs { std.sys.Fs } fails { std
     for i in 0..n {
         let id = bloodline.git.Oid.from_raw(index[1032 + 20 * i..1052 + 20 * i])
         let at = std.bytes.load_u32_be(index, 1032 + 24 * n + 4 * i).to_u64()
-        let (k, size, head) = bloodline.git.entry_head(pack[at..pack.len()])?
-        let body: Vec<u8> = []
-        let _ = std.compress.deflate.inflate_zlib_consumed_into(pack[at + head..pack.len() - 20], std.compress.deflate.Options.default(), mut body)?
-        if body.len() != size || bloodline.git.Oid.of(k, body) != id { return .None }
+        let .Some((k, body)) = object_at(pack, at)? else { return .None }
+        if bloodline.git.Oid.of(k, body) != id { return .None }
         out.push(id.hex())
     }
     .Some(out)
@@ -133,5 +163,26 @@ test "an export directory whose main is not a commit of this mirror is refused" 
             let refused = try { let _ = r.export_git(mut m, "/x")?; false } catch { NotExported { .. } => true, _ => ? }
             assert refused
         }
+    }
+}
+
+test "an export writes each new version of a file as a delta against the version before, and every delta rebuilds its object" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let lines: Vec<str> = ["line $i of a file that changes a little each time\n" for i in 0..60u64]
+        for v in 0..3u64 {
+            lines[v * 20] = "version $v\n"
+            let text = std.bytes.Bytes.new()
+            for l in lines { text.push_str(l) }
+            let blob = r.put_blob(text.view_of(), "")?
+            let _ = r.land(r.commit(Changeset { parent: r.head(), author: "Ann <ann@example.com>", message: "v$v\n", time: 1700000000 + v, changes: [Change { path: "doc/big.txt", blob }] })?)?
+        }
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        let x = r.export_git(mut m, "/x")?
+        let base = "/x/objects/pack/pack-${m.commit(3)?.hex()}"
+        assert same_set(pack_ids(base)? ?? [], reaches(m, 3)?) && x.objects == 12
+        assert deltas_in(base)? == 2
     }
 }

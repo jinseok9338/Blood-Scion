@@ -3,7 +3,8 @@
 # and git log lists, oldest first, the commits GET /git/sha/<N> answers for every main position.
 # The history has files, an executable, a symlink, nested directories, deletions, a gitlink, a committer in
 # another zone, a signed commit and a message that is not UTF-8. A second export after more
-# landings must add one pack and pass the same checks, and a fresh export of the whole history
+# landings, each editing one line of the same file, must add one pack that stores the later
+# versions of that file as deltas and pass the same checks, and a fresh export of the whole history
 # must name the same main.
 # Usage: scripts/check-git-export.sh  (BLOODLINE_EXPORT_PORT changes the port, 18990)
 set -eu
@@ -30,6 +31,9 @@ stop() { kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""; }
 
 # blob FORMAT: stores the bytes printf FORMAT makes and prints their id.
 blob() { printf "$1" | curl -fsS -X PUT --data-binary @- "$url/blobs"; }
+
+# notes N: stores 60 lines of which line 10*N reads differently, and prints their id.
+notes() { seq -f 'line %g of a file every landing edits once' 1 60 | sed "s/^line $(($1 * 10)) .*/edited by landing $1/" | curl -fsS -X PUT --data-binary @- "$url/blobs"; }
 
 # land MESSAGE TIME CHANGES [EXTRA]: lands one changeset on main by Ann.
 land() {
@@ -84,7 +88,7 @@ start
 for i in 1 2 3; do
   gone=""
   [ "$i" -eq 1 ] && gone=",{\"path\":\"bin/run\"}"
-  land "more $i\\n" $((1700000010 + i)) "{\"path\":\"more/m$i.txt\",\"blob\":\"$(blob "more $i\\n")\"}$gone"
+  land "more $i\\n" $((1700000010 + i)) "{\"path\":\"more/m$i.txt\",\"blob\":\"$(blob "more $i\\n")\"},{\"path\":\"notes.txt\",\"blob\":\"$(notes "$i")\"}$gone"
 done
 shas > "$tmp/want"
 stop
@@ -92,6 +96,11 @@ stop
 check "$tmp/out.git" "$tmp/want"
 packs=$(ls "$tmp/out.git/objects/pack" | grep -c '\.pack$')
 [ "$packs" -eq 2 ] || fail "the second export should add one pack, found $packs"
+git -C "$tmp/out.git" verify-pack -v "objects/pack/pack-$(tail -1 "$tmp/want").idx" > "$tmp/verify"
+for rev in main main~1; do
+  id=$(git -C "$tmp/out.git" rev-parse "$rev:notes.txt")
+  awk -v id="$id" '$1 == id && NF == 7' "$tmp/verify" | grep -q . || { cat "$tmp/verify"; fail "notes.txt at $rev is not stored as a delta"; }
+done
 "$tmp/bl" export "$tmp/repo" "$tmp/out.git" | grep -q 'main@7..main@7: 0 objects' || fail "an export with nothing new wrote something"
 
 "$tmp/bl" export "$tmp/repo" "$tmp/whole.git"
