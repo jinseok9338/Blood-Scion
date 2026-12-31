@@ -1,0 +1,56 @@
+namespace bloodline.git
+
+test "blob ids match what git hash-object prints" {
+    let cases: Vec<(str, str)> = [
+        ("", "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"),
+        ("hello\n", "ce013625030ba8dba906f756967f9e9ca394464a"),
+        ("hello.txt", "a5162f80d4a6782b7cb2a0a197f834e683cb9eb1"),
+    ]
+    for (body, want) in cases { assert Oid.of(.Blob, std.bytes.of_str(body)).hex() == want }
+}
+
+test "an object is its kind, a space, its body length in decimal, a NUL and the body" {
+    let cases: Vec<(Kind, str, str)> = [
+        (.Blob, "", "blob 0\u{0}"),
+        (.Tree, "0123456789", "tree 10\u{0}0123456789"),
+        (.Commit, "x", "commit 1\u{0}x"),
+        (.Tag, "ab", "tag 2\u{0}ab"),
+    ]
+    for (k, body, want) in cases { assert encode(k, std.bytes.of_str(body)) == std.bytes.of_str(want) }
+}
+
+test "frames holds only for the exact header and body length" {
+    let cases: Vec<(str, Kind, u64, bool)> = [
+        ("blob 3\u{0}abc", .Blob, 3, true),
+        ("blob 12\u{0}abcdefghijkl", .Blob, 12, true),
+        ("tree 3\u{0}abc", .Blob, 3, false),
+        ("blob 4\u{0}abc", .Blob, 3, false),
+        ("blob 3\u{0}abcd", .Blob, 3, false),
+        ("blob 03\u{0}ab", .Blob, 3, false),
+        ("blob 3 abc", .Blob, 3, false),
+        ("blob\u{0}3abc", .Blob, 3, false),
+        ("blob 21\u{0}abcdefghijkl", .Blob, 12, false),
+    ]
+    for (o, k, n, want) in cases { assert frames(std.bytes.of_str(o), k, n) == want }
+}
+
+test "an id parses from its hex and prints the same hex, and spells no other" {
+    let hex = "0123456789abcdef0123456789abcdef01234567"
+    let o = Oid.parse(hex)
+    assert o.hex() == hex && o.spells(hex)
+    assert !o.spells("0123456789abcdef0123456789abcdef01234568")
+    assert !o.spells("0123456789abcdef0123456789abcdef0123456")
+    assert Oid.parse(Oid.of(.Blob, []).hex()) == Oid.of(.Blob, [])
+}
+
+test "is_hex accepts only 40 lowercase hex digits" {
+    let cases: Vec<(str, bool)> = [
+        ("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", true),
+        ("E69DE29BB2D1D6434B8B29AE775AD8C2E48C5391", false),
+        ("e69de29bb2d1d6434b8b29ae775ad8c2e48c539", false),
+        ("e69de29bb2d1d6434b8b29ae775ad8c2e48c53910", false),
+        ("g69de29bb2d1d6434b8b29ae775ad8c2e48c5391", false),
+        ("", false),
+    ]
+    for (s, want) in cases { assert is_hex(s) == want }
+}
