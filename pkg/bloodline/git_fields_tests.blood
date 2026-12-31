@@ -96,6 +96,8 @@ test "every git field, kind and value gives a different id" {
         Changeset { committer: .Some(Committer { name: "ada", time: 5, tz: "+0100" }), ..base.clone() },
         Changeset { committer: .Some(Committer { name: "ada", time: 5, tz: "-0000" }), ..base.clone() },
         Changeset { git: .Some(GitOrigin { sha: one.clone(), raw_message: "e9" }), ..base.clone() },
+        Changeset { git: .Some(GitOrigin { sha: one.clone(), raw_headers: hex_of("author a <> 1 +0000\ncommitter a <> 1 +0000\n") }), ..base.clone() },
+        Changeset { git: .Some(GitOrigin { sha: one.clone(), raw_headers: hex_of("author b <> 1 +0000\ncommitter a <> 1 +0000\n") }), ..base.clone() },
         Changeset { git: git_of(one, [], []), ..base.clone() },
         Changeset { git: git_of(two, [], []), ..base.clone() },
         Changeset { git: git_of(one, [two.clone()], []), ..base.clone() },
@@ -146,6 +148,9 @@ test "kinds, zones, committers and git origins are checked when a changeset come
         (Changeset { git: git_of(blob, [], []), ..base.clone() }, .Some(.BadGitOrigin)),
         (Changeset { git: .Some(GitOrigin { sha: sha.clone(), raw_message: "e9ff" }), ..base.clone() }, .None),
         (Changeset { git: .Some(GitOrigin { sha: sha.clone(), raw_message: "e9f" }), ..base.clone() }, .Some(.BadGitOrigin)),
+        (Changeset { git: .Some(GitOrigin { sha: sha.clone(), raw_headers: "61757468" }), ..base.clone() }, .Some(.BadGitOrigin)),
+        (Changeset { git: .Some(GitOrigin { sha: sha.clone(), raw_headers: hex_of("author a <> 1 +0000\ncommitter a <> 1 +0000\n").upper() }), ..base.clone() }, .Some(.BadGitOrigin)),
+        (Changeset { git: .Some(GitOrigin { sha: sha.clone(), raw_headers: hex_of("author a <> 1 +0000\ncommitter a <> 1 +0000\nx y\n") }), ..base.clone() }, .None),
         (Changeset { git: .Some(GitOrigin { sha: sha.clone(), raw_message: "E9" }), ..base.clone() }, .Some(.BadGitOrigin)),
         (Changeset { git: git_of(sha, ["x"], []), ..base.clone() }, .Some(.BadGitOrigin)),
         (Changeset { git: git_of(sha, [sha.clone() for _ in 0..1025], []), ..base.clone() }, .Some(.BadGitOrigin)),
@@ -192,4 +197,37 @@ test "a file's git mode follows its exec flag in the encoding, and a changeset w
     assert c.canonical().contains("1:a\n64:$blob\n2:m0\n6:100664\n")
     assert Changeset { changes: [Change { path: "a", blob: blob.clone() }], ..c.clone() }.canonical().contains("1:a\n64:$blob\n1:0\n")
     assert std.json.encode(Change { path: "a", blob: blob.clone() }) == "{\"path\":\"a\",\"blob\":\"$blob\",\"exec\":false}"
+}
+
+priv fn hex_of(s: str) -> str {
+    let out = ""
+    std.enc.push_hex(mut out, std.bytes.of_str(s), s.len())
+    out
+}
+
+test "raw header lines fit only as author, committer and other headers git fsck takes after tree and parents" {
+    let rows: Vec<(str, bool)> = [
+        ("author a <a> 1 +0000\ncommitter a <a> 1 +0000\n", true),
+        ("author a <a> 1 +0000\ncommitter a <a> 1 +0000\ngpgsig x\n y\nencoding latin1\n", true),
+        ("", false),
+        ("author a <a> 1 +0000\ncommitter a <a> 1 +0000", false),
+        ("committer a <a> 1 +0000\nauthor a <a> 1 +0000\n", false),
+        ("author a <a> 1 +0000\n", false),
+        ("author a <a> 1 +0000\nencoding x\ncommitter a <a> 1 +0000\n", false),
+        ("author a <a> 1 +0000\ncommitter a <a> 1 +0000\n\nx\n", false),
+        ("author a <a> 1 +0000\ncommitter a <a> 1 +0000\nparent ${std.text.repeat("1", 40)}\n", false),
+        ("author a <a> 1 +0000\ncommitter a <a> 1 +0000\ntree ${std.text.repeat("1", 40)}\n", false),
+        ("author a <a> 1 +0000\ncommitter a <a> 1 +0000\nauthor b <b> 1 +0000\n", false),
+        ("author a <a> 1 +0000\ncommitter a <a> 1 +0000\nx \u{0}\n", false),
+        ("author a<a> 1 +0000\ncommitter a <a> 1 +0000\n", false),
+        ("author <a> 1 +0000\ncommitter a <a> 1 +0000\n", false),
+        ("author a <a> -1 +0000\ncommitter a <a> 1 +0000\n", false),
+        ("author a <a> 01 +0000\ncommitter a <a> 1 +0000\n", false),
+        ("author a <a> 0 +0000\ncommitter a <a> 1 +0000\n", true),
+        ("author a <a> 1 +000\ncommitter a <a> 1 +0000\n", false),
+        ("author a <a> 1 +0000\ncommitter a <a>1 +0000\n", false),
+        ("author a <a <b> 1 +0000\ncommitter a <a> 1 +0000\n", false),
+        ("author J\u{e9} <> 1 -0130\ncommitter a <a> 1 +0000\n", true),
+    ]
+    for (text, want) in rows { assert fits_raw_headers(std.bytes.of_str(text)) == want }
 }

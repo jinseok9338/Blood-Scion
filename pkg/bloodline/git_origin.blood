@@ -1,0 +1,95 @@
+/// What an imported changeset keeps of the git commit it came from, and which of it is well formed. No IO.
+namespace bloodline
+
+/// A header of a git commit that Bloodline does not model, such as `gpgsig`, kept verbatim.
+@derive(std.Json, Eq, Show)
+pub struct GitHeader {
+    pub name: str
+    pub value: str
+}
+
+/// The git commit an imported changeset was made from: its SHA-1, the parents dropped when its
+/// history was made a line, and its other headers in their order. `raw_message` is set only when
+/// the commit message was not UTF-8: its bytes in lowercase hex, `message` then shows it readably.
+/// `raw_headers` is set only when the mirror would not write the commit's headers again byte for
+/// byte from the changeset, such as an author that is not UTF-8: the bytes of every header line
+/// after `tree` and `parent`, in lowercase hex. The mirror then writes those, and `author`,
+/// `committer` and `headers` show them readably.
+@derive(std.Json, Eq, Show)
+pub struct GitOrigin {
+    pub sha: str
+    @std.Json(omit_empty) pub dropped: Vec<str> = []
+    @std.Json(omit_empty) pub headers: Vec<GitHeader> = []
+    @std.Json(omit_empty) pub raw_message: str = ""
+    @std.Json(omit_empty) pub raw_headers: str = ""
+}
+
+/// The most bytes `raw_headers` may spell: the other headers' limit and room for the people.
+pub const MAX_RAW_HEADERS: u64 = MAX_HEADERS + 65_536
+
+/// A header git writes itself, so an imported one may not repeat it, or one git could not read.
+priv fn is_header_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name == "tree" || name == "parent" || name == "author" || name == "committer" { return false }
+    for i in 0..name.len() { if name.byte(i) <= 32 || name.byte(i) >= 127 { return false } }
+    true
+}
+
+priv fn hex_val(c: u8) -> u8 { if c <= '9' { c - '0' } else { c - 'a' + 10 } }
+
+/// The bytes `hex`, lowercase hex of even length, spells.
+pub fn unhex(hex: str) -> Vec<u8> requires hex.len() % 2 == 0 && is_lower_hex(hex) {
+    [hex_val(hex.byte(2 * i)) * 16 + hex_val(hex.byte(2 * i + 1)) for i in 0..hex.len() / 2]
+}
+
+priv fn starts_at(b: [u8], from: u64, word: str) -> bool { b.len() >= from + word.len() && b[from..from + word.len()] == std.bytes.of_str(word) }
+
+/// Whether `b[from..end]` names someone as git fsck takes it: a name, a space, `<email>`, a space,
+/// unix seconds without a leading zero, a space and a zone `+hhmm` or `-hhmm`.
+priv fn fsck_ident(b: [u8], from: u64, end: u64) -> bool {
+    let lt = std.bytes.find_byte(b, from, end, '<')
+    let gt = std.bytes.find_byte(b, from, end, '>')
+    if lt == from || lt >= gt || gt >= end || b[lt - 1] != ' ' || std.bytes.find_byte(b, lt + 1, gt, '<') < gt { return false }
+    let at = gt + 1
+    if at + 7 > end || b[at] != ' ' || (b[at + 1] == '0' && b[at + 2] != ' ') { return false }
+    let digits = at + 1
+    while digits < end && b[digits] >= '0' && b[digits] <= '9' { digits += 1 }
+    if digits == at + 1 || digits + 6 != end || b[digits] != ' ' || (b[digits + 1] != '+' && b[digits + 1] != '-') { return false }
+    for i in digits + 2..end { if b[i] < '0' || b[i] > '9' { return false } }
+    true
+}
+
+/// Whether `b` are header lines git fsck takes after `tree` and `parent`: `author`, then
+/// `committer`, each naming someone as [[fsck_ident]] says, then other headers and their
+/// continuation lines, each ending in a newline, none empty, without NUL, and no other `tree`,
+/// `parent`, `author` or `committer`.
+pub fn fits_raw_headers(b: [u8]) -> bool {
+    if b.is_empty() || b[b.len() - 1] != '\n' || !starts_at(b, 0, "author ") { return false }
+    let at: u64 = 0
+    let line: u64 = 0
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), '\n')
+        if end == at || std.bytes.find_byte(b, at, end, 0) < end { return false }
+        let named = starts_at(b, at, "tree ") || starts_at(b, at, "parent ") || starts_at(b, at, "author ") || starts_at(b, at, "committer ")
+        if named != (line <= 1) || (line == 1 && !starts_at(b, at, "committer ")) { return false }
+        if line <= 1 && !fsck_ident(b, at + (if line == 0 { 7 } else { 10 }), end) { return false }
+        at = end + 1
+        line += 1
+    }
+    line >= 2
+}
+
+/// Whether `g` holds 40-hex SHAs, at most [[MAX_DROPPED]] dropped parents, headers git does not
+/// write itself in at most [[MAX_HEADERS]] bytes, and its raw bytes in even lowercase hex that fit.
+pub fn GitOrigin.fits(g: GitOrigin) -> bool {
+    if !is_git_sha(g.sha) || g.dropped.len() > MAX_DROPPED { return false }
+    for p in g.dropped { if !is_git_sha(p) { return false } }
+    let size: u64 = 0
+    for h in g.headers {
+        if !is_header_name(h.name) { return false }
+        size += h.name.len() + h.value.len()
+    }
+    if size > MAX_HEADERS { return false }
+    if g.raw_message.len() % 2 == 1 || g.raw_message.len() > 2 * MAX_MESSAGE || !is_lower_hex(g.raw_message) { return false }
+    if g.raw_headers.is_empty() { return true }
+    g.raw_headers.len() % 2 == 0 && g.raw_headers.len() <= 2 * MAX_RAW_HEADERS && is_lower_hex(g.raw_headers) && fits_raw_headers(unhex(g.raw_headers))
+}

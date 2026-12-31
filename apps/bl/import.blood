@@ -97,7 +97,7 @@ pub fn import(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64) -
         let diffs: Vec<GitDiff> = []
         if !tree_diff(mut objects, tree, r.commit.tree.hex(), [], mut diffs)? { fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "a tree of it or its parent is missing or not a tree" } }
         tree = r.commit.tree.hex()
-        let set = imported_set(r.clone(), sha, parent, changes_of(api, mut objects, mut files, sha, diffs)?)?
+        let set = keep_header_bytes(imported_set(r.clone(), sha, parent, changes_of(api, mut objects, mut files, sha, diffs)?)?, r, body, sha)?
         parent = api.land(api.commit(set, .None)?, .None)?.head
         if out.same && !mirrored_as_is(api, sha)? {
             out.same = false

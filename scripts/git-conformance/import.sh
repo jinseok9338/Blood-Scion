@@ -43,22 +43,23 @@ case_old_mode() {
   grep -q 'gives each the id it has in src, up to' import.out || fail "bl import did not say the ids are kept: $(cat import.out)"
 }
 
-# A non-UTF-8 author (leftover of #198) is read lossily, so ids differ from that commit on; a
-# non-UTF-8 path stops bl import as Unfit and main does not move.
+# A non-UTF-8 author, a non-UTF-8 committer with a signature and a latin1 message, and a header
+# with no value keep their commit ids and objects through GET /git/sha, a clone and an export. A non-UTF-8 path stops bl import as Unfit and main does not move.
 case_non_utf8() {
   git init -q src; cd src
   x=$(printf 'x\n' | git hash-object -w --stdin); p='A <a@example.com> 1 +0000'; j='Jos\0351 <j@example.com> 2 +0000'
-  c=$(raw "tree $(printf '100644 blob %s\tf\n' "$x" | git mktree)\nauthor $p\ncommitter $p\n\none\n")
-  c=$(raw "tree $(git rev-parse "$c^{tree}")\nparent $c\nauthor $j\ncommitter $j\n\nlatin1 author\n")
+  t=$(printf '100644 blob %s\tf\n' "$x" | git mktree)
+  c=$(raw "tree $t\nauthor $p\ncommitter $p\n\none\n")
+  c=$(raw "tree $t\nparent $c\nauthor $j\ncommitter $j\n\nlatin1 author\n")
+  c=$(raw "tree $t\nparent $c\nauthor $p\ncommitter Ren\0351 <r@example.com> 3 +0100\nencoding latin1\ngpgsig -----BEGIN-----\n \n -----END-----\n\ncaf\0351\n")
+  c=$(raw "tree $t\nparent $c\nauthor $p\ncommitter $p\nnovalue\n\nheader without a value\n")
   git update-ref refs/heads/main "$c"
   git update-ref refs/heads/bad "$(raw "tree $(printf '100644 blob %s\tcaf\351\n' "$x" | git mktree)\nparent $c\nauthor $p\ncommitter $p\n\nlatin1 path\n")"; cd ..
-  serve; import src main
-  [ "$(sha 1)" = "$(line src | head -1)" ] || fail "main@1 lost its git id"
-  [ "$(sha 2)" != "$(line src | sed -n 2p)" ] || fail "main@2 kept its git id: #198's non-UTF-8 author leftover is fixed, so make this case a roundtrip"
-  g clone -q "$url" clone; shas > want; same_history clone want
-  echo "reported: a non-UTF-8 author gets a new commit id from that commit on (#198)"
+  roundtrip src
+  while read -r c; do same_objects src "$c" clone "$c"; same_objects src "$c" out.git "$c"; done < want
+  serve
   ! "$bl" import src "$url" --rev bad > bad.out 2>&1 || fail "a non-UTF-8 path was imported"
   grep -q 'a path is not UTF-8' bad.out || fail "bl import did not say why: $(cat bad.out)"
-  [ "$(shas | wc -l | tr -d ' ')" -eq 2 ] || fail "main moved"
+  [ "$(shas | wc -l | tr -d ' ')" -eq 4 ] || fail "main moved"
   echo "reported: a non-UTF-8 path stops bl import as unfit (#198)"
 }
