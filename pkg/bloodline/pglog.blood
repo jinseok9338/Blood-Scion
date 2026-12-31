@@ -1,0 +1,138 @@
+/// The log kept in PostgreSQL, one row per record, so several servers share one order.
+namespace bloodline
+
+/// Records of the repository `repo` in table `scion_log` of the database at `url`. Each
+/// position is a primary key, so of two writers at one position exactly one gets it. A lost
+/// connection fails the call it broke as `Broken`; the next call connects again.
+pub layer LogStore.Pg(url: str, repo: str): LogStore
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { Broken, Unsupported }
+{
+    let idle: Mutex<Vec<pg.Conn>> = pg_first(url, repo)?
+    defer pg_close_all(move idle)
+
+    fn read_from(from: u64) -> Vec<Entry> fails { Broken } {
+        let c = pg_take(idle, url)?
+        defer pg_give(idle, move c)
+        let rows = pg_query(mut c, "SELECT body FROM scion_log WHERE repo = $$1 AND pos >= $$2::bigint ORDER BY pos", [pg.Param.text(repo), pg.Param.text("$from")])?
+        let out: Vec<Entry> = []
+        for row in rows {
+            let body: Option<Vec<u8>> = row[0].clone()
+            let .Some(b) = body else { fail Broken { kind: .StoreFailed } }
+            out.push(std.json.decode_bytes<Entry>(b) catch { std.json.Bad { .. } => fail Broken { kind: .CorruptRecord, at: from + out.len() } })
+        }
+        out
+    }
+
+    fn append(at: u64, e: Entry) -> bool fails { Broken } {
+        let c = pg_take(idle, url)?
+        defer pg_give(idle, move c)
+        let added = pg_exec(mut c, "INSERT INTO scion_log (repo, pos, body) SELECT $$1, $$2::bigint, $$3 WHERE $$2::bigint = 0 OR EXISTS (SELECT 1 FROM scion_log WHERE repo = $$1 AND pos = $$2::bigint - 1) ON CONFLICT DO NOTHING", [pg.Param.text(repo), pg.Param.text("$at"), pg.Param.text(e.encode())])?
+        if added == 1 { return true }
+        if pg_query(mut c, "SELECT 1 FROM scion_log WHERE repo = $$1 AND pos = $$2::bigint", [pg.Param.text(repo), pg.Param.text("$at")])?.is_empty() { fail Broken { kind: .StoreFailed } }
+        false
+    }
+}
+
+/// Connects once at start, so a wrong URL stops the server instead of failing its first write,
+/// and a repository another server wrote in a newer format is refused before it is read.
+priv fn pg_first(url: str, repo: str) -> Mutex<Vec<pg.Conn>>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { Broken, Unsupported }
+{
+    let c = pg_connect(url)?
+    let _ = pg_prepare(mut c, repo) catch {
+        e => {
+            pg.Conn.close(move c)
+            fail e
+        },
+    }
+    let v: Vec<pg.Conn> = []
+    v.push(move c)
+    Mutex.new(move v)
+}
+
+/// Creates the table unless it exists, so a role with only SELECT and INSERT on it can run the
+/// server. Two servers starting on an empty database would both create it, and PostgreSQL fails
+/// one of two concurrent `CREATE TABLE IF NOT EXISTS`; a transaction-scoped advisory lock orders them.
+priv fn pg_create_table(mut c: pg.Conn) needs { std.sys.Net, std.sys.Poll } fails { Broken } {
+    let found = pg_query(mut c, "SELECT to_regclass('scion_log') IS NOT NULL", [])?
+    let cell: Option<Vec<u8>> = if found.len() == 1 { found[0][0].clone() } else { .None }
+    if cell is .Some(b) && b.len() == 1 && b[0] == 't' { return }
+    c.tx({ mut t =>
+        let _ = pg_query(mut t, "SELECT pg_advisory_xact_lock(7239164183104655619)", [])?
+        let _ = pg_exec(mut t, "CREATE TABLE IF NOT EXISTS scion_log (repo text NOT NULL, pos bigint NOT NULL, body text NOT NULL, PRIMARY KEY (repo, pos))", [])?
+    }) catch { Broken { kind, at, detail } => fail Broken { kind, at, detail }, e => fail Broken { kind: .StoreFailed, detail: "postgres create table: ${std.text.show(e)}" } }
+}
+
+/// The table exists and `repo` is in a format this build reads.
+priv fn pg_prepare(mut c: pg.Conn, repo: str) needs { std.sys.Net, std.sys.Poll } fails { Broken, Unsupported } {
+    pg_create_table(mut c)?
+    pg_check_format(mut c, repo)?
+}
+
+/// Each format a server has used on `repo` is a row at position minus the format, so marking one
+/// needs only INSERT and the newest is the lowest position. Records sit at 0 and above.
+priv fn pg_check_format(mut c: pg.Conn, repo: str) needs { std.sys.Net, std.sys.Poll } fails { Broken, Unsupported } {
+    let _ = pg_exec(mut c, "INSERT INTO scion_log (repo, pos, body) VALUES ($$1, $$2::bigint, $$3) ON CONFLICT DO NOTHING", [pg.Param.text(repo), pg.Param.text("-$FORMAT"), pg.Param.text(format_line(FORMAT))])?
+    let rows = pg_query(mut c, "SELECT body FROM scion_log WHERE repo = $$1 AND pos < 0 ORDER BY pos LIMIT 1", [pg.Param.text(repo)])?
+    let cell: Option<Vec<u8>> = if rows.len() == 1 { rows[0][0].clone() } else { .None }
+    let text = std.bytes.to_str(cell ?? []) ?? ""
+    let found = parse_format(text)
+    if found == 0 || found > NEWEST_FORMAT { fail Unsupported { found: text.trim(), supported: NEWEST_FORMAT } }
+}
+
+/// How long one statement may run before PostgreSQL cancels it, so a lock held elsewhere cannot
+/// hold a request forever.
+pub const STATEMENT_TIMEOUT_MS: u64 = 30_000
+
+priv fn pg_connect(url: str) -> pg.Conn
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { Broken }
+{
+    let c = try { pg.connect(pg.Config.from_url(url)?)? } catch { e => fail Broken { kind: .StoreFailed, detail: "postgres connect: ${pg_why(e)}" } }
+    let _ = pg_exec(mut c, "SET statement_timeout = $STATEMENT_TIMEOUT_MS", []) catch {
+        e => {
+            pg.Conn.close(move c)
+            fail e
+        },
+    }
+    c
+}
+
+/// An idle connection, or a new one when none is left.
+priv fn pg_take(idle: Mutex<Vec<pg.Conn>>, url: str) -> pg.Conn
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { Broken }
+{
+    let kept: Option<pg.Conn> = idle.with { mut v => v.try_pop() }
+    match move kept {
+        .Some(c) => c,
+        .None => pg_connect(url)?,
+    }
+}
+
+/// Keeps a connection for the next call, unless it broke.
+priv fn pg_give(idle: Mutex<Vec<pg.Conn>>, move c: pg.Conn) needs { std.sys.Net, std.sys.Poll } {
+    if c.is_closed() {
+        pg.Conn.close(move c)
+        return
+    }
+    idle.with { mut v => v.push(move c) }
+}
+
+priv fn pg_close_all(move idle: Mutex<Vec<pg.Conn>>) needs { std.sys.Net, std.sys.Poll } {
+    for c in move Mutex.into_inner(move idle) { pg.Conn.close(move c) }
+}
+
+priv fn pg_exec(mut c: pg.Conn, sql: str, params: [pg.Param]) -> i64 needs { std.sys.Net, std.sys.Poll } fails { Broken } {
+    c.exec(sql, params, 0, pg.PrepareMode.Auto) catch { e => fail Broken { kind: .StoreFailed, detail: "postgres: ${pg_why(e)}" } }
+}
+
+priv fn pg_query(mut c: pg.Conn, sql: str, params: [pg.Param]) -> Vec<Vec<Option<Vec<u8>>>> needs { std.sys.Net, std.sys.Poll } fails { Broken } {
+    let r = c.query(sql, params, 0, pg.PrepareMode.Auto) catch { e => fail Broken { kind: .StoreFailed, detail: "postgres: ${pg_why(e)}" } }
+    r.rows
+}
+
+/// What went wrong talking to PostgreSQL, without the connection URL or its password.
+priv fn pg_why(e: pg.Error) -> str { std.text.show(e) }

@@ -1,0 +1,77 @@
+namespace bloodline
+
+/// A simulated disk whose next file sync after `armed` is set meets the test at `entered`, then
+/// waits for it at `release` before it runs.
+priv layer SyncGate(armed: std.sync.Shared<std.sync.Atomic<bool>>, entered: std.sync.Shared<std.sync.Barrier>, release: std.sync.Shared<std.sync.Barrier>): std.sim.Disk {
+    let fs: std.sync.Shared<std.sync.Mutex<std.sim.SimFs>> = std.sync.Shared.new_mutex(std.sim.sim_fs(std.sim.SimFsFaults { eio_at: 0, space: 0 }))
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        if (op is .Sync { .. } || op is .SyncAs { .. }) && (armed.with { a => a.swap(false, .SeqCst) }) {
+            let _ = entered.with { b => b.wait() }
+            let _ = release.with { b => b.wait() }
+        }
+        std.sync.Shared.with_mutex(fs, { mut m => std.sim.sim_fs_run(mut m, op)? })
+    }
+    fn crash(seed: u64) { std.sync.Shared.with_mutex(fs, { mut m => std.sim.sim_fs_crash(mut m, seed) }) }
+    fn crash_from(mut t: std.Tape) { std.sync.Shared.with_mutex(fs, { mut m => std.sim.sim_fs_crash_from(mut m, mut t) }) }
+    fn faults(f: std.sim.SimFsFaults) { std.sync.Shared.with_mutex(fs, { mut m => m.faults = f }) }
+    fn faults_from(mut t: std.Tape, max_eio_op: u64, max_space: u64) {
+        let f = std.sim.sim_fs_faults_from(mut t, max_eio_op, max_space)
+        std.sync.Shared.with_mutex(fs, { mut m => m.faults = f })
+    }
+}
+
+/// What reads answer now: main's head, how many changesets the log lists, `f` on main, how many
+/// files main has, `f` on `draft`, and how many changesets the logs of `g` (at most one) and `f` list.
+priv fn reads(r: Repo, draft: str) -> str needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken, std.Malformed } {
+    let head = r.head()
+    let logged = r.log("", 10)?.len()
+    let f = text_at(r, "main", "f")?
+    let files = r.list("main", "")?.len()
+    "$head $logged $f $files ${text_at(r, draft, "f")?} ${r.log("g", 1)?.len()} ${r.log("f", 5)?.len()}"
+}
+
+test "a landing is not seen by reads until its sync is done" {
+    let armed = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move armed)
+    let entered = std.sync.Shared.new(std.sync.Barrier.new(2))
+    defer std.sync.Shared.release(move entered)
+    let release = std.sync.Shared.new(std.sync.Barrier.new(2))
+    defer std.sync.Shared.release(move release)
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.tasks.Tasks = std.tasks.PoolTasks, SyncGate(armed, entered, release), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        std.sys.Fs.make_dir_all("/r")?
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        let v0 = r.land(edit(r, r.land(edit(r, "", "g", "0")?)?, "g", "1")?)?
+        let v1 = r.land(edit(r, v0, "f", "1")?)?
+        let draft = edit(r, v1, "f", "2")?
+        armed.with { a => a.store(true, .SeqCst) }
+        let seen = std.tasks.par_map([0u64, 1], { i => {
+            if i == 0 {
+                let landed: Option<str> = try r.land(draft)
+                return landed ?? "land failed"
+            }
+            let _ = entered.with { b => b.wait() }
+            defer { let _ = release.with { b => b.wait() } }
+            let now: Option<str> = try reads(r, draft)
+            now ?? "read failed"
+        } })
+        assert seen[1] == "$v1 3 1 2 2 1 1"
+        assert reads(r, draft)? == "${seen[0]} 4 2 2 2 1 2"
+        assert r.land_stack(draft, .None)?.head == seen[0]
+    }
+}
+
+test "a landing another server made, folded in by a write that then fails, is seen by the next read" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.Mem } {
+        let a = Repo.open("/a")?
+        defer Repo.close(move a)
+        let b = Repo.open("/b")?
+        defer Repo.close(move b)
+        let v1 = a.land(edit(a, "", "f", "1")?)?
+        let _ = b.health()?
+        let v2 = b.land(edit(b, v1, "f", "2")?)?
+        assert try { let _ = a.land(hex_id([]))?; false } catch { Missing { .. } => true, _ => ? }
+        a.refresh()?
+        assert a.head() == v2 && text_at(a, "main", "f")? == "2"
+    }
+}

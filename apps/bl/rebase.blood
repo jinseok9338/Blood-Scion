@@ -12,8 +12,8 @@ pub struct Rebased {
 /// Where rebase leaves main's side of each conflict, inside `.bl` so it is never committed.
 pub fn theirs_dir(dir: str) -> str { std.path.join(std.path.join(dir, STATE_DIR), "theirs") }
 
-priv fn by_path(files: Vec<scion.File>) -> Map<str, scion.File> {
-    let out: Map<str, scion.File> = Map.new()
+priv fn by_path(files: Vec<bloodline.File>) -> Map<str, bloodline.File> {
+    let out: Map<str, bloodline.File> = Map.new()
     for f in files { out.insert(f.path.clone(), f.clone()) }
     out
 }
@@ -26,7 +26,7 @@ pub fn rebase(dir: str) -> Rebased
     fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
 {
     let s = load_state(dir)?
-    let api = scion.Api.Http.Client { base: s.server.clone() }
+    let api = bloodline.Api.Http.Client { base: s.server.clone() }
     let head = api.head()?
     let base_files = if s.base.is_empty() { [] } else { listed(api, s.base)? }
     let head_files = if head.is_empty() { [] } else { listed(api, head)? }
@@ -43,13 +43,13 @@ pub fn rebase(dir: str) -> Rebased
     let theirs_root = theirs_dir(dir)
     if std.sys.Fs.exists(theirs_root)? { std.sys.Fs.remove_tree(theirs_root)? }
     let out = Rebased { onto: head.clone(), updated: [], deleted: [], conflicts: [] }
-    let take: Vec<scion.File> = []
-    let keep_theirs: Vec<scion.File> = []
+    let take: Vec<bloodline.File> = []
+    let keep_theirs: Vec<bloodline.File> = []
     for p in changed {
         let theirs_file = after.lookup(p)
         let theirs = if theirs_file is .Some(t) { t.blob.clone() } else { "" }
         let path = std.path.join(dir, p)
-        let here = if std.sys.Fs.exists(path)? { scion.hex_id(std.sys.Fs.read(path)?) } else { "" }
+        let here = if std.sys.Fs.exists(path)? { bloodline.hex_id(std.sys.Fs.read(path)?) } else { "" }
         if mine.contains(p) {
             if here != theirs {
                 out.conflicts.push(p.clone())

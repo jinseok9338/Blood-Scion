@@ -1,0 +1,94 @@
+namespace bloodline.server
+
+test "S3 settings come from BLOODLINE_S3_* variables, all or none" {
+    let all: Vec<(str, str)> = [("BLOODLINE_S3_ENDPOINT", "https://a.example"), ("BLOODLINE_S3_BUCKET", "b"), ("BLOODLINE_S3_ACCESS_KEY", "k"), ("BLOODLINE_S3_SECRET_KEY", "s")]
+    assert s3_from_env([("HOME", "/h"), ("BLOODLINE_S3_REGION", "")])? is .None
+    let c = s3_from_env(all)? ?? fail std.NotFound {}
+    assert c.endpoint == "https://a.example" && c.bucket == "b" && c.access == "k" && c.secret == "s" && c.zone == "us-east-1"
+    let with_region = all.clone()
+    with_region.push(("BLOODLINE_S3_REGION", "auto"))
+    assert (s3_from_env(with_region)? ?? fail std.NotFound {}).zone == "auto"
+    let missing = try { let _ = s3_from_env([("BLOODLINE_S3_ENDPOINT", "https://a.example"), ("BLOODLINE_S3_BUCKET", "")])?; [] } catch { BadConfig { missing } => missing, _ => ? }
+    assert missing == ["BLOODLINE_S3_BUCKET (blobs in S3 need it)", "BLOODLINE_S3_ACCESS_KEY (blobs in S3 need it)", "BLOODLINE_S3_SECRET_KEY (blobs in S3 need it)"]
+}
+
+test "a server keeping blobs in S3 still answers an upload and gives the bytes back after its pack is lost" {
+    let bucket = bloodline.S3Config { endpoint: "http://127.0.0.1:19000", bucket: "scion-test", zone: "us-east-1", access: "scion", secret: "scion-secret" }
+    let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.S3(bucket), bloodline.LogStore.None } {
+        let made = bloodline.s3_call(bucket, http.Method.Put, "/scion-test", "", [])?.status
+        assert made == 200 || made == 409
+        let bytes = std.bytes.of_str("kept in the bucket")
+        let id = provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } { bloodline.Api.Http.Client { base: "http://local" }.put_blob(bytes, .None)? }
+        std.sys.Fs.remove("/r/blobs.pack")?
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } { assert bloodline.Api.Http.Client { base: "http://local" }.get_blob(id)? == bytes }
+    }
+    }
+}
+
+test "the log goes to PostgreSQL only when BLOODLINE_PG_URL is set, under BLOODLINE_PG_REPO or main" {
+    assert pg_from_env([("BLOODLINE_PG_REPO", "x")])? is .None
+    let p = pg_from_env([("BLOODLINE_PG_URL", "postgres://u@h/db?sslmode=require")])? ?? fail std.NotFound {}
+    assert p.url == "postgres://u@h/db?sslmode=require" && p.repo == "main"
+    assert (pg_from_env([("BLOODLINE_PG_URL", "postgres://u@h/db?sslmode=verify-full"), ("BLOODLINE_PG_REPO", "web")])? ?? fail std.NotFound {}).repo == "web"
+}
+
+priv fn verdict_s3(endpoint: str) -> str {
+    let vars: Vec<(str, str)> = [("BLOODLINE_S3_ENDPOINT", endpoint.clone()), ("BLOODLINE_S3_BUCKET", "b"), ("BLOODLINE_S3_ACCESS_KEY", "k"), ("BLOODLINE_S3_SECRET_KEY", "s")]
+    try { let _ = s3_from_env(vars)?; "ok" } catch { Insecure { .. } => "insecure", BadConfig { .. } => "bad" }
+}
+
+priv fn verdict_pg(url: str) -> str {
+    let vars: Vec<(str, str)> = [("BLOODLINE_PG_URL", url.clone())]
+    try { let _ = pg_from_env(vars)?; "ok" } catch { Insecure { .. } => "insecure", BadConfig { .. } => "bad" }
+}
+
+test "stores off this machine must be reached over verified TLS" {
+    for (endpoint, want) in [
+        ("https://acct.r2.cloudflarestorage.com", "ok"),
+        ("http://127.0.0.1:19000", "ok"),
+        ("http://localhost", "ok"),
+        ("http://[::1]:9000", "ok"),
+        ("http://s3.internal:9000", "insecure"),
+        ("http://127.0.0.1.attacker.example", "insecure"),
+        ("ftp://127.0.0.1", "insecure"),
+    ] { assert verdict_s3(endpoint) == want }
+    for (url, want) in [
+        ("postgres://u@db.example/scion?sslmode=require", "ok"),
+        ("postgres://u@db.example/scion?sslmode=verify-full", "ok"),
+        ("postgres://u@db.example/scion", "insecure"),
+        ("postgres://u@db.example/scion?sslmode=prefer", "insecure"),
+        ("postgres://u@db.example/scion?sslmode=disable", "insecure"),
+        ("postgres://u@127.0.0.1:15432/scion?sslmode=disable", "ok"),
+        ("postgres://u@localhost/scion", "ok"),
+        ("mysql://u@db.example/scion", "bad"),
+    ] { assert verdict_pg(url) == want }
+}
+
+test "secrets can come from files named by BLOODLINE_*_FILE, but not from both places" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/run")?
+        std.sys.Fs.write("/run/s3-secret", std.bytes.of_str("s3cr3t\n"))?
+        std.sys.Fs.write("/run/pg-url", std.bytes.of_str("postgres://u:p@db.example/scion?sslmode=require\r\n"))?
+        let vars: Vec<(str, str)> = [("BLOODLINE_S3_SECRET_KEY_FILE", "/run/s3-secret"), ("BLOODLINE_PG_URL_FILE", "/run/pg-url"), ("BLOODLINE_TOKENS_FILE", "/run/tokens"), ("HOME", "/h")]
+        let got = with_secret_files(vars)?
+        assert got == [("BLOODLINE_S3_SECRET_KEY", "s3cr3t"), ("BLOODLINE_PG_URL", "postgres://u:p@db.example/scion?sslmode=require"), ("BLOODLINE_TOKENS_FILE", "/run/tokens"), ("HOME", "/h")]
+        let both: Vec<(str, str)> = [("BLOODLINE_PG_URL", "x"), ("BLOODLINE_PG_URL_FILE", "/run/pg-url")]
+        assert try { let _ = with_secret_files(both)?; false } catch { BadConfig { .. } => true, _ => ? }
+    }
+}
+
+test "a store that answers a PUT with 404 is refused, not counted as stored" {
+    let nowhere = bloodline.S3Config { endpoint: "http://local", bucket: "no-such-route", zone: "us-east-1", access: "scion", secret: "scion-secret" }
+    let answers = http.ClientStubConfig { default_reply: .Some(http.StubReply.Ok { status: 404 }) }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.LogStore.None, http.Client.Stub(move answers) } {
+        provide { bloodline.BlobStore.S3(nowhere) } {
+            let r = bloodline.Repo.open("/r")?
+            defer bloodline.Repo.close(move r)
+            let bytes = std.bytes.of_str("for a store that is not there")
+            assert try { let _ = r.put_blob(bytes, "")?; false } catch { bloodline.Broken { kind: .StoreFailed, .. } => true, _ => ? }
+            assert !r.has_blob(bloodline.hex_id(bytes))?
+        }
+    }
+}

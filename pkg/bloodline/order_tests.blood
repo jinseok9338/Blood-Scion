@@ -1,0 +1,10 @@
+namespace bloodline
+
+test "a plan keeps the main position it was made at and gives its plan back only there" {
+    let p = bloodline.order.planned(4, ["a", "b"])
+    assert p.at() == 4 && p.plan() == ["a", "b"]
+    let one = bloodline.order.planned(2, 7u64)
+    assert one.at() == 2 && one.plan() == 7
+    bloodline.order.drop(move one)
+    assert bloodline.order.landing(move p, 4) == ["a", "b"]
+}

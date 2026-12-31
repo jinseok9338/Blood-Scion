@@ -1,0 +1,199 @@
+namespace bloodline
+
+/// One draft as the model sees it: written on main (`on` 0, at main position `base`) or on draft
+/// `on - 1`, setting `path` to `content` (0 deletes), and the main position it `landed` at (0: not yet).
+@derive(Copy, Eq, Hash, Show)
+priv struct MDraft {
+    on: u8
+    base: u64
+    path: u8
+    content: u8
+    landed: u64
+}
+
+/// Main as two files: its length, each file's content (0: absent) and the position that last
+/// changed it, and every draft so far.
+@derive(Eq, Hash, Show)
+priv struct MState {
+    len: u64
+    files: Vec<u8>
+    touched: Vec<u64>
+    drafts: Vec<MDraft>
+}
+
+@derive(Copy, Eq, Show)
+priv enum MAct {
+    Commit { on: u8, path: u8, content: u8 },
+    Land { k: u8 },
+    Restart,
+}
+
+/// Pushrebase on two files, stated without the index: a stack lands when no file it changes
+/// moved on main since its base, other than by its own landed drafts, and it deletes only live
+/// files. Landing appends one position per unlanded draft. A restart changes nothing.
+@derive(Copy)
+priv struct CoreModel {
+    max_drafts: u64
+}
+
+priv fn model_path(p: u8) -> str { if p == 0 { "a" } else { "b" } }
+
+priv fn model_bytes(content: u8) -> Vec<u8> { std.bytes.of_str("c$content") }
+
+priv fn model_blob(content: u8) -> str { if content == 0 { "" } else { hex_id(model_bytes(content)) } }
+
+/// The drafts from the oldest unlanded-or-landed ancestor of `k` down to `k`.
+priv fn model_chain(s: MState, k: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let j = k
+    loop {
+        out.push(j)
+        if s.drafts[j].on == 0 { break }
+        j = s.drafts[j].on.to_u64() - 1
+    }
+    out.reverse()
+    out
+}
+
+priv fn model_land(s: MState, k: u64) -> MState {
+    let next = s.clone()
+    if s.drafts[k].landed > 0 { return next }
+    let chain = model_chain(s, k)
+    let base = s.drafts[chain[0]].base
+    let own = [s.drafts[j].landed for j in chain if (s.drafts[j].landed > 0)]
+    let over: Vec<u8> = [2, 2]
+    for j in chain {
+        let d = s.drafts[j]
+        if d.landed > 0 { continue }
+        let p = d.path.to_u64()
+        let last = s.touched[p]
+        let live = if over[p] == 2 { s.files[p] != 0 } else { over[p] == 1 }
+        if (last > base && !own.contains(last)) || (d.content == 0 && !live) { return next }
+        over[p] = if d.content == 0 { 0 } else { 1 }
+    }
+    for j in chain {
+        if next.drafts[j].landed > 0 { continue }
+        let p = next.drafts[j].path.to_u64()
+        next.len += 1
+        next.files[p] = next.drafts[j].content
+        next.touched[p] = next.len
+        next.drafts[j].landed = next.len
+    }
+    next
+}
+
+impl verify.Model<MState, MAct> for CoreModel {
+    fn init(m: Self, mut out: Vec<MState>) { out.push(MState { len: 0, files: [0, 0], touched: [0, 0], drafts: [] }) }
+    fn actions(m: Self, s: MState, mut out: Vec<MAct>) {
+        if s.drafts.len() < m.max_drafts {
+            for on in 0..s.drafts.len() + 1 {
+                for path in 0..2u64 {
+                    for content in 0..3u64 { out.push(MAct.Commit { on: on.to_u8(), path: path.to_u8(), content: content.to_u8() }) }
+                }
+            }
+        }
+        for k in 0..s.drafts.len() { out.push(MAct.Land { k: k.to_u8() }) }
+        out.push(MAct.Restart)
+    }
+    fn step(m: Self, s: MState, a: MAct) -> Option<MState> {
+        match a {
+            MAct.Commit { on, path, content } => {
+                let next = s.clone()
+                next.drafts.push(MDraft { on, base: if on == 0 { s.len } else { 0 }, path, content, landed: 0 })
+                .Some(next)
+            },
+            MAct.Land { k } => .Some(model_land(s, k.to_u64())),
+            MAct.Restart => .Some(s.clone()),
+        }
+    }
+}
+
+impl verify.Named<MAct> for CoreModel {
+    fn action_name(m: Self, a: MAct) -> str { "$a" }
+}
+
+/// What a client that made `made` reads from `r`, in the model's terms. `ids[k]` is draft `k`.
+priv fn observe_repo(r: Repo, made: [MDraft], ids: [str]) -> MState needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let s = r.state.with { mut st => MState { len: st.index.main_ids.len(), files: [0, 0], touched: [0, 0], drafts: [] } }
+    for p in 0..2u64 {
+        let f: Option<File> = try r.file_at("main", model_path(p.to_u8()))
+        if f is .Some(f) {
+            s.files[p] = if f.blob == model_blob(1) { 1 } else if f.blob == model_blob(2) { 2 } else { 9 }
+        }
+        let last = r.log(model_path(p.to_u8()), 1)?
+        if !last.is_empty() { s.touched[p] = r.state.with { mut st => st.index.main_ids.find(last[0].id)? ?? 999 } }
+    }
+    for k in 0..made.len() {
+        let d = made[k]
+        let (base, landed) = r.state.with { mut st =>
+            let base = if d.on == 0 { try { st.index.chain(ids[k])?.base } catch {
+                Missing { .. } => 999,
+                _ => ?,
+            } } else { 0 }
+            (base, st.index.landed_at(ids[k])? ?? 0)
+        }
+        s.drafts.push(MDraft { base, landed, ..d })
+    }
+    s
+}
+
+/// The changeset a client sends for `Commit { on, path, content }` as its `n`th draft.
+priv fn model_changeset(head: str, ids: [str], n: u64, on: u8, path: u8, content: u8) -> Changeset {
+    let parent = if on == 0 { head.clone() } else { ids[on.to_u64() - 1].clone() }
+    Changeset { parent, author: "m", message: "d$n", time: 1, changes: [Change { path: model_path(path), blob: model_blob(content) }] }
+}
+
+/// A repository on a fresh in-memory disk driven through `acts` from the start at every step,
+/// since the disk lives only as long as one `provide`. A restart closes and reopens it.
+priv struct CoreSut {
+    acts: Vec<MAct>
+}
+
+/// [[Squeeze]] on the calling thread, each blob alone: a `verify.Sut` step can start no thread for
+/// a lane, and the model's blobs are a few bytes, so only `pack` is asked and a delta never pays.
+priv layer Squeeze.Inline: Squeeze {
+    fn pack(move _base: Vec<Stored>, bytes: [u8]) -> Packed fails { Damaged, Broken } { Packed { stored: std.compress.zstd.compress(bytes), delta: false } }
+    fn measure(_base: [Stored], _bytes: [u8]) -> u64 fails { Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+    fn write(_fd: std.os.Fd, _at: u64, _base: [Stored], _bytes: [u8]) -> u64 fails { std.sys.IoError, Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+}
+
+/// What a client reads after `acts`; a state no model reaches when the repository fails.
+priv fn core_after(acts: [MAct]) -> MState {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Squeeze.Inline } {
+        let got: Option<MState> = try { core_sessions(acts)? }
+        got ?? MState { len: 999, files: [], touched: [], drafts: [] }
+    }
+}
+
+priv fn core_sessions(acts: [MAct]) -> MState
+    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore }
+    fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported }
+{
+    let ids: Vec<str> = []
+    let made: Vec<MDraft> = []
+    let at: u64 = 0
+    loop {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        while at < acts.len() && !(acts[at] is MAct.Restart) {
+            repo_step(r, mut ids, mut made, acts[at])?
+            at += 1
+        }
+        if at >= acts.len() { return observe_repo(r, made, ids)? }
+        at += 1
+    }
+}
+
+impl verify.Sut<MState, MAct> for CoreSut {
+    fn reset(mut sut: Self) { sut.acts = [] }
+    fn apply(mut sut: Self, a: MAct) fails { verify.Refused } { sut.acts.push(a) }
+    fn observe(sut: Self) -> MState { core_after(sut.acts) }
+}
+
+test "a repository lands, refuses and replays every sequence of two drafts on two files as the model does" {
+    let sp = verify.spec<CoreModel, MState, MAct>(CoreModel { max_drafts: 2 })
+    let space = sp.explore(.{ name: "core" })
+    let sut = CoreSut { acts: [] }
+    sp.conform(space, mut sut, .{ name: "core" })
+    assert space.states_len() > 200
+}

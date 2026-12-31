@@ -2,7 +2,7 @@
 
 ## Order (typestate)
 
-<!-- Which orderings this change relies on, and which proof value (like `scion.held.Writable`) or linear type enforces them. -->
+<!-- Which orderings this change relies on, and which proof value (like `bloodline.held.Writable`) or linear type enforces them. -->
 
 ## State/concurrency (pkg/verify)
 

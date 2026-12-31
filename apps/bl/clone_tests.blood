@@ -1,9 +1,9 @@
 namespace bl
 
-priv fn seed(api: scion.Api.Http.Client, path: str, text: str) needs { http.Call } fails { http.ClientError } {
+priv fn seed(api: bloodline.Api.Http.Client, path: str, text: str) needs { http.Call } fails { http.ClientError } {
     let blob = api.put_blob(std.bytes.of_str(text), .None)?
-    let draft = api.commit(scion.Changeset {
-        parent: api.head()?, author: "t", message: "add $path", time: 1, changes: [scion.Change { path: path.clone(), blob }],
+    let draft = api.commit(bloodline.Changeset {
+        parent: api.head()?, author: "t", message: "add $path", time: 1, changes: [bloodline.Change { path: path.clone(), blob }],
     }, .None)?
     let _ = api.land(draft, .None)?
 }
@@ -14,8 +14,8 @@ test "the command line names the subcommand and its arguments" {
 }
 
 test "clone writes main's files and remembers where they came from" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-        let api = scion.Api.Http.Client { base: "http://local" }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "README.md", "hello")?
         seed(api, "src/a/b.txt", "deep")?
         clone(api, "/w")?
@@ -28,8 +28,8 @@ test "clone writes main's files and remembers where they came from" {
 }
 
 test "an empty repository clones to an empty working copy, and cloning twice is refused" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-        let api = scion.Api.Http.Client { base: "http://local" }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
         clone(api, "/w")?
         assert load_state("/w")?.base == ""
         let refused = try { clone(api, "/w")?; false } catch { Refused { kind, .. } => kind == .AlreadyAWorkingCopy, _ => ? }
@@ -38,24 +38,24 @@ test "an empty repository clones to an empty working copy, and cloning twice is 
 }
 
 test "a path that would leave the working copy is never written" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-        let api = scion.Api.Http.Client { base: "http://local" }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str("x"), .None)?
-        let refused = try { write_files("http://local", "/w", [scion.File { path: "../escape", blob }])?; false } catch { Refused { kind, .. } => kind == .UnsafePath, _ => ? }
+        let refused = try { write_files("http://local", "/w", [bloodline.File { path: "../escape", blob }])?; false } catch { Refused { kind, .. } => kind == .UnsafePath, _ => ? }
         assert refused
         assert !std.sys.Fs.exists("/escape")?
     }
 }
 
 test "a refusal from the server is shown by its reason" {
-    let body = std.bytes.of_str(std.json.encode(scion.Problem { error: "conflict", why: "main changed these paths", paths: ["f", "g"] }))
+    let body = std.bytes.of_str(std.json.encode(bloodline.Problem { error: "conflict", why: "main changed these paths", paths: ["f", "g"] }))
     assert server_said(409, body) == "main changed these paths: f, g (run bl rebase, fix them, then commit and land)"
     assert server_said(502, std.bytes.of_str("<html>")) == "the server answered 502"
 }
 
 test "commands find the working copy from any folder inside it, and say how to make one" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-        let api = scion.Api.Http.Client { base: "http://local" }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
         clone(api, "/w")?
         std.sys.Fs.make_dir_all("/w/src/deep")?
         assert find_root("/w/src/deep")? == "/w"
@@ -73,15 +73,15 @@ test "serve takes a folder and an optional port" {
 }
 
 test "a blob over the generated client's 8 MiB cap still downloads whole" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
         let big: Vec<u8> = Vec.filled(9 * 1024 * 1024, 7)
         let id = {
-            let r = scion.Repo.open("/r")?
-            defer scion.Repo.close(move r)
+            let r = bloodline.Repo.open("/r")?
+            defer bloodline.Repo.close(move r)
             r.put_blob(big, "")?
         }
-        provide { scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-            write_files("http://local", "/w", [scion.File { path: "big.bin", blob: id.clone() }, scion.File { path: "copy/big.bin", blob: id }])?
+        provide { bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            write_files("http://local", "/w", [bloodline.File { path: "big.bin", blob: id.clone() }, bloodline.File { path: "copy/big.bin", blob: id }])?
             assert std.sys.Fs.read("/w/big.bin")? == big && std.sys.Fs.read("/w/copy/big.bin")? == big
         }
     }
@@ -92,19 +92,19 @@ test "files are created executable or not, never anything else" {
 }
 
 test "more files than one batch request may name arrive over several requests" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None } {
-        let files: Vec<scion.File> = []
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let files: Vec<bloodline.File> = []
         {
-            let r = scion.Repo.open("/r")?
-            defer scion.Repo.close(move r)
-            for i in 0..10 { files.push(scion.File { path: "f/$i", blob: r.put_blob(std.bytes.of_str("$i"), "")? }) }
+            let r = bloodline.Repo.open("/r")?
+            defer bloodline.Repo.close(move r)
+            for i in 0..10 { files.push(bloodline.File { path: "f/$i", blob: r.put_blob(std.bytes.of_str("$i"), "")? }) }
         }
-        files.push(scion.File { path: "again/0", blob: files[0].blob.clone() })
-        provide { scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
+        files.push(bloodline.File { path: "again/0", blob: files[0].blob.clone() })
+        provide { bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             write_files_by("http://local", "/w", files, 3)?
             for i in 0..10 { assert std.sys.Fs.read_text("/w/f/$i")? == "$i" }
             assert std.sys.Fs.read_text("/w/again/0")? == "0"
-            assert http.call(.Post, "/blobs/batch", "", std.json.encode([files[0].blob.clone() for _ in 0..scion.BATCH_IDS + 1])).status == 400
+            assert http.call(.Post, "/blobs/batch", "", std.json.encode([files[0].blob.clone() for _ in 0..bloodline.BATCH_IDS + 1])).status == 400
         }
     }
 }
@@ -120,7 +120,7 @@ test "a listing naming a path outside the working copy or a blob that is not an 
         ("ok.txt", "../x", true),
         ("ok.txt", "", true),
     ] {
-        let got = try { check_listed([scion.File { path: path.clone(), blob: blob.clone() }])?; false } catch { Refused { .. } => true }
+        let got = try { check_listed([bloodline.File { path: path.clone(), blob: blob.clone() }])?; false } catch { Refused { .. } => true }
         assert got == refused
     }
 }
@@ -130,8 +130,8 @@ test "ids from the server are shortened to 12 characters only when they are long
 }
 
 test "a listing asked for in pages of any size is the whole listing" (seed: u64, mut t: std.Tape) {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-        let api = scion.Api.Http.Client { base: "http://local" }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
         for i in 0..t.pick(12) + 1 {
             let dir = t.pick(3)
             bl.seed(api, "d$dir/f$i", "$i")?

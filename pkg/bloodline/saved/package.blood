@@ -1,0 +1,7 @@
+Package {
+    name: "bloodline.saved"
+    caps: [.Fs, .Random]
+    deps: [
+        Dep { name: "bloodline.table", caps: [.Fs, .Random] }
+    ]
+}

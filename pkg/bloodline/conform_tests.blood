@@ -1,0 +1,209 @@
+namespace bloodline
+
+/// How many paths the model lands on.
+priv const MODEL_PATHS: u64 = 3
+
+/// The most changesets the model puts on main, so that its states are finite and every one is seen.
+priv const MODEL_MAIN: u64 = 5
+
+/// The paths the model lands on: two that differ only by case, and a file of one of them as a
+/// directory, so file and directory clashes and case clashes all occur.
+priv fn case_path(p: u64) -> str requires p < MODEL_PATHS {
+    match p {
+        0 => "a",
+        1 => "A",
+        _ => "a/x",
+    }
+}
+
+/// What main shows from outside: how many changesets it holds, and for each of [[case_path]]
+/// its blob (0 for none, else the text it was put as) and the last position that changed it.
+@derive(Eq, Hash, Show)
+priv struct Observed {
+    priv len: u64
+    priv blobs: Vec<u8>
+    priv last: Vec<u64>
+}
+
+/// Restart the server, or commit `changes` on the main position `back` before the head and land
+/// it. A change is `path * 3 + blob`, a [[case_path]] and blob 0 deleting, else the text "1" or "2".
+@derive(Eq, Hash, Show)
+priv struct Act {
+    priv restart: bool
+    priv back: u64
+    priv changes: Vec<u8>
+}
+
+/// Main as a specification: a landing is refused when its base is not on main, a path it changes
+/// was changed after its base, it deletes a path that is not there, or main after it would hold a
+/// name both as a file and as a directory with files, or two names that differ only by case.
+/// Main holds at most [[MODEL_MAIN]] changesets, and the repository under test is held to that too.
+@derive(Copy)
+priv struct MainModel {}
+
+priv fn alive_names(blobs: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in 0..MODEL_PATHS {
+        if blobs[p] == 0 { continue }
+        let names = dirs_above(case_path(p))
+        names.push(case_path(p))
+        for n in names { if !out.contains(n) { out.push(n.clone()) } }
+    }
+    out
+}
+
+/// Whether some name is a file and a directory with files, or two names differ only by case.
+priv fn clashes(blobs: [u8]) -> bool {
+    let names = alive_names(blobs)
+    for i in 0..names.len() {
+        for j in 0..names.len() {
+            if i != j && names[i].lower() == names[j].lower() { return true }
+        }
+    }
+    for p in 0..MODEL_PATHS {
+        let dir = "${case_path(p)}/"
+        if blobs[p] != 0 && (names.any { n => n.starts_with(dir) }) { return true }
+    }
+    false
+}
+
+impl verify.Model<Observed, Act> for MainModel {
+    fn init(_m: Self, mut out: Vec<Observed>) {
+        out.push(Observed { len: 0, blobs: [0u8 for _ in 0..MODEL_PATHS], last: [0u64 for _ in 0..MODEL_PATHS] })
+    }
+    fn actions(_m: Self, _s: Observed, mut out: Vec<Act>) {
+        out.push(Act { restart: true, back: 0, changes: [] })
+        for c in 0u8..9 {
+            for back in 0u64..2 { out.push(Act { restart: false, back, changes: [c] }) }
+        }
+        out.push(Act { restart: false, back: 0, changes: [1u8, 4] })
+    }
+    fn step(_m: Self, s: Observed, a: Act) -> Option<Observed> {
+        if a.restart { return .Some(s.clone()) }
+        if a.back > s.len || s.len == MODEL_MAIN { return .None }
+        let base = s.len - a.back
+        let next = s.clone()
+        next.len = s.len + 1
+        for c in a.changes {
+            let p = (c / 3).to_u64()
+            let keep = c % 3 != 0
+            if s.last[p] > base || (!keep && s.blobs[p] == 0) { return .None }
+            next.blobs[p] = c % 3
+            next.last[p] = next.len
+        }
+        if clashes(next.blobs) { return .None }
+        .Some(next)
+    }
+}
+
+impl verify.Named<Act> for MainModel {
+    fn action_name(_m: Self, a: Act) -> str {
+        if a.restart { return "restart" }
+        let out = "land"
+        for c in a.changes { out.push(if c % 3 != 0 { " put " } else { " delete " }); out.push(case_path((c / 3).to_u64())); out.push(" ${c % 3}") }
+        out.push(" on head~${a.back}")
+        out
+    }
+}
+
+/// A repository driven through the model's actions. MemFs lives only inside one `provide`, so
+/// each step replays every accepted action into a fresh one, restarts included, and keeps what
+/// that replay showed for `observe`.
+priv struct MainSut {
+    priv acts: Vec<Act>
+    priv seen: Observed
+}
+
+/// What no repository shows: answers for a step that failed in a way the model has no word for.
+priv fn broken_observed() -> Observed { Observed { len: std.u64.MAX, blobs: [], last: [] } }
+
+impl verify.Sut<Observed, Act> for MainSut {
+    fn reset(mut sut: Self) {
+        sut.acts = []
+        sut.seen = run_acts([]) ?? broken_observed()
+    }
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        let trial = sut.acts.clone()
+        trial.push(a.clone())
+        let .Some(seen) = run_acts(trial) else { fail verify.Refused {} }
+        sut.acts = trial
+        sut.seen = seen
+    }
+    fn observe(sut: Self) -> Observed { sut.seen.clone() }
+}
+
+/// Main after `acts` on a fresh repository with a root every two positions; `.None` when the
+/// last action is refused.
+priv fn run_acts(acts: [Act]) -> Option<Observed> {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Squeeze.Here } {
+        let got: Option<Option<Observed>> = try { sessions(acts)? }
+        got ?? .Some(broken_observed())
+    }
+}
+
+/// [[Squeeze]] on the calling thread, each blob alone: a `verify.Sut` step can start no thread for
+/// a lane, and the model's blobs are a few bytes, so only `pack` is asked and a delta never pays.
+priv layer Squeeze.Here: Squeeze {
+    fn pack(move _base: Vec<Stored>, bytes: [u8]) -> Packed fails { Damaged, Broken } { Packed { stored: std.compress.zstd.compress(bytes), delta: false } }
+    fn measure(_base: [Stored], _bytes: [u8]) -> u64 fails { Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+    fn write(_fd: std.os.Fd, _at: u64, _base: [Stored], _bytes: [u8]) -> u64 fails { std.sys.IoError, Damaged, Broken } { fail Broken { kind: .WriteFailed } }
+}
+
+priv fn sessions(acts: [Act]) -> Option<Observed> needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported, Invalid, Missing, Damaged } {
+    let from: u64 = 0
+    loop {
+        let r = Repo.open_with("/r", 2)?
+        defer Repo.close(move r)
+        while from < acts.len() && !acts[from].restart {
+            if !land_act(r, acts[from], from)? { return if from + 1 == acts.len() { .None } else { .Some(broken_observed()) } }
+            from += 1
+        }
+        if from == acts.len() { return .Some(shown(r)?) }
+        from += 1
+    }
+}
+
+/// Commits `a` as changeset number `n` and lands it; `false` when the landing is refused.
+priv fn land_act(r: Repo, a: Act, n: u64) -> bool needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
+    let ids = [l.id.clone() for l in r.log("", 1000)?]
+    if a.back > ids.len() || ids.len() == MODEL_MAIN { return false }
+    let parent = if a.back == ids.len() { "" } else { ids[a.back].clone() }
+    let changes: Vec<Change> = []
+    for c in a.changes {
+        let path = case_path((c / 3).to_u64())
+        changes.push(Change { path, blob: if c % 3 != 0 { r.put_blob(std.bytes.of_str("${c % 3}").view_of(), "")? } else { "" } })
+    }
+    let d = r.commit(Changeset { parent, author: "t", message: "m$n", time: 1, changes })?
+    landing(r, d)?.is_some()
+}
+
+/// What `r` shows of main: its length, and for each path its blob from the listing (checked
+/// against `file_at`) and the last position its log names.
+priv fn shown(r: Repo) -> Observed needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+    let ids = [l.id.clone() for l in r.log("", 1000)?]
+    let listed = r.list("main", "")?
+    let out = Observed { len: ids.len(), blobs: [], last: [] }
+    for p in 0..MODEL_PATHS {
+        let path = case_path(p)
+        let blob: u8 = 0
+        for f in listed {
+            if f.path == path { blob = if f.blob == hex_id(std.bytes.of_str("1")) { 1 } else { 2 } }
+        }
+        let read: Option<File> = try r.file_at("main", path)
+        if (blob != 0) != read.is_some() { return broken_observed() }
+        out.blobs.push(blob)
+        let log = r.log(path, 1)?
+        let back = 0
+        while back < ids.len() && !log.is_empty() && ids[back] != log[0].id { back += 1 }
+        out.last.push(if log.is_empty() { 0 } else { ids.len() - back })
+    }
+    out
+}
+
+test "main conforms to its model across landings, refusals and restarts, every reachable step" {
+    let sp = verify.spec<MainModel, Observed, Act>(MainModel {})
+    let found = sp.try_explore(.{ name: "main" })
+    found.verdict.assert_proved()
+    let sut = MainSut { acts: [], seen: run_acts([]) ?? broken_observed() }
+    sp.try_conform(found.space, mut sut, .{ name: "main" }).assert_ok()
+}

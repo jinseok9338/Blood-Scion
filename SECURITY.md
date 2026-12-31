@@ -20,15 +20,15 @@ Every primitive the server and `bl` use. All are Blood 0.0.26's own implementati
 
 | Use | Primitive | Code | Why it is enough |
 |---|---|---|---|
-| Changeset and blob ids | SHA-256 | `pkg/scion/model.blood` | Approved hash. The changeset encoding starts with `scion.changeset.v2` and the repository names its `format`, so a new hash means a new tag and format, never ids that silently change meaning. FIPS 180-2 vectors (`model_tests.blood`) catch a changed implementation. |
-| Tokens | 32 bytes from the OS (`getentropy`), base64url | `pkg/scion/server/auth.blood` | 256 random bits. |
-| Tokens file | SHA-256 of each token | `pkg/scion/server/auth.blood` | A 256-bit random token cannot be guessed from its hash, so no salt or slow hash is needed. The file never holds a token. |
-| Upload ids | 16 bytes from the OS | `pkg/scion/upload.blood` | 128 bits: only the client that opened an upload can add to it. |
+| Changeset and blob ids | SHA-256 | `pkg/bloodline/model.blood` | Approved hash. The changeset encoding starts with `scion.changeset.v2` and the repository names its `format`, so a new hash means a new tag and format, never ids that silently change meaning. FIPS 180-2 vectors (`model_tests.blood`) catch a changed implementation. |
+| Tokens | 32 bytes from the OS (`getentropy`), base64url | `pkg/bloodline/server/auth.blood` | 256 random bits. |
+| Tokens file | SHA-256 of each token | `pkg/bloodline/server/auth.blood` | A 256-bit random token cannot be guessed from its hash, so no salt or slow hash is needed. The file never holds a token. |
+| Upload ids | 16 bytes from the OS | `pkg/bloodline/upload.blood` | 128 bits: only the client that opened an upload can add to it. |
 | Maps keyed by client-chosen paths and ids | SipHash, 128-bit key drawn from the OS at each start and kept only in memory | `index.blood`, `main_ids.blood`, `pack.blood` | Crafted paths cannot pile into one bucket. |
-| Requests to S3 or R2 | AWS SigV4: HMAC-SHA256 and SHA-256 | `pkg/scion/s3.blood` | Approved MAC. Signatures equal botocore's for the same requests (`s3_tests.blood`). |
+| Requests to S3 or R2 | AWS SigV4: HMAC-SHA256 and SHA-256 | `pkg/bloodline/s3.blood` | Approved MAC. Signatures equal botocore's for the same requests (`s3_tests.blood`). |
 | PostgreSQL login | SCRAM-SHA-256 | `pg` package | MD5 is refused; a cleartext password is sent only inside TLS. |
 | Connections to S3, R2 and PostgreSQL | TLS 1.3 only: AES-GCM or ChaCha20-Poly1305, X25519 or P-256, ECDSA, Ed25519 or RSA-PSS certificates checked against the system roots | `tls` package | TLS 1.2 and older, RSA PKCS#1 v1.5 and SHA-1 signatures are refused. Plaintext is refused off loopback. |
-| Log record checksum | BLAKE3 | `pkg/scion/repo.blood`, `paged.blood` | Not a security control, see below. |
+| Log record checksum | BLAKE3 | `pkg/bloodline/repo.blood`, `paged.blood` | Not a security control, see below. |
 | Locked dependencies | BLAKE3 in `package.lock` | Blood toolchain | The toolchain's own content hash. Releases add SLSA provenance and the SBOM. |
 
 **BLAKE3 in the log stays (decided 2026-12-30).** Each log record carries the BLAKE3 hash of its body, so replay stops at a record torn by a power cut and a read refuses a record that changed on disk since replay. It finds accidents, not attacks: whoever can write the log can write a matching hash too, whatever the hash. The log is as trustworthy as the disk and database holding it, which should be writable by the server's account alone. So this is not a cryptographic use (ASVS 11.4.1), and moving to SHA-256 would change the format of every repository without protecting anything more. A log that must resist whoever stores it needs a keyed MAC (HMAC-SHA256 with a key the store does not have) and a new format.

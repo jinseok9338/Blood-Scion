@@ -18,7 +18,7 @@
 
 타입과 effect 로 실패와 의존을 드러내서, 빠뜨린 처리는 컴파일러가 막게 한다.
 
-- 실패는 종류마다 타입 하나다(`pkg/scion/failure.blood`, 여는 순간의 실패 `AlreadyOpen`·`Unsupported` 는 증명과 함께 `pkg/scion/held/format.blood`): `Invalid` 400, `Missing` 404, `Conflict` 409, `Damaged` 500(저장된 사본이 망가짐), `Broken` 503, `AlreadyOpen` 시작 실패. 새 실패도 이 중 하나거나 새 타입이다. 문자열로 실패 종류를 가르지 않는다(`why == "..."` 금지).
+- 실패는 종류마다 타입 하나다(`pkg/bloodline/failure.blood`, 여는 순간의 실패 `AlreadyOpen`·`Unsupported` 는 증명과 함께 `pkg/bloodline/held/format.blood`): `Invalid` 400, `Missing` 404, `Conflict` 409, `Damaged` 500(저장된 사본이 망가짐), `Broken` 503, `AlreadyOpen` 시작 실패. 새 실패도 이 중 하나거나 새 타입이다. 문자열로 실패 종류를 가르지 않는다(`why == "..."` 금지).
 - `fails { .. }` 에는 그 함수가 실제로 낼 수 있는 것만 적는다. 읽기 함수가 `Conflict` 를 적지 않듯, 시그니처가 곧 실패 문서다.
 - 실패 타입은 `struct` + `kind: X.Kind` enum 이다. Blood 0.0.26 의 `catch` 는 enum 값을 통째로 받지 못하지만 struct 는 `X { kind, paths } => ..` 로 받아 다시 만들 수 있다.
 - `catch` 는 타입을 이름으로 받고, 나머지는 `_ => ?` 로 넘긴다. 실패를 삼키는 `_ => 기본값` 은 테스트 밖에서 쓰지 않는다.
@@ -28,12 +28,12 @@
 - 디스크·네트워크·시계·환경은 `needs` 로 드러낸다. 판정 로직(`index.blood`)은 `needs` 없는 순수 함수로 둔다. 구현이 하나면 service 를 새로 만들지 않는다.
 - 테스트는 `provide` 로 갈아 끼운다: `std.sys.MemFs`, 전원 차단은 `std.sim.SimDisk` + `std.sys.SimFs`, HTTP 는 `http.Call.Loopback`.
 - 여닫는 자원은 `linear`(`Repo`), 정리는 `defer`·`errdefer`.
-- 순서가 중요한 일은 증명 값을 받게 한다. 저장소 디렉터리의 파일을 지우거나 바꾸는 일(`spool/`·`uploads/` 비우기, 잘린 꼬리 자르기, pack 교체)은 `scion.held.Writable` 을 받는 함수만 한다. `Writable` 은 자기 패키지 `scion.held`(`pkg/scion/held/`) 밖에서 만들 수 없고, 락을 잡고(`Locked.take`) 포맷을 확인해야(`check_format`) 나온다. 그래서 락보다 먼저 정리하는 코드는 컴파일되지 않는다(#119). Blood 는 struct 를 파일이 아니라 패키지와 namespace 단위로 봉인한다(blood #8547). 같은 패키지의 다른 파일은 `fn scion.held.forge` 로 증명을 만들 수 있으므로, 증명 타입은 따로 패키지에 두고 그 패키지에는 파일을 더하지 않는다. 증명이 쓰는 `AlreadyOpen`·`Unsupported`·포맷 함수도 같은 패키지(`format.blood`, namespace `scion`)에 있다. CI 의 `scripts/check-held.sh` 는 다른 패키지에서 위조한 세 형태를 `blood check` 가 거부하는지, 다른 파일이 `scion.held` 에 선언하지 않는지, 그 패키지에 새 파일이 없는지 본다. `check-contracts.sh` 는 `pkg/scion/held/` 밖의 `Fs.remove_tree`·`Fs.rename` 을 막는다. 저장 순서 증명(`scion.saved`, `pkg/scion/saved/`)과 착지 계획 증명(`scion.order`, `pkg/scion/order/`)도 같은 이유로 각자 패키지에 있고, `scripts/check-proofs.sh` 가 같은 세 가지를 본다. 증명 패키지는 `scion` 에 의존하지 않는다: `Planned<T>` 처럼 내용은 타입 인자로 받는다.
+- 순서가 중요한 일은 증명 값을 받게 한다. 저장소 디렉터리의 파일을 지우거나 바꾸는 일(`spool/`·`uploads/` 비우기, 잘린 꼬리 자르기, pack 교체)은 `bloodline.held.Writable` 을 받는 함수만 한다. `Writable` 은 자기 패키지 `bloodline.held`(`pkg/bloodline/held/`) 밖에서 만들 수 없고, 락을 잡고(`Locked.take`) 포맷을 확인해야(`check_format`) 나온다. 그래서 락보다 먼저 정리하는 코드는 컴파일되지 않는다(#119). Blood 는 struct 를 파일이 아니라 패키지와 namespace 단위로 봉인한다(blood #8547). 같은 패키지의 다른 파일은 `fn bloodline.held.forge` 로 증명을 만들 수 있으므로, 증명 타입은 따로 패키지에 두고 그 패키지에는 파일을 더하지 않는다. 증명이 쓰는 `AlreadyOpen`·`Unsupported`·포맷 함수도 같은 패키지(`format.blood`, namespace `bloodline`)에 있다. CI 의 `scripts/check-held.sh` 는 다른 패키지에서 위조한 세 형태를 `blood check` 가 거부하는지, 다른 파일이 `bloodline.held` 에 선언하지 않는지, 그 패키지에 새 파일이 없는지 본다. `check-contracts.sh` 는 `pkg/bloodline/held/` 밖의 `Fs.remove_tree`·`Fs.rename` 을 막는다. 저장 순서 증명(`bloodline.saved`, `pkg/bloodline/saved/`)과 착지 계획 증명(`bloodline.order`, `pkg/bloodline/order/`)도 같은 이유로 각자 패키지에 있고, `scripts/check-proofs.sh` 가 같은 세 가지를 본다. 증명 패키지는 `bloodline` 에 의존하지 않는다: `Planned<T>` 처럼 내용은 타입 인자로 받는다.
 - 상태가 둘 이상이면 `bool` 여럿 대신 enum 으로 가능한 상태만 만든다.
 - 버그일 때만 깨지는 내부 조건은 `requires`·`ensures` 로 적는다. 깨지면 서버가 멈추므로 요청 검증에는 쓰지 않는다.
 - 믿어도 되는 것은 시그니처다: `needs`(무엇을 쓰는지), `fails`(어떻게 실패하는지), `requires`(입력의 전제), `ensures`(돌려준 값의 보장). 앞의 둘은 컴파일러가, 계약은 호출할 때마다 런타임이 지킨다. 주석은 금지라 믿을 대상이 아니다. 함수가 무엇을 보장하는지 적고 싶으면 주석 대신 계약으로 쓴다.
 - 계약은 정적 증명이 아니다. 깨질 수 있는 코드도 컴파일되고, 깨지는 순간 잡힌다(`fail` 로 끝나면 `ensures` 는 검사하지 않는다). 그래서 계약이 붙은 함수는 테스트, 특히 무작위 시험이 많이 불러야 의미가 있다.
-- 계약은 일반 함수와 `T.f` 메서드에만 붙고 service·layer 연산에는 못 붙는다. 그래서 layer 는 얇게 둔다: 일은 계약이 붙는 함수(`Repo`, `Index`)가 하고, layer 연산(`scion.server.Live`)은 실패를 응답으로 바꾸기만 한다. 그 변환은 `fails` 가 컴파일 시점에, 경계 전체는 API 테스트가 지킨다.
+- 계약은 일반 함수와 `T.f` 메서드에만 붙고 service·layer 연산에는 못 붙는다. 그래서 layer 는 얇게 둔다: 일은 계약이 붙는 함수(`Repo`, `Index`)가 하고, layer 연산(`bloodline.server.Live`)은 실패를 응답으로 바꾸기만 한다. 그 변환은 `fails` 가 컴파일 시점에, 경계 전체는 API 테스트가 지킨다.
 - 여러 단계에 걸친 불변식은 `pkg/verify` 모델로 지킨다. land·commit·재시작의 명세는 `core_model_tests.blood` 의 `CoreModel` 이다: 인덱스는 `conform` 으로 모든 상태와 간선을, 디스크의 `Repo` 는 모든 상태에 이르는 경로와 긴 무작위 실행을 모델과 맞춰 본다(`core_repo_tests.blood`). land 규칙을 바꾸는 PR 은 모델을 먼저 고친다.
 
 ### Entry values in ensures (until Blood has old())
@@ -52,9 +52,9 @@
 
 - `.blood` 파일 하나는 300줄 이하(`scripts/check-size.sh`, CI 가 검사). 넘기 전에 코드가 이미 나뉘는 자리에서 자른다. 예: 판정(`land.blood`)과 인덱스 유지(`index.blood`). `priv` 메서드는 파일 밖에서 못 부르므로, 그것을 쓰는 함수와 같이 옮긴다.
 - 같은 접두어 파일이 셋 이상이면 `x/` 폴더로 묶는다(공식 가이드). `x.blood` 와 `x_tests.blood` 는 둘로 센다.
-- workspace 다(`workspace.blood`). `pkg/scion` 은 서버와 클라이언트가 같이 쓰는 코어(모델·실패·인덱스·land·저장소·`Api` 정의), `pkg/scion/server`(`scion.server`) 는 서버 라이브러리(`Live` layer·`serve`·`/llms.txt`·버전), `apps/bloodline-server` 는 서버 실행 파일(`main` 만), `apps/bl` 은 CLI(`bl serve` 로 서버도 띄운다). 권한(`caps`)이 다른 실행 파일은 앱을 따로 둔다.
+- workspace 다(`workspace.blood`). `pkg/bloodline` 은 서버와 클라이언트가 같이 쓰는 코어(모델·실패·인덱스·land·저장소·`Api` 정의), `pkg/bloodline/server`(`bloodline.server`) 는 서버 라이브러리(`Live` layer·`serve`·`/llms.txt`·버전), `apps/bloodline-server` 는 서버 실행 파일(`main` 만), `apps/bl` 은 CLI(`bl serve` 로 서버도 띄운다). 권한(`caps`)이 다른 실행 파일은 앱을 따로 둔다.
 - 앱 package 는 다른 package 의 `deps` 에 넣을 수 없다(앱의 `main` 만 `std.sys.Host` 를 줄 수 있다). 두 앱이 같이 쓸 코드는 `pkg/` 라이브러리로 둔다.
-- 앱 폴더와 package 이름은 kebab-case, namespace 는 snake_case(`bloodline-server` → `bloodline_server`). 다른 package 의 이름은 `scion.Repo` 처럼 전체 경로로 쓴다.
+- 앱 폴더와 package 이름은 kebab-case, namespace 는 snake_case(`bloodline-server` → `bloodline_server`). 다른 package 의 이름은 `bloodline.Repo` 처럼 전체 경로로 쓴다.
 - 의존 package 의 `Dep` 에는 그 package 가 쓰는 권한을 모두 적는다. 하위 의존의 `Grant` 는 `workspace.blood` 에 둔다.
 
 ## 테스트
@@ -70,13 +70,13 @@
 
 - 저장소에 새 문서를 만들지 않는다. 이 파일과 README, 그리고 GitHub 가 정한 자리의 보안 신고 안내(`SECURITY.md`)만 둔다.
 - 계획·할 일·설계 논의는 GitHub issue 에 쓴다.
-- 사용자·LLM 용 설명은 서버의 `GET /llms.txt` 하나다. 개념은 `pkg/scion/server/llms.blood` 에 손으로 쓰고, 엔드포인트 목록은 `Api` 의 `///` 와 경로에서 만들어진다. 개념이 바뀌는 PR 은 이 파일도 고친다.
+- 사용자·LLM 용 설명은 서버의 `GET /llms.txt` 하나다. 개념은 `pkg/bloodline/server/llms.blood` 에 손으로 쓰고, 엔드포인트 목록은 `Api` 의 `///` 와 경로에서 만들어진다. 개념이 바뀌는 PR 은 이 파일도 고친다.
 
 ## 버전
 
 - main 에 push 될 때마다 CI 가 커밋 접두어로 다음 버전을 정해 `vX.Y.Z` 태그와 GitHub Release(리눅스 바이너리)를 만든다(`scripts/next-version.sh`).
 - `feat` → minor, `fix` → patch, `!` 또는 `BREAKING CHANGE:` → major(1.0 전에는 minor). 그 밖의 접두어만 있으면 릴리스하지 않는다.
-- `pkg/scion/server/version.blood` 는 `0.0.0-dev` 로 둔다. 릴리스 빌드만 덮어쓴다.
+- `pkg/bloodline/server/version.blood` 는 `0.0.0-dev` 로 둔다. 릴리스 빌드만 덮어쓴다.
 
 ## 커밋 전
 

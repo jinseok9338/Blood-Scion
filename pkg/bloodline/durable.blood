@@ -1,0 +1,22 @@
+/// Proof that the repository's log is on disk up to a point. Only [[sync]] builds one with
+/// anything in it, after the sync returned, and what reads see ([[bloodline.Shown]]) is kept as one,
+/// so code that shows a record before it is on disk does not compile.
+namespace bloodline.durable
+
+/// The log was on disk through `upto` when this was built.
+@derive(Copy, Eq, Show)
+pub struct Synced {
+    priv upto: bloodline.Shown
+}
+
+/// Shows nothing: true of every log.
+pub fn Synced.nothing() -> Synced { Synced { upto: bloodline.Shown { main: 0, end: 0 } } }
+
+/// Syncs `log`, which holds at least `upto`, and only then says so: to reads, and to the derived
+/// saves that must follow the log on disk ([[bloodline.saved.LogSynced]]).
+pub fn sync(log: std.os.Fd, upto: bloodline.Shown) -> (Synced, bloodline.saved.LogSynced) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let on_disk = bloodline.saved.sync_log(log, upto.main)?
+    (Synced { upto }, on_disk)
+}
+
+pub fn Synced.upto(s: Synced) -> bloodline.Shown { s.upto }

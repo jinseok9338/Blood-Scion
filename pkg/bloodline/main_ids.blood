@@ -1,0 +1,152 @@
+/// Main's changeset ids and their places in the log, by position, on disk, found again by id.
+namespace bloodline
+
+/// Main position `n` is row `n - 1` of `ids` (its id) and of `places` (its [[Place]]), and
+/// `slots` maps an id to its position. Only the first `len` rows are main. Rows past them, and
+/// slots naming them, are what an earlier run wrote: a replay keeps a row it would write again and
+/// cuts the rest off at the first that differs, [[MainIds.order]] past main. Only the top id is in memory.
+pub linear struct MainIds {
+    priv ids: bloodline.table.Rows
+    priv places: bloodline.table.Rows
+    priv slots: bloodline.table.IdTable
+    priv len: u64
+    priv last: str
+}
+
+pub const MAIN_IDS: str = "main.ids"
+priv const MAIN_PLACES: str = "main.places"
+priv const MAIN_SLOTS: str = "main.slots"
+
+/// Opens main's tables in the held repository, with main empty until positions are pushed.
+pub fn MainIds.open(held: bloodline.held.Writable) -> MainIds needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } ensures { m => m.len() == 0 } {
+    try {
+        let ids = bloodline.table.Rows.open(held, MAIN_IDS, 32)?
+        errdefer bloodline.table.Rows.close(move ids)
+        let places = bloodline.table.Rows.open(held, MAIN_PLACES, 16)?
+        errdefer bloodline.table.Rows.close(move places)
+        let slots = bloodline.table.IdTable.open(held, MAIN_SLOTS, 8)?
+        MainIds { ids: move ids, places: move places, slots: move slots, len: 0, last: "" }
+    } catch {
+        bloodline.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+        _ => ?,
+    }
+}
+
+/// Opens main's tables with main through position `n`, as an earlier run ordered them on disk;
+/// `Broken` when they hold fewer rows.
+pub fn MainIds.open_at(held: bloodline.held.Writable, n: u64) -> MainIds needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } ensures { m => m.len() == n } {
+    let m = MainIds.open(held)?
+    if m.ids.len() < n || m.places.len() < n {
+        MainIds.close(move m)
+        fail Broken { kind: .CorruptDerived, at: n, detail: MAIN_IDS }
+    }
+    errdefer MainIds.close(move m)
+    if n > 0 { m.last = Id.from_raw(m.ids.get(n - 1)?).hex() }
+    m.len = n
+    m
+}
+
+pub fn MainIds.close(move m: MainIds) needs { std.sys.Fs } {
+    let MainIds { ids, places, slots, len: _, last: _ } = move m
+    bloodline.table.Rows.close(move ids)
+    bloodline.table.Rows.close(move places)
+    bloodline.table.IdTable.close(move slots)
+}
+
+pub fn MainIds.len(m: MainIds) -> u64 { m.len }
+
+/// The id at main position `pos`.
+pub fn MainIds.id(m: MainIds, pos: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } requires pos >= 1 && pos <= m.len() ensures { r => is_id(r) } {
+    Id.from_raw(m.ids.get(pos - 1)?).hex()
+}
+
+/// Where the content of main position `pos` is in the log.
+pub fn MainIds.place(m: MainIds, pos: u64) -> Place needs { std.sys.Fs } fails { std.sys.IoError } requires pos >= 1 && pos <= m.len() {
+    let row = m.places.get(pos - 1)?
+    Place { at: std.bytes.load_u64_le(row, 0), slot: std.bytes.load_u64_le(row, 8) }
+}
+
+/// The id at the top of main, or "" for an empty main.
+pub fn MainIds.last(m: MainIds) -> str ensures { r => r.is_empty() == (m.len() == 0) && (r.is_empty() || is_id(r)) } { m.last.clone() }
+
+/// Whether `id` is the id at the top of main, or main is empty and `id` is "".
+pub fn MainIds.is_last(m: MainIds, id: str) -> bool { m.last == id }
+
+/// The main position of changeset `id`, if it is on main. Anything but an id is on main nowhere.
+pub fn MainIds.find(m: MainIds, id: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => (r ?? 1) >= 1 && (r ?? 0) <= m.len() } {
+    if !is_id(id) { return .None }
+    let raw = id_row(id)
+    let .Some(v) = m.slot(raw)? else { return .None }
+    let pos = std.bytes.load_u64_le(v, 0)
+    if pos == 0 || pos > m.len { return .None }
+    if m.ids.get(pos - 1)? != raw { return .None }
+    .Some(pos)
+}
+
+/// Puts `id` on main at the next position, its content in the log at `place`.
+pub fn MainIds.push(mut m: MainIds, id: str, place: Place) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires is_id(id) ensures { _ => m.len() >= 1 && m.is_last(id) } {
+    let raw = id_row(id)
+    let row = place_row(place)
+    let pos = m.len + 1
+    let n = std.bytes.Bytes.with_capacity(8)
+    n.push_u64_le(pos)
+    if !m.holds(pos, raw, row, n.view_of())? {
+        m.ids.keep(m.len)?
+        m.places.keep(m.len)?
+        try { m.slots.put(raw, n.view_of())? } catch {
+            bloodline.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+            _ => ?,
+        }
+        m.ids.push(raw)?
+        m.places.push(row)?
+    }
+    m.len = pos
+    m.last = id.clone()
+}
+
+/// Whether an earlier run left position `pos` as it would be written again: id `raw`, place
+/// `row`, and the slot of `raw` holding `slot`.
+priv fn MainIds.holds(m: MainIds, pos: u64, raw: [u8], row: [u8], slot: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if pos > m.ids.len() || pos > m.places.len() { return false }
+    if m.ids.get(pos - 1)? != raw || m.places.get(pos - 1)? != row { return false }
+    m.slot(raw)? == .Some(slot.to_vec())
+}
+
+priv fn MainIds.slot(m: MainIds, raw: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    try { m.slots.get(raw)? } catch {
+        bloodline.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+        _ => ?,
+    }
+}
+
+/// Cuts off rows past main, which an earlier run left, and orders main's tables on disk through
+/// main's top, for [[bloodline.saved.tables_ordered]].
+pub fn MainIds.order(mut m: MainIds) -> Vec<bloodline.table.Ordered> needs { std.sys.Fs } fails { std.sys.IoError } {
+    m.ids.keep(m.len)?
+    m.places.keep(m.len)?
+    [m.ids.order()?, m.places.order()?, m.slots.order()?]
+}
+
+priv fn id_row(id: str) -> Vec<u8> requires is_id(id) {
+    let b = std.bytes.Bytes.with_capacity(32)
+    Id.parse(id).push_raw(mut b)
+    b.view_of().to_vec()
+}
+
+priv fn place_row(p: Place) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(16)
+    b.push_u64_le(p.at)
+    b.push_u64_le(p.slot)
+    b.view_of().to_vec()
+}
+
+/// Keeps puts to main's slot table in memory until [[MainIds.settle]]: see [[bloodline.table.IdTable.bulk]].
+pub fn MainIds.bulk(mut m: MainIds) { m.slots.bulk() }
+
+/// Merges the slots kept in memory into main's slot table.
+pub fn MainIds.settle(mut m: MainIds) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    try { m.slots.settle()? } catch {
+        bloodline.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+        _ => ?,
+    }
+}

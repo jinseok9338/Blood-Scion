@@ -1,0 +1,135 @@
+namespace bloodline.server
+
+test "a token reaches only what its role allows, and anything else is refused before the body" {
+    let reader = "bl_reader-token"
+    let writer = "bl_writer-token"
+    let old = "bl_expired-token"
+    let t = Tokens.parse("# tokens\n\n${token_line(reader, Role.Read, "ci", 2000)}\n${token_hash(writer)}  write  alice 2000\n${token_line(old, Role.Write, "old", 999)}\n")?
+    assert t.len() == 3
+    let cases: Vec<(http.Method, str, Option<str>, Access)> = [
+        (http.Method.Get, "/health", .None, Access.Public),
+        (http.Method.Get, "/head", .None, Access.Unauthenticated),
+        (http.Method.Get, "/head", .Some("Basic abc"), Access.Unauthenticated),
+        (http.Method.Get, "/head", .Some("Bearer "), Access.Unauthenticated),
+        (http.Method.Get, "/head", .Some("Bearer bl_unknown"), Access.Unauthenticated),
+        (http.Method.Get, "/head", .Some("Bearer $reader"), Access.Allowed { name: "ci" }),
+        (http.Method.Get, "/files/{rev}/*path", .Some("Bearer $writer"), Access.Allowed { name: "alice" }),
+        (http.Method.Put, "/blobs", .Some("Bearer $reader"), Access.Forbidden { name: "ci" }),
+        (http.Method.Post, "/land/{id}", .Some("Bearer $reader"), Access.Forbidden { name: "ci" }),
+        (http.Method.Post, "/land/{id}", .Some("Bearer $writer"), Access.Allowed { name: "alice" }),
+        (http.Method.Put, "/blobs", .None, Access.Unauthenticated),
+        (http.Method.Get, "/head", .Some("Bearer $old"), Access.Unauthenticated),
+    ]
+    for (method, pattern, auth, want) in cases { assert access(t, method, pattern, auth, 1000) == want }
+    assert access(t, http.Method.Get, "/head", .Some("Bearer $reader"), 2000) == Access.Allowed { name: "ci" }
+    assert access(t, http.Method.Get, "/head", .Some("Bearer $reader"), 2001) == Access.Unauthenticated
+}
+
+test "a tokens file line that is not a hash, a role and a name is refused with its line number" {
+    let good = token_hash("x")
+    for (text, line) in [("$good read b\u{7}ob 9", 1u64), ("$good admin bob 9", 1u64), ("\nnot-a-hash read bob 9", 2u64), ("$good read bob", 1u64), ("$good read bob soon", 1u64), ("$good read bob 9 extra", 1u64)] {
+        let got = try { let _ = Tokens.parse(text)?; 0u64 } catch { BadTokens { line } => line }
+        assert got == line
+    }
+}
+
+test "new tokens are long, url-safe and different every time" {
+    provide { std.sys.Host } {
+        let a = new_token()?
+        let b = new_token()?
+        assert a != b && a.starts_with("bl_") && a.len() == 46
+        for b in std.bytes.of_str(a) { assert (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' }
+    }
+}
+
+priv fn author_of_commit(claimed: str, authorization: Option<str>) -> str needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Random } fails { std.os.Errno, std.sys.IoError, http.ClientError, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+    provide { Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let blob = api.put_blob(std.bytes.of_str(claimed), .None)?
+        let head = api.land(api.commit(bloodline.Changeset { parent: api.head()?, author: claimed.clone(), message: "m", time: 1, changes: [bloodline.Change { path: claimed.clone(), blob }] }, authorization)?, authorization)?.head
+        let line = api.log(.None, .Some(1))?
+        assert line[0].id == head
+        line[0].author.clone()
+    }
+}
+
+/// Who the draft and landing records of one commit and land over HTTP name.
+priv fn records_by(authorization: Option<str>) -> Vec<Option<bloodline.Provenance>> needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Random } fails { std.os.Errno, std.sys.IoError, http.ClientError, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+    let _ = author_of_commit("c", authorization)?
+    [e.by.clone() for e in bloodline.LogStore.read_from(0)?]
+}
+
+test "with tokens the draft and landing records name the token and its name, and without tokens they name no one" {
+    let t = Tokens.parse(token_line("bl_alice", Role.Write, "alice", 9_999_999_999))?
+    let alice = bloodline.Provenance { actor: "alice", token_id: token_hash("bl_alice") }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.FromTokens(t), Audit.Mem } {
+        assert records_by(.Some("Bearer bl_alice"))? == [.Some(alice.clone()), .Some(alice.clone())]
+    }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.FromTokens(t), Audit.Mem } {
+        assert records_by(.None)? == [.None, .None]
+    }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem } {
+        assert records_by(.Some("Bearer bl_alice"))? == [.None, .None]
+    }
+}
+
+test "with tokens a commit is recorded under the token's name, whatever author it claims" {
+    let t = Tokens.parse(token_line("bl_alice", Role.Write, "alice", 9_999_999_999))?
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem } {
+        provide { Identity.FromTokens(t), Audit.Mem } { assert author_of_commit("mallory", .Some("Bearer bl_alice"))? == "alice" }
+        provide { Identity.Anyone, Audit.Mem } { assert author_of_commit("bob", .None)? == "bob" }
+    }
+}
+
+test "a token may burst ten seconds' worth of requests, then gets its rate back over time" {
+    let b = Bucket.full(1000, 5)
+    let first: u64 = 0
+    for _ in 0..60 { if b.take(1000, 5) { first += 1 } }
+    assert first == 50
+    assert !b.take(1100, 5)
+    assert b.take(1200, 5)
+    assert !b.take(1200, 5)
+    let later: u64 = 0
+    for _ in 0..60 { if b.take(3200, 5) { later += 1 } }
+    assert later == 10
+    assert !b.take(500, 5)
+}
+
+test "the rate comes from BLOODLINE_RATE, and a value that is not a number above 0 is refused" {
+    for (k, v, want) in [("BLOODLINE_RATE", "7", 7u64), ("BLOODLINE_RATE", "", DEFAULT_RATE), ("OTHER", "9", DEFAULT_RATE)] {
+        let vars: Vec<(str, str)> = [(k.clone(), v.clone())]
+        assert rate_from_env(vars)? == want
+    }
+    for v in ["0", "x", "-1", "1.5"] {
+        let vars: Vec<(str, str)> = [("BLOODLINE_RATE", v.clone())]
+        assert try { let _ = rate_from_env(vars)?; false } catch { BadConfig { .. } => true }
+    }
+}
+
+test "a token named anyone is rate limited like every other token" {
+    let token = "bl_named_anyone"
+    let t = Tokens.parse(token_line(token, Role.Read, "anyone", 9_999_999_999))?
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.FromTokens(t), Live("/r"), bloodline.Api.Http.App, Gate(t, 1) } {
+            let cfg = http.Config {}
+            let statuses: Vec<u16> = [http.call_gated(http.TestReq.get("/head").header("authorization", "Bearer $token"), cfg).status for _ in 0..11]
+            assert statuses[0..10].to_vec() == [200u16 for _ in 0..10]
+            assert statuses[10] == 429
+            assert [http.call_gated(http.TestReq.get("/health"), cfg).status for _ in 0..20] == [200u16 for _ in 0..20]
+        }
+    }
+}
+
+test "tokens come from the file BLOODLINE_TOKENS_FILE names, and none apply when it is unset or empty" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/run")?
+        std.sys.Fs.write("/run/tokens", std.bytes.of_str(token_line("bl_x", Role.Read, "x", 9_999_999_999)))?
+        let cases: Vec<(Vec<(str, str)>, bool)> = [
+            ([("BLOODLINE_TOKENS_FILE", "/run/tokens")], true),
+            ([("HOME", "/h"), ("BLOODLINE_TOKENS_FILE", "/run/tokens")], true),
+            ([("BLOODLINE_TOKENS_FILE", "")], false),
+            ([("HOME", "/run/tokens")], false),
+        ]
+        for (vars, set) in cases { assert access_from_env(vars)?.is_some() == set }
+    }
+}

@@ -1,0 +1,180 @@
+/// Rewriting the pack offline so main's files read whole and older versions carry the deltas.
+namespace bloodline
+
+/// What [[repack]] wrote: how many blobs, and the pack's size in bytes before and after.
+@derive(Eq, Show, Copy)
+pub struct Repacked {
+    pub blobs: u64
+    pub before: u64
+    pub after: u64
+}
+
+priv struct Held {
+    priv id: str
+    priv entry: PackEntry
+}
+
+/// The new pack so far: where the next record goes, and each written blob's delta depth.
+priv struct Rewrite {
+    priv at: u64
+    priv depth: std.SecureMap<str, u64>
+}
+
+/// Rewrites the pack of the repository in `dir`: the newest version of each path on main is kept
+/// whole and each older version as a delta from the next newer one, up to [[MAX_READ_DEPTH]] deep.
+/// Every blob the old pack held is in the new one, a redacted one as its tombstone alone; blobs no path on main holds keep their delta
+/// when their base is close enough to a whole blob. The new pack is synced beside the old one and
+/// then renamed over it, so a cut anywhere leaves one whole pack. Takes the repository's lock, so
+/// it is refused with `AlreadyOpen` while a server has the repository open. A [[BlobStore]] keeps
+/// its records as first written.
+pub fn repack(dir: str) -> Repacked
+    needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore, Squeeze }
+    fails { std.sys.IoError, std.os.Errno, Damaged, Broken, AlreadyOpen, Unsupported }
+{
+    let r = Repo.open(dir)?
+    defer Repo.close(move r)
+    let key = std.crypto.SipKey.random()?
+    let before = r.pack_end.with { mut end => end }
+    let (held, chains) = r.state.with { mut s => (pack_records(r.pack, before)?, main_versions(mut s)?) }
+    let path = std.path.join(dir, REPACK_FILE)
+    let out = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move out)
+    errdefer { let _: Option<()> = try std.sys.Fs.remove(path) }
+    let w = Rewrite { at: 0, depth: std.SecureMap.with_key(key) }
+    for chain in chains { place_chain(r, out, mut w, chain)? }
+    for h in held {
+        let now = r.state.with { mut s => packed_entry(s, h.id)? }
+        if now is .Some(e) && e.redacted {
+            if !w.depth.contains(h.id) {
+                w.at += write_all_at(out, w.at, tombstone_record(h.id, e.seq).view_of())?
+                w.depth.insert(h.id.clone(), MAX_READ_DEPTH)
+            }
+        } else if !w.depth.contains(h.id) {
+            let below = w.depth.get_cloned(h.entry.base) ?? MAX_READ_DEPTH
+            if h.entry.base.is_empty() || below < MAX_READ_DEPTH {
+                let stored = std.sys.Fs.read_exact_at(r.pack, h.entry.offset, h.entry.len)?
+                write(out, mut w, h.id, h.entry.base, h.entry.seq, if h.entry.base.is_empty() { 0 } else { below + 1 }, stored)?
+            } else {
+                let _ = place(r, out, mut w, h.id, h.entry.seq, "", [])?
+            }
+        }
+    }
+    std.sys.Fs.sync(out, std.os.SyncMode.Stable)?
+    r.state.with { mut s => unmark_blobs(mut s.blobs)? }
+    r.held.replace_pack(path)?
+    Repacked { blobs: held.len(), before, after: w.at }
+}
+
+/// Each record of the pack, in pack order, read from its header: open read them all whole.
+priv fn pack_records(pack: std.os.Fd, end: u64) -> Vec<Held> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let out: Vec<Held> = []
+    let at: u64 = 0
+    while at < end {
+        let .Some(h) = read_pack_header(std.sys.Fs.read_exact_at(pack, at, std.num.min(PACK_HEADER_V1, end - at))?) else { fail Broken { kind: .CorruptDerived, at } }
+        out.push(Held { id: h.id.clone(), entry: PackEntry { offset: at + h.size, len: h.len, base: h.base.clone(), depth: 0, seq: h.seq } })
+        at += h.size + h.len
+    }
+    out
+}
+
+/// The blobs each path held on main, newest first, with paths in byte order; deletions are left
+/// out. Read from the path tree's version links, with the head's changes on top.
+priv fn main_versions(mut s: State) -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires s.tree.len() * s.tree.every() + s.head.sets.len() == s.index.main_ids.len() {
+    let newer: std.SecureMap<str, Vec<str>> = std.SecureMap.with_key(s.index.key)
+    let i = s.head.sets.len()
+    while i > 0 {
+        i -= 1
+        for ch in s.head.sets[i] {
+            let at = newer.ensure_str(ch.path, [])
+            if !ch.blob.is_empty() { newer.push_at(at, ch.blob.clone()) }
+        }
+    }
+    let all: Vec<(str, Vec<str>)> = []
+    chains_under(mut s.tree, s.head.root.top, mut all)?
+    for (path, blobs) in move all {
+        let mine = newer.remove(path) ?? []
+        mine.append_move(blobs)
+        newer.insert(path, mine)
+    }
+    let paths = [p.clone() for p in newer.keys_view()]
+    paths.sort()
+    [newer.get_cloned(p) ?? [] for p in paths]
+}
+
+/// Appends each path under node `at` with the blobs its versions held, newest first.
+priv fn chains_under(mut d: Derived, at: u64, mut out: Vec<(str, Vec<str>)>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if at == 0 { return }
+    match d.get(at)? {
+        .Leaf { keys, vals } => {
+            for i in 0..keys.len() {
+                let blobs: Vec<str> = []
+                let v = vals[i] / 2
+                while v != 0 {
+                    let .Version { v: ver } = d.get(v)? else { fail Broken { kind: .CorruptDerived, at: v } }
+                    if !ver.gone { blobs.push(ver.blob.hex()) }
+                    v = ver.prev
+                }
+                out.push((keys[i].clone(), blobs))
+            }
+        },
+        .Inner { kids, .. } => { for k in kids { chains_under(mut d, k, mut out)? } },
+        .Version { .. } => fail Broken { kind: .CorruptDerived, at },
+    }
+}
+
+/// Places the versions of one path, newest first, each against the one before it in `chain`.
+priv fn place_chain(r: Repo, out: std.os.Fd, mut w: Rewrite, chain: [str]) needs { std.sys.Fs, BlobStore, Squeeze } fails { std.sys.IoError, Damaged, Broken } {
+    let prev = ""
+    let from: Vec<u8> = []
+    for id in chain {
+        let entry = r.state.with { mut s => packed_entry(s, id)? }
+        if entry is .Some(e) && !e.redacted && !w.depth.contains(id) {
+            from = place(r, out, mut w, id, e.seq, prev, from)?
+            prev = id.clone()
+        } else {
+            from = []
+            prev = if entry is .Some(e) && !e.redacted { id.clone() } else { "" }
+        }
+    }
+}
+
+/// Writes blob `id` as a delta from `prev` when that is smaller, decodes back to `id`, and keeps
+/// the chain within [[MAX_READ_DEPTH]]; else whole. `from` is the bytes of `prev`, or empty to
+/// read them. Returns the bytes of `id`.
+priv fn place(r: Repo, out: std.os.Fd, mut w: Rewrite, id: str, seq: u64, prev: str, from: Vec<u8>) -> Vec<u8>
+    needs { std.sys.Fs, BlobStore, Squeeze }
+    fails { std.sys.IoError, Damaged, Broken }
+    requires is_id(id) && (prev.is_empty() || is_id(prev))
+{
+    let bytes = packed_bytes(r, id)?
+    let below = w.depth.get_cloned(prev) ?? MAX_READ_DEPTH
+    let from_bytes: Vec<u8> = if below >= MAX_READ_DEPTH { [] } else if from.is_empty() { packed_bytes(r, prev)? } else { from }
+    let base: Vec<Stored> = if from_bytes.is_empty() { [] } else { [Stored { id: prev.clone(), bytes: from_bytes.clone(), at: "repack: $prev" }] }
+    let p = Squeeze.pack(move base, bytes)?
+    if p.delta && undelta(p.stored, from_bytes, id) is .Some(_) {
+        write(out, mut w, id, prev, seq, below + 1, p.stored)?
+    } else if p.delta {
+        write(out, mut w, id, "", seq, 0, Squeeze.pack([], bytes)?.stored)?
+    } else {
+        write(out, mut w, id, "", seq, 0, p.stored)?
+    }
+    bytes
+}
+
+/// The bytes of packed blob `id`: one the pack names but cannot give back is damaged.
+priv fn packed_bytes(r: Repo, id: str) -> Vec<u8> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
+    r.get_blob(id) catch {
+        Invalid { .. } | Missing { .. } => fail Damaged { id: id.clone(), at: "packed but not readable" },
+        _ => ?,
+    }
+}
+
+priv fn write(out: std.os.Fd, mut w: Rewrite, id: str, base: str, seq: u64, depth: u64, stored: [u8])
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+    requires is_id(id) && (base.is_empty() || is_id(base)) && depth <= MAX_READ_DEPTH
+{
+    let rec = pack_record(id, base, seq, stored)
+    w.at += write_all_at(out, w.at, rec.view_of())?
+    w.depth.insert(id.clone(), depth)
+}

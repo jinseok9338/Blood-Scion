@@ -1,0 +1,75 @@
+namespace bloodline
+
+/// A path of up to four bytes from a small alphabet, so draws share prefixes often.
+priv fn draw_path(mut t: std.Tape) -> str {
+    let out = ""
+    for _ in 0..t.pick(5) { out.push(["a", "b", "/", "A"][t.pick(4)]) }
+    out
+}
+
+test "sorts_before orders paths as str does" {
+    verify.property(seed: 31, trials: 500) { mut t =>
+        let a = draw_path(mut t)
+        let b = draw_path(mut t)
+        sorts_before(a, b) == (a < b)
+    }
+}
+
+priv fn page_of(paths: [str]) -> Vec<File> { [File { path: p.clone(), blob: "" } for p in paths] }
+
+test "is_page holds only for a sorted page after its start and within its limit" {
+    let cases: Vec<(Vec<File>, str, u64, bool)> = [
+        (page_of(["a", "b", "c"]), "", 3, true),
+        (page_of([]), "z", 0, true),
+        (page_of(["a", "b", "c"]), "", 2, false),
+        (page_of(["a", "c", "b"]), "", 3, false),
+        (page_of(["a", "a"]), "", 3, false),
+        (page_of(["b", "c"]), "b", 3, false),
+        (page_of(["b", "c"]), "c", 3, false),
+        (page_of(["b", "c"]), "a", 2, true),
+    ]
+    for (files, after, limit, want) in cases { assert is_page(files, after, limit) == want }
+}
+
+test "an id spells only its own 64 digits" {
+    verify.property(seed: 37, trials: 200) { mut t =>
+        let hex = hex_id(std.bytes.of_str("${t.draw<u64>()}"))
+        let id = Id.parse(hex)
+        let at = t.pick(64)
+        let other = hex[0..at].clone()
+        other.push(if hex.byte(at) == '0' { "1" } else { "0" })
+        other.push(hex[at + 1..64])
+        id.spells(hex) && !id.spells(other) && !id.spells(hex[0..63]) && !id.spells("${hex}0")
+    }
+}
+
+test "stacked holds only for a non-empty stack of rebased drafts on main's top" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let main = MainIds.open(writable("/m")?)?
+        defer MainIds.close(move main)
+        let top = hex_id(std.bytes.of_str("top"))
+        let on = Changeset { parent: top.clone(), author: "a", message: "", time: 1, changes: [], origin: hex_id([]) }
+        assert !stacked([on.clone()], main)
+        main.push(top, Place { at: 0, slot: 0 })?
+        assert stacked([on.clone(), Changeset { parent: on.id(), ..on.clone() }], main)
+        assert !stacked([], main)
+        assert !stacked([Changeset { parent: "", ..on.clone() }], main)
+        assert !stacked([on.clone(), Changeset { origin: "", ..on.clone() }], main)
+    }
+}
+
+test "cuts holds only for consecutive spans of 1 to NODE_FANOUT entries covering all of them" {
+    assert cuts([(0u64, 2u64), (2, 4)], 4) && cuts([], 0) && cuts([(0u64, NODE_FANOUT)], NODE_FANOUT)
+    assert !cuts([(1u64, 2u64)], 2) && !cuts([(0u64, 0u64)], 0) && !cuts([(0u64, NODE_FANOUT + 1)], NODE_FANOUT + 1)
+    assert !cuts([(0u64, 2u64), (3, 4)], 4) && !cuts([(0u64, 2u64)], 4)
+}
+
+test "fits holds only for nodes of at most NODE_FANOUT entries, each with its values" {
+    let wide: Vec<str> = ["k${10 + i}" for i in 0..NODE_FANOUT + 1]
+    let full: Vec<str> = ["k${10 + i}" for i in 0..NODE_FANOUT]
+    assert fits(Node.Leaf { keys: [], vals: [] }) && fits(Node.Leaf { keys: full.clone(), vals: [1u64 for _ in full] })
+    assert !fits(Node.Leaf { keys: wide.clone(), vals: [1u64 for _ in wide] }) && !fits(Node.Leaf { keys: ["a"], vals: [] })
+    assert fits(Node.Inner { keys: full.clone(), kids: [8u64 for _ in full], lives: [1u64 for _ in full] })
+    assert !fits(Node.Inner { keys: [], kids: [], lives: [] }) && !fits(Node.Inner { keys: wide.clone(), kids: [8u64 for _ in wide], lives: [1u64 for _ in wide] })
+    assert !fits(Node.Inner { keys: ["a"], kids: [], lives: [1] }) && !fits(Node.Inner { keys: ["a"], kids: [8], lives: [] })
+}

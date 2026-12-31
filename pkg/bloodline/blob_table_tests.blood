@@ -1,0 +1,230 @@
+namespace bloodline
+
+/// Commits a deletion, which stores no blob but syncs the log, so the blob table gets its mark.
+priv fn mark_now(r: Repo) needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+    let _ = r.commit(Changeset { parent: "", author: "t", message: "mark", time: 1, changes: [Change { path: "x" }] })?
+}
+
+/// The blob table of the repository in `dir`, opened as a repository open on it would.
+priv fn open_blob_table(dir: str) -> bloodline.table.IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    try { bloodline.table.IdTable.open(writable(dir)?, BLOBS_TABLE, BLOB_WIDTH)? } catch {
+        bloodline.table.Corrupt { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: dir.clone() },
+        _ => ?,
+    }
+}
+
+priv fn raw_record(text: str) -> Vec<u8> { pack_record(hex_id(std.bytes.of_str(text)), "", 0, std.bytes.of_str(text)).view_of().to_vec() }
+
+priv fn packed_record(text: str) -> Vec<u8> { pack_record(hex_id(std.bytes.of_str(text)), "", 0, pack_blob(std.bytes.of_str(text))).view_of().to_vec() }
+
+priv fn joined(parts: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+test "a reopen reads the pack only past the blob table's mark, so a header spoiled before it loses nothing" {
+    for after in ["", "after the mark"] {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let ids = {
+            let r = Repo.open_with("/r", ROOT_EVERY, 0)?
+            defer Repo.close(move r)
+            let ids: Vec<str> = [put_text(r, "first")?, put_text(r, "second")?]
+            mark_now(r)?
+            if !after.is_empty() { ids.push(put_text(r, after)?) }
+            ids
+        }
+        let size = std.sys.Fs.read("/r/blobs.pack")?.len()
+        {
+            let fd = std.sys.Fs.open("/r/blobs.pack", .ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let _ = std.sys.Fs.write_at(fd, 0, std.bytes.of_str("BAD!"))?
+        }
+        let r = Repo.open_with("/r", ROOT_EVERY, 0)?
+        defer Repo.close(move r)
+        assert torn_tails("/r")? == []
+        assert std.sys.Fs.read("/r/blobs.pack")?.len() == size
+        for (i, text) in [(0u64, "first"), (1, "second"), (2, after.clone())] { if i < ids.len() { assert r.get_blob(ids[i])? == std.bytes.of_str(text) } }
+        assert !r.has_blob("0000000000000000000000000000000000000000000000000000000000000000")?
+    }
+    }
+}
+
+test "a pack or mark that no longer agree are read again from the pack's start" {
+    let s = PACK_HEADER + 4
+    let cases: Vec<(str, Vec<u8>, u64, u64, Vec<str>, Vec<str>)> = [
+        ("swapped records of one size", joined([raw_record("bbbb"), raw_record("aaaa")]), 0, 0, ["aaaa", "bbbb"], []),
+        ("cut back before the mark", raw_record("aaaa"), 0, 0, ["aaaa"], ["bbbb"]),
+        ("the last record stored anew, then more", joined([raw_record("aaaa"), packed_record("bbbb"), raw_record("cccc")]), 0, 0, ["aaaa", "bbbb", "cccc"], []),
+        ("a mark ending inside its last record", joined([raw_record("aaaa"), raw_record("bbbb"), raw_record("cccc")]), 2 * s - 1, s, ["aaaa", "bbbb", "cccc"], []),
+        ("a mark starting past its end", joined([raw_record("aaaa"), raw_record("bbbb")]), s, 2 * s, ["aaaa", "bbbb"], []),
+    ]
+    for (name, pack, end, last, kept, gone) in cases {
+        provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            std.sys.Fs.make_dir_all("/r")?
+            std.sys.Fs.write("/r/blobs.pack", joined([raw_record("aaaa"), raw_record("bbbb")]))?
+            {
+                let r = Repo.open_with("/r", ROOT_EVERY, 0)?
+                defer Repo.close(move r)
+                mark_now(r)?
+            }
+            std.sys.Fs.write("/r/blobs.pack", pack)?
+            if end != 0 {
+                let t = open_blob_table("/r")?
+                defer bloodline.table.IdTable.close(move t)
+                try { t.put(mark_key(), mark_bytes(end, last).view_of())? } catch { bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: name.clone() }, _ => ? }
+            }
+            let r = Repo.open_with("/r", ROOT_EVERY, 0)?
+            defer Repo.close(move r)
+            assert torn_tails("/r")? == []
+            for text in kept { assert r.get_blob(hex_id(std.bytes.of_str(text)))? == std.bytes.of_str(text) }
+            for text in gone { assert !r.has_blob(hex_id(std.bytes.of_str(text)))? }
+        }
+    }
+}
+
+test "a repack spoils the blob table's mark before it replaces the pack" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let ids = {
+            let r = Repo.open_with("/r", ROOT_EVERY, 0)?
+            defer Repo.close(move r)
+            land_versions(r, 3, true)?
+        }
+        let _ = repack("/r")?
+        {
+            let t = open_blob_table("/r")?
+            defer bloodline.table.IdTable.close(move t)
+            let got = try { t.get(mark_key())? } catch { bloodline.table.Corrupt { .. } => .None, _ => ? }
+            assert got == .Some([0u8 for _ in 0..BLOB_WIDTH])
+        }
+        let r = Repo.open_with("/r", ROOT_EVERY, 0)?
+        defer Repo.close(move r)
+        for n in 0..3 { assert r.get_blob(ids[n])? == version(n) }
+    }
+}
+
+test "a blob table is ordered whole only while the proof names it at the length it has" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let t = open_blob_table("/o")?
+        defer bloodline.table.IdTable.close(move t)
+        let none = logged(0)?
+        assert !ordered_whole(t, none)
+        bloodline.saved.unused(move none)
+        let log = std.sys.Fs.open("/o/log", std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move log)
+        let synced = bloodline.saved.sync_log(log, 0)?
+        let p = bloodline.saved.tables_ordered(move synced, [t.order()?])
+        defer bloodline.saved.unused(move p)
+        assert ordered_whole(t, p)
+        try { keep_entry(mut t, hex_id([]), PackEntry { offset: 0, len: 0, base: "", depth: 0 })? } catch { Broken { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        assert !ordered_whole(t, p)
+    }
+}
+
+test "a table just made is whole after a power cut" (seed: u64) {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
+        {
+            let t = try { bloodline.table.IdTable.make(writable("/t")?, "ids", 8)? } catch {
+                bloodline.table.Corrupt { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "make" },
+                _ => ?,
+            }
+            bloodline.table.IdTable.close(move t)
+        }
+        std.sim.Disk.crash(seed)
+        let t = open_ids("/t")?
+        defer bloodline.table.IdTable.close(move t)
+        assert t.len() == 0
+    }
+}
+
+test "a table of one-byte values can be made" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let t = try { bloodline.table.IdTable.make(writable("/t")?, "one", 1)? } catch {
+            bloodline.table.Corrupt { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "make" },
+            _ => ?,
+        }
+        defer bloodline.table.IdTable.close(move t)
+        assert t.len() == 0 && t.width() == 1
+    }
+}
+
+test "the blob table made at open keeps a last record that stores no bytes, and cuts off one whose bytes are cut short" {
+    let empty = pack_record(hex_id([]), "", 0, []).view_of().to_vec()
+    let whole = pack_record(hex_id(std.bytes.of_str("cut short")), "", 0, std.bytes.of_str("cut short")).view_of().to_vec()
+    for torn in [false, true] {
+        provide { std.sys.MemFs, std.sys.Random.Fixed } {
+            std.sys.Fs.make_dir_all("/b")?
+            let bytes = empty.clone()
+            if torn { bytes.append_copy(whole[0..whole.len() - 3].to_vec()) }
+            std.sys.Fs.write("/b/blobs.pack", bytes)?
+            let pack = std.sys.Fs.open("/b/blobs.pack", std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move pack)
+            let got = try {
+                let (t, end, _, _) = open_blobs(writable("/b")?, pack)?
+                defer bloodline.table.IdTable.close(move t)
+                end == PACK_HEADER && blob_entry(t, hex_id([]))?.is_some() && blob_entry(t, hex_id(std.bytes.of_str("cut short")))?.is_none()
+            } catch {
+                std.os.Errno { .. } | Broken { .. } => false,
+                _ => ?,
+            }
+            assert got
+            assert std.sys.Fs.size(pack)? == PACK_HEADER
+        }
+    }
+}
+
+test "ordering the tables that fails at any disk operation breaks the repository" {
+    let k: u64 = 0
+    let failed: u64 = 0
+    let past = false
+    while !past {
+        k += 1
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            std.sys.Fs.make_dir_all("/r")?
+            let r = Repo.open_with("/r", 1)?
+            defer Repo.close(move r)
+            let _ = put_text(r, "a blob the mark does not name yet")?
+            let (got, broken) = r.state.with { mut s =>
+                let on_disk = bloodline.saved.sync_log(r.log, s.index.main_ids.len())?
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 0 })
+                let got = try { bloodline.saved.unused(order_tables(mut s, move on_disk, [])?); "ordered" } catch {
+                    std.sys.IoError { .. } | Broken { .. } => "failed",
+                }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                (got, s.broken)
+            }
+            if got == "failed" {
+                failed += 1
+                assert broken
+            } else {
+                assert !broken
+                past = failed > 0
+            }
+        }
+    }
+    assert failed >= 3
+}
+
+test "a write's sync moves the blob table's mark once mark_every pack bytes lie past it, not before" {
+    for (more, moved) in [(0u64, true), (1, false)] {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            {
+                let r = Repo.open_with("/r", ROOT_EVERY, 1 << 30)?
+                defer Repo.close(move r)
+                for i in 0..3u64 { let _ = put_text(r, "blob number $i")? }
+            }
+            let size = std.sys.Fs.read("/r/blobs.pack")?.len()
+            {
+                let r = Repo.open_with("/r", ROOT_EVERY, size + more)?
+                defer Repo.close(move r)
+                mark_now(r)?
+            }
+            assert std.sys.Fs.read("/r/blobs.pack")?.len() == size
+            let t = open_blob_table("/r")?
+            defer bloodline.table.IdTable.close(move t)
+            let mark = try { t.get(mark_key())? } catch { bloodline.table.Corrupt { .. } => .None, _ => ? }
+            let end = if mark is .Some(m) { std.bytes.load_u64_le(m, 0) } else { 0 }
+            assert (end == size) == moved
+        }
+    }
+}

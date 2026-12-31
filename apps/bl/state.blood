@@ -10,7 +10,7 @@ pub struct State {
     pub server: str
     pub base: str
     pub drafts: Vec<str> = []
-    pub files: Vec<scion.File> = []
+    pub files: Vec<bloodline.File> = []
     /// What each file looked like on disk when bl last knew its content matched `files`.
     pub stamps: Map<str, Stamp> = Map.new()
 }

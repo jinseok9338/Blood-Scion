@@ -75,7 +75,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.next }}
         run: |
-          printf 'namespace scion.server\n\npub const VERSION: str = "%s"\n' "$VERSION" > pkg/scion/server/version.blood
+          printf 'namespace bloodline.server\n\npub const VERSION: str = "%s"\n' "$VERSION" > pkg/bloodline/server/version.blood
           blood build bloodline_server.main -o bloodline-server-linux-x86_64
           blood build bl.main -o bl-linux-x86_64
           ./scripts/sbom.sh "$VERSION" > sbom.cdx.json

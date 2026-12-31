@@ -1,0 +1,108 @@
+namespace bloodline
+
+/// A landed draft's row as a table holds it: position, parent kind and parent position.
+priv fn raw_row(pos: u64, tag: u8, up: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(LANDED_WIDTH)
+    b.push_u64_le(pos)
+    b.push_byte(tag)
+    b.push_u64_le(up)
+    b.push_bytes([0u8 for _ in 0..24])
+    b.into_vec()
+}
+
+/// The kind of corruption reading `row` on a main of `len` positions reports, if any.
+priv fn row_refusal(row: [u8], len: u64) -> Option<Broken.Kind> {
+    try {
+        let _ = landed_from(row, len)?
+        .None
+    } catch {
+        Broken { kind, .. } => .Some(kind),
+    }
+}
+
+test "a landed draft's row reads back as it was kept, whatever the draft was written on" {
+    let draft = hex_id(std.bytes.of_str("a draft"))
+    for up in [Up.Main { pos: 0 }, Up.Main { pos: 2 }, Up.Draft { id: draft }, Up.Draft { id: "main" }] {
+        let l = LandedAt { up: up.clone(), pos: 3 }
+        assert landed_from(landed_row(l)?, 3)? == l
+    }
+}
+
+test "a landed draft's row is refused when it lands off main, on a later base, or on no kind of parent" {
+    for (row, len) in [(raw_row(0, UP_MAIN, 0), 3u64), (raw_row(4, UP_MAIN, 0), 3), (raw_row(3, UP_MAIN, 3), 3), (raw_row(2, 3, 0), 3)] {
+        assert row_refusal(row, len) == .Some(Broken.Kind.CorruptDerived)
+    }
+    assert row_refusal(raw_row(3, UP_MAIN, 2), 3).is_none()
+    assert row_refusal(raw_row(1, UP_MAIN, 0), 1).is_none()
+}
+
+test "a draft written on a name no commit takes is a corrupt log once it lands" {
+    let refused = try { let _ = landed_row(LandedAt { up: Up.Draft { id: "feature" }, pos: 1 })?; false } catch { Broken { kind, .. } => kind == .CorruptLog }
+    assert refused
+}
+
+test "a landed draft leaves memory for the landed table, and only drafts not landed stay" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let a = edit(r, "", "a", "1")?
+        let b = edit(r, a, "b", "2")?
+        let open = edit(r, "", "c", "3")?
+        let _ = r.land(b)?
+        let (held, landed, ups) = r.state.with { mut s => (s.index.drafts.len(), s.index.landed.len(), [s.index.landing_of(d)? for d in [a.clone(), b.clone(), open.clone()]]) }
+        assert held == 1 && landed == 2
+        assert ups == [.Some(LandedAt { up: .Main { pos: 0 }, pos: 1 }), .Some(LandedAt { up: .Draft { id: a.clone() }, pos: 2 }), .None]
+    }
+}
+
+test "a landing cut off the log is forgotten at reopen, and the draft lands again" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let (d, before) = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let d = edit(r, "", "f", "1")?
+            let before = std.sys.Fs.read("/r/log")?
+            let _ = r.land(d)?
+            (d, before)
+        }
+        std.sys.Fs.write("/r/log", before)?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.state.with { mut s => s.index.landed_at(d)? }.is_none() && r.head().is_empty()
+        assert r.land(d)? == r.head() && text_at(r, d, "f")? == "1"
+    }
+}
+
+test "covers holds only for a proof that orders the table through all of its entries" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        let log = std.sys.Fs.open("/p/log", std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move log)
+        let none = bloodline.saved.tables_ordered(bloodline.saved.sync_log(log, 0)?, [])
+        assert !covers(none, LANDED, 0)
+        bloodline.saved.unused(move none)
+        let r = bloodline.table.Rows.open(writable("/p")?, LANDED, 1)?
+        defer bloodline.table.Rows.close(move r)
+        r.push([1u8])?
+        r.push([2u8])?
+        let two = bloodline.saved.tables_ordered(bloodline.saved.sync_log(log, 0)?, [r.order()?])
+        assert covers(two, LANDED, 2) && !covers(two, LANDED, 1) && !covers(two, LANDED, 3)
+        bloodline.saved.unused(move two)
+    }
+}
+
+test "only an id has a key in the landed table, and nothing that is no id is found landed" {
+    assert landed_key("main").is_none() && landed_key("").is_none()
+    assert (landed_key(hex_id(std.bytes.of_str("a draft"))) ?? []).len() == 32
+}
+
+test "a draft written again after it landed reads as written, as the later record says" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let (x, a, _) = two_drafts("/x")?
+        defer Index.close(move x)
+        x.apply(Entry { main: true, lands: [a.clone()] }, 0)?
+        assert x.landed_at(a)? == .Some(1u64)
+        x.apply(Entry { main: false, sets: [draft_of("", "a.txt")] }, 0)?
+        assert x.landed_at(a)?.is_none() && x.chain(a)?.base == 0 && x.layers(x.chain(a)?)?.len() == 1
+    }
+}

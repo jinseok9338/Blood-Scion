@@ -1,0 +1,171 @@
+namespace bloodline.server
+
+priv fn landed_edit(r: bloodline.Repo, parent: str, path: str, text: str) -> str
+    needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore }
+    fails { std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.Conflict, bloodline.Damaged, bloodline.Broken }
+{
+    let blob = r.put_blob(std.bytes.of_str(text), "")?
+    r.land(r.commit(bloodline.Changeset { parent: parent.clone(), author: "t", message: "edit $path", time: 1, changes: [bloodline.Change { path: path.clone(), blob }] })?)?
+}
+
+priv fn land_two_edits() -> (str, str) needs { bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore } fails { std.os.Errno, std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.Conflict, bloodline.Damaged, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+    let r = bloodline.Repo.open("/r")?
+    defer bloodline.Repo.close(move r)
+    let v1 = landed_edit(r, "", "f", "1")?
+    let v2 = landed_edit(r, v1, "g", "2")?
+    (v1, v2)
+}
+
+test "an empty repository has no head and no log" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        assert api.head()? == ""
+        assert api.log(.None, .None)?.is_empty()
+    }
+}
+
+test "head and log over HTTP show what was landed, newest first" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let (v1, v2) = land_two_edits()?
+        provide { Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            assert api.head()? == v2
+            assert [line.id.clone() for line in api.log(.None, .None)?] == [v2.clone(), v1.clone()]
+            assert [line.id.clone() for line in api.log(.Some("f"), .None)?] == [v1.clone()]
+            assert api.log(.None, .Some(1))?.len() == 1
+        }
+    }
+}
+
+test "the log limit is capped and a bad limit is a client error" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let _ = land_two_edits()?
+        provide { Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            assert http.call(.Get, "/log?limit=999999").status == 200
+            assert http.call(.Get, "/log?limit=nope").status == 400
+            assert http.call(.Get, "/nope").status == 404
+        }
+    }
+}
+
+test "llms.txt explains the server and lists every endpoint it serves" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let res = http.call(.Get, "/llms.txt")
+        assert res.status == 200
+        let text = std.bytes.to_str(res.body.as_bytes())?
+        assert text.starts_with("# Bloodline")
+        assert text.contains("Server version $VERSION serves")
+        assert text.contains("`GET /log?path&limit`")
+        for ep in bloodline.Api.Http.contract().endpoints {
+            assert text.contains("`${http.method_name(ep.method)} ${ep.path}")
+        }
+        assert text.contains("`GET /head`: The id of the newest changeset on main")
+    }
+}
+
+test "a blob reads back byte for byte under the id its upload returned" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let bytes: Vec<u8> = [0, 1, 2, 255, 10, 13]
+        let id = api.put_blob(bytes, .None)?
+        assert bloodline.is_id(id)
+        assert api.put_blob(bytes, .None)? == id
+        assert api.get_blob(id)? == bytes
+    }
+}
+
+test "a malformed blob id is a 400 with the reason and an unknown one is a 404" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let bad = http.call(.Get, "/blobs/nope")
+        assert bad.status == 400
+        let problem = std.json.decode_bytes<bloodline.Problem>(bad.body.as_bytes())?
+        assert problem == bloodline.Problem { error: "invalid", why: "bad blob id", paths: ["nope"] }
+        let missing = http.call(.Get, "/blobs/${std.text.repeat("0", 64)}")
+        assert missing.status == 404
+        assert std.json.decode_bytes<bloodline.Problem>(missing.body.as_bytes())?.error == "missing"
+    }
+}
+
+test "PUT /blobs and an upload part each take at most one part, the size send_blob splits at" {
+    for op in ["put_blob", "upload_part"] {
+        let ep = bloodline.Api.Http.contract().find(op) ?? fail std.NotFound {}
+        assert ep.max_body == .Some(bloodline.UPLOAD_PART)
+    }
+}
+
+test "a blob corrupted on disk is a server error, not the caller's" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let id = api.put_blob([104, 101, 108, 108, 111], .None)?
+        let pack = std.sys.Fs.read("/r/blobs.pack")?
+        let fd = std.sys.Fs.open("/r/blobs.pack", .ReadWrite)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, pack.len() - 1, [pack[pack.len() - 1] ^ 255])?
+        assert http.call(.Get, "/blobs/$id").status == 500
+    }
+}
+
+test "the start-up notice names torn log tails and says nothing when there are none" {
+    provide { std.sys.MemFs } {
+        assert torn_notice("/nowhere")? == ""
+        std.sys.Fs.make_dir_all("/r")?
+        assert torn_notice("/r")? == ""
+        std.sys.Fs.write("/r/log.torn.42", [1])?
+        assert torn_notice("/r")?.contains("kept 1 log tail(s)") && torn_notice("/r")?.contains("/r/log.torn.42")
+    }
+}
+
+/// The server's own body limit, which writes and uploads (worker routes) are held to besides
+/// their route's; `http.Call.Loopback` applies the default 1 MiB instead.
+priv const SERVER_LIMITS: http.Config = http.Config { max_body: bloodline.MAX_BLOB }
+
+test "a blob over one part goes up in parts over HTTP and is stored under the hash of all its bytes" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App } {
+        let bytes: Vec<u8> = [(i % 253).to_u8() for i in 0..bloodline.UPLOAD_PART + 1]
+        let id = http.call_req(http.TestReq.post("/uploads"), SERVER_LIMITS).body_text()?
+        assert http.call_req(http.TestReq.put("/uploads/$id?offset=0").body_bytes(bytes[0..bloodline.UPLOAD_PART]), SERVER_LIMITS).status == 200
+        assert http.call_req(http.TestReq.put("/uploads/$id?offset=${bloodline.UPLOAD_PART}").body_bytes(bytes[bloodline.UPLOAD_PART..bytes.len()]), SERVER_LIMITS).status == 200
+        let done = http.call_req(http.TestReq.post("/uploads/$id/blob"), SERVER_LIMITS)
+        assert done.status == 200 && done.body_text()? == bloodline.hex_id(bytes)
+    }
+}
+
+test "a blob over 8 MiB sent in one PUT /blobs is refused before the server reads it" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App } {
+        let big: Vec<u8> = [0u8 for _ in 0..bloodline.UPLOAD_PART + 1]
+        assert http.call_req(http.TestReq.put("/blobs").body_bytes(big), SERVER_LIMITS).status == 413
+        let whole: Vec<u8> = [0u8 for _ in 0..bloodline.UPLOAD_PART]
+        let res = http.call_req(http.TestReq.put("/blobs").body_bytes(whole), SERVER_LIMITS)
+        assert res.status == 200 && res.body_text()? == bloodline.hex_id(whole)
+    }
+}
+
+test "an upload part over 8 MiB is refused before the server reads it" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App } {
+        let id = http.call_req(http.TestReq.post("/uploads"), SERVER_LIMITS).body_text()?
+        let big: Vec<u8> = [0u8 for _ in 0..bloodline.UPLOAD_PART + 1]
+        assert http.call_req(http.TestReq.put("/uploads/$id?offset=0").body_bytes(big), SERVER_LIMITS).status == 413
+        assert http.call_req(http.TestReq.get("/uploads/$id"), SERVER_LIMITS).body_text()? == "0"
+    }
+}
+
+test "a missing blob answers 404 and a damaged one 500, each naming the blob" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let missing = bloodline.hex_id(std.bytes.of_str("never sent"))
+        let damaged = bloodline.hex_id(std.bytes.of_str("damaged"))
+        let rec = bloodline.pack_record(damaged, "", 0, bloodline.pack_blob(std.bytes.of_str("something else"))).view_of().to_vec()
+        let len = rec.len()
+        std.sys.Fs.write("/rec", rec)?
+        let f = std.sys.Fs.open("/rec", std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move f)
+        bloodline.BlobStore.put(damaged, f, len)?
+        for (id, status, error) in [(missing.clone(), 404u16, "missing"), (damaged.clone(), 500u16, "damaged")] {
+            let res = http.call(.Get, "/blobs/$id", "", "")
+            assert res.status == status
+            let p = std.json.decode_bytes<bloodline.Problem>(res.body.as_bytes())?
+            assert p.error == error && p.paths == [id.clone()]
+        }
+        let many = http.call(.Post, "/blobs/batch", "", std.json.encode([missing.clone() for _ in 0..bloodline.BATCH_IDS + 1]))
+        assert many.status == 400 && std.json.decode_bytes<bloodline.Problem>(many.body.as_bytes())?.why == "more than ${bloodline.BATCH_IDS} ids in one request"
+    }
+}

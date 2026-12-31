@@ -1,0 +1,300 @@
+/// The source of truth on disk: content-addressed blobs, and one append-only log.
+namespace bloodline
+
+priv const HEADER: u64 = 36
+pub const MAX_BLOB: u64 = 268_435_456
+
+priv linear struct State {
+    priv index: Index
+    /// The trees derived from main, and main past their last root.
+    priv tree: Derived
+    priv head: Head
+    priv end: u64
+    /// How many records the index holds: the position the next record is written at.
+    priv count: u64
+    priv blobs: bloodline.table.IdTable
+    /// Where the pack's records the blob table names end: [[Repo.pack_end]] once each write is named.
+    priv named: u64
+    /// Where the last whole record of the pack starts.
+    priv last: u64
+    /// The pack's end as the blob table's mark last named it.
+    priv marked: u64
+    /// How many records were built in `spool/` for a [[BlobStore]]: the name of the next one.
+    priv spooled: u64
+    /// A failed write or sync leaves the disk unknown. Refuse writes until a restart replays it.
+    priv broken: bool
+    /// What reads see: only what is on disk, so nothing a read saw can vanish in a power cut.
+    priv shown: durable.Synced
+    /// The top of main as reads see it ([[shown]]): main's top when the sync that moved it began.
+    priv shown_head: str
+    /// The `gen` of the newest [[Checkpoint]] written or opened from, 0 for none.
+    priv gen: u64
+    /// The `gen` of the checkpoint this open started from, 0 when it folded in the whole log.
+    priv from: u64
+    /// Pack bytes a sync with no root to save may leave past the blob table's mark ([[MARK_EVERY]]).
+    priv mark_every: u64
+}
+
+/// Shared by the thread that serves reads and the worker threads that serve writes. `state` covers
+/// the index and the log writes and is held only briefly, so reads go on while a sync or a pack
+/// write runs, seeing main as it was before the records being synced. `synced` is how much of the
+/// log is known to be on disk: writers wait on it, and one sync answers all of them. `pack_end` is
+/// where the next pack record goes: appends take turns on it. A thread takes `synced` or `pack_end` before `state`, never after. Not `linear` itself, so a
+/// worker may borrow it, but its descriptors are, so it must still be closed with [[Repo.close]].
+pub struct Repo {
+    priv dir: str
+    priv log: std.os.Fd
+    priv pack: std.os.Fd
+    priv state: Mutex<State>
+    priv held: bloodline.held.Writable
+    priv synced: Mutex<u64>
+    priv pack_end: Mutex<u64>
+}
+
+priv fn encode_record(e: Entry) -> std.bytes.Bytes {
+    let body = std.bytes.of_str(e.encode())
+    let out = std.bytes.Bytes.with_capacity(HEADER + body.len())
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(std.hash.blake3(body))
+    out.push_bytes(body)
+    out
+}
+
+/// Copies a dropped log tail to `log.torn.<offset>` before cutting it, in case the disk went bad after a sync.
+/// Refuses a repository in a newer format ([[bloodline.held.Locked.check_format]]) before changing anything in it.
+pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
+    Repo.open_with(dir, ROOT_EVERY)?
+}
+
+/// [[Repo.open]] with a derived root every `every` main positions, and the blob table's mark moved once `mark_every` pack bytes lie past it (0: at every sync).
+pub fn Repo.open_with(dir: str, every: u64, mark_every: u64 = MARK_EVERY) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } requires every >= 1 {
+    std.sys.Fs.make_dir_all(std.path.join(dir, "blobs"))?
+    let path = std.path.join(dir, "log")
+    let log = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move log)
+    let held = bloodline.held.Locked.take(log, dir)?.check_format()?
+    held.clear_scratch()?
+    let pack = std.sys.Fs.open(std.path.join(dir, "blobs.pack"), std.sys.OpenHow.ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move pack)
+    let size = std.sys.Fs.size(log)?
+    let key = std.crypto.SipKey.random()?
+    let (index, opened) = open_index(held, log, size, key)?
+    let end = opened.end
+    let count = opened.count
+    let (blobs, pack_end, last, marked) = try {
+        held.cut_tail(log, "log", end)?
+        open_blobs(held, pack)?
+    } catch {
+        e => {
+            Index.close(move index)
+            fail e
+        },
+    }
+    let tree = Derived.open(held, every) catch {
+        e => {
+            Index.close(move index)
+            bloodline.table.IdTable.close(move blobs)
+            fail e
+        },
+    }
+    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, last, marked, spooled: 0, gen: opened.gen, from: opened.gen, mark_every, shown: durable.Synced.nothing(), shown_head: "" }
+    errdefer close_state(move state)
+    open_tree(log, mut state)?
+    catch_up(log, mut state)?
+    let upto = Shown { main: state.index.main_ids.len(), end: state.end }
+    let (shown, on_disk) = durable.sync(log, upto)?
+    save_derived(mut state, move on_disk, upto, opened.gen == 0 && state.count > 0)?
+    state.shown = shown
+    state.shown_head = state.index.main_ids.last()
+    std.sys.Fs.sync(pack, std.os.SyncMode.Stable)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    let synced = state.end
+    Repo { dir: dir.clone(), log: move log, pack: move pack, state: Mutex.new(state), synced: Mutex.new(synced), pack_end: Mutex.new(pack_end), held }
+}
+
+/// Log tails cut off after power cuts, kept beside the log for anyone checking the disk. Never deleted here.
+pub fn torn_tails(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { return [] }
+    let out = [std.path.join(dir, e.name) for e in std.sys.Fs.list(dir)? if (e.name.starts_with("log.torn.") || e.name.starts_with("blobs.pack.torn."))]
+    out.sort()
+    out
+}
+
+priv fn close_state(move s: State) needs { std.sys.Fs } {
+    let State { tree, index, blobs, .. } = move s
+    Derived.close(move tree)
+    Index.close(move index)
+    bloodline.table.IdTable.close(move blobs)
+}
+
+pub fn Repo.close(move r: Repo) needs { std.sys.Fs } {
+    let Repo { dir: _, log, pack, state, synced, pack_end, held: _ } = move r
+    close_state(Mutex.into_inner(move state))
+    let _ = Mutex.into_inner(move synced)
+    let _ = Mutex.into_inner(move pack_end)
+    std.sys.Fs.close_quiet(move log)
+    std.sys.Fs.close_quiet(move pack)
+}
+
+/// Appends one record and folds it in. The caller holds the state lock.
+priv fn append(log: std.os.Fd, mut s: State, move e: Entry) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if s.broken { fail Broken { kind: .WriteFailed } }
+    let rec = encode_record(e)
+    let start = s.end
+    let count = s.count
+    append_from(log, mut s, move e, rec, start, count)?
+}
+
+/// [[append]] of `e`, encoded as `rec`, to a log that ended at `start` and held `count` records:
+/// the end moves by exactly `rec` and the count by one.
+priv fn append_from(log: std.os.Fd, mut s: State, move e: Entry, rec: std.bytes.Bytes, start: u64, count: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires start == s.end && count == s.count ensures { _ => s.end == start + rec.len() && s.count == count + 1 } {
+    s.broken = true
+    let done: u64 = 0
+    while done < rec.len() {
+        done += std.sys.Fs.write_at(log, s.end + done, rec.view_range(done, rec.len()))?
+    }
+    s.index.apply(move e, s.end)?
+    derive_main(log, mut s)?
+    s.end += rec.len()
+    s.count += 1
+    s.broken = false
+}
+
+/// Writes a record to the [[LogStore]] at the next position, then to the local log. `false`
+/// when another server took that position first: nothing was written. The caller holds the state lock.
+priv fn record(log: std.os.Fd, mut s: State, move e: Entry) -> bool needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Broken } {
+    if s.broken { fail Broken { kind: .WriteFailed } }
+    if !LogStore.append(s.count, e)? { return false }
+    append(log, mut s, move e)?
+    true
+}
+
+/// Folds in, and copies to the local log, the records the [[LogStore]] has past this index.
+priv fn catch_up(log: std.os.Fd, mut s: State) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Broken } {
+    for e in LogStore.read_from(s.count)? { append(log, mut s, e.clone())? }
+}
+
+/// Returns once the log is on disk up to `end`, and reads see it. A write that fails still calls it,
+/// so what it folded in from the [[LogStore]] is not hidden until the next write. Writers waiting here share a
+/// sync: the one that gets the lock first syncs everything written so far, which may cover the
+/// others. A failed sync leaves the disk unknown, and reads go on seeing main as it was before.
+/// Derived tree roots are saved only up to the synced main, so none names a landing a cut can lose,
+/// and with the proof of that sync ([[bloodline.saved.LogSynced]]), so their writes are ordered after it.
+priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    r.synced.with { mut done =>
+        if done < end {
+            let (upto, head) = r.state.with { mut s => {
+                if s.broken { fail Broken { kind: .WriteFailed } }
+                (Shown { main: s.index.main_ids.len(), end: s.end }, s.index.main_ids.last())
+            } }
+            let (proof, on_disk) = durable.sync(r.log, upto) catch { e => { r.state.with { mut s => s.broken = true }; fail e } }
+            r.state.with { mut s => {
+                s.shown = proof
+                s.shown_head = head
+                save_derived(mut s, move on_disk, upto)?
+            } }
+            done = upto.end
+        }
+    }
+}
+
+/// Stores a draft. Nothing on main moves.
+pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } ensures { r => is_id(r) } {
+    r.commit_by(move c, .None)?
+}
+
+/// Stores a draft like [[Repo.commit]], its record naming `by` as who wrote it.
+pub fn Repo.commit_by(r: Repo, move c: Changeset, by: Option<Provenance>) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } ensures { r => is_id(r) } {
+    c.check()?
+    for ch in c.changes {
+        if !ch.blob.is_empty() && !r.has_blob(ch.blob)? {
+            fail Invalid { kind: .BlobNotUploaded, paths: [ch.path.clone()] }
+        }
+    }
+    c.origin = ""
+    let id = c.id()
+    errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
+    let end = r.state.with { mut s =>
+        let known = try { let _ = s.index.chain(c.parent)?; true } catch {
+            Missing { .. } => false,
+            _ => ?,
+        }
+        if !known { catch_up(r.log, mut s)? }
+        while !s.index.knows(id)? {
+            let _ = s.index.chain(c.parent)?
+            if record(r.log, mut s, Entry { main: false, sets: [c.clone()], by: by.clone() })? { break }
+            catch_up(r.log, mut s)?
+        }
+        s.end
+    }
+    r.wait_synced(end)?
+    id
+}
+
+/// Rebases the draft and its unlanded parents onto main and moves main, all or nothing.
+pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
+    r.land_by(id, .None)?
+}
+
+/// Lands like [[Repo.land]], the landing's record naming `by` as who wrote it.
+pub fn Repo.land_by(r: Repo, id: str, by: Option<Provenance>) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
+    errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
+    let (landed, end) = r.state.with { mut s =>
+        if !s.index.knows(id)? { catch_up(r.log, mut s)? }
+        let landed = ""
+        while landed.is_empty() {
+            if s.index.landed_at(id)? is .Some(pos) {
+                landed = s.index.main_ids.id(pos)?
+            } else {
+                let plan = plan_landing(mut s, id)?
+                let sets = bloodline.order.landing(move plan, s.index.main_ids.len())
+                let tip = sets[sets.len() - 1].id()
+                if record(r.log, mut s, landing_entry(sets, by))? { landed = tip } else { catch_up(r.log, mut s)? }
+            }
+        }
+        (landed, s.end)
+    }
+    r.wait_synced(end)?
+    landed
+}
+
+/// Lands draft `id` like [[Repo.land_by]], answering with every draft of its stack now on main.
+pub fn Repo.land_stack(r: Repo, id: str, by: Option<Provenance>) -> Landed needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } {
+    let _ = r.land_by(id, by)?
+    r.state.with { mut s => Landed { head: s.shown_head.clone(), landed: s.index.landings(id, s.shown.upto())? } }
+}
+
+pub fn Repo.head(r: Repo) -> str { r.state.with { mut s => s.shown_head.clone() } }
+
+/// Folds in what other servers sharing the [[LogStore]] wrote since this one last looked, so a
+/// read that follows a landing on any of them sees it, once it is on this disk too. The store is
+/// asked outside the state lock; records another call folded in meanwhile are skipped. Without a
+/// shared store it asks nothing.
+pub fn Repo.refresh(r: Repo) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Broken } {
+    let from = r.state.with { mut s => s.count }
+    let fresh = LogStore.read_from(from)?
+    if fresh.is_empty() { return }
+    let end = r.state.with { mut s =>
+        let seen = s.count - from
+        for i in seen..std.num.max(seen, fresh.len()) { append(r.log, mut s, fresh[i].clone())? }
+        s.end
+    }
+    r.wait_synced(end)?
+}
+
+/// Main once the [[BlobStore]] and the [[LogStore]] have answered, with what other servers wrote
+/// since this one last wrote folded in. `Broken` while a failed write keeps the repository refusing
+/// writes, whether or not anything was left to sync.
+pub fn Repo.health(r: Repo) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Broken } {
+    let _ = BlobStore.has(hex_id([]))?
+    let end = r.state.with { mut s =>
+        catch_up(r.log, mut s)?
+        s.end
+    }
+    r.wait_synced(end)?
+    r.state.with { mut s =>
+        if s.broken { fail Broken { kind: .WriteFailed } }
+        s.shown_head.clone()
+    }
+}
+

@@ -8,13 +8,13 @@ pub struct Pulled {
 }
 
 /// Lands the top draft with its stack, forgets the drafts, then pulls main.
-pub fn land(dir: str) -> (scion.Landed, Pulled)
+pub fn land(dir: str) -> (bloodline.Landed, Pulled)
     needs { http.Call, std.sys.Fs }
     fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
 {
     let s = load_state(dir)?
     if s.drafts.is_empty() { fail Refused { kind: .NothingToLand, name: dir.clone() } }
-    let landed = scion.Api.Http.Client { base: s.server.clone() }.land(s.drafts[s.drafts.len() - 1], .None)?
+    let landed = bloodline.Api.Http.Client { base: s.server.clone() }.land(s.drafts[s.drafts.len() - 1], .None)?
     s.drafts = []
     s.save(dir)?
     (landed, pull(dir)?)
@@ -28,10 +28,10 @@ pub fn pull(dir: str) -> Pulled
 {
     let s = load_state(dir)?
     if !s.drafts.is_empty() { fail Refused { kind: .DraftsPending, name: dir.clone() } }
-    let api = scion.Api.Http.Client { base: s.server.clone() }
+    let api = bloodline.Api.Http.Client { base: s.server.clone() }
     let head = api.head()?
     let theirs = if head.is_empty() { [] } else { listed(api, head)? }
-    let mine: Map<str, scion.File> = Map.new()
+    let mine: Map<str, bloodline.File> = Map.new()
     for f in s.files { mine.insert(f.path.clone(), f.clone()) }
     let touched: Set<str> = Set.new()
     for d in diff(dir, mut s)? { let _ = touched.insert(d.path.clone()) }

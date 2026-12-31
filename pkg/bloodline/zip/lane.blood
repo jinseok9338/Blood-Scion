@@ -1,0 +1,175 @@
+/// The one place blobs are compressed. glibc gives each allocating thread an arena that keeps the
+/// most memory any one compression needed there (about 4 MB for a 90 KB file against its base), so
+/// compression is done on a [[Lane]]'s thread, with its base decoded there too. Only that thread
+/// holds [[Compress]]: code anywhere else that builds an encoder does not compile.
+namespace bloodline.zip
+
+/// The right to build a zstd encoder. Only [[Compress.OnLane]] provides it, inside a lane's thread.
+pub service Compress {
+    fn encoder(dict: [u8], len: u64) -> std.compress.zstd.Encoder
+}
+
+priv layer Compress.OnLane: Compress {
+    fn encoder(dict: [u8], len: u64) -> std.compress.zstd.Encoder {
+        let d = bloodline.dict_of(dict)
+        std.compress.zstd.Encoder.with_dict(bloodline.zstd_options(len + d.len()), std.compress.zstd.Dict.raw_content(d))
+    }
+}
+
+/// What a lane's thread is sent. `Pack`: a whole blob and its base's records ([[bloodline.decode]]),
+/// answered with the smaller of the blob alone and against the base. A larger blob goes in pieces:
+/// `Start` (answered once the base is decoded), then each `Piece` and the `End`, with their output.
+pub enum Feed {
+    Pack { base: Vec<bloodline.Stored>, bytes: Vec<u8> },
+    Start { base: Vec<bloodline.Stored>, len: u64 },
+    Piece { bytes: Vec<u8> },
+    End,
+}
+
+/// A lane's answer. `Bad` names a base record that does not decode to its id.
+pub enum Back {
+    Bytes { bytes: Vec<u8> },
+    Packed { stored: Vec<u8>, delta: bool },
+    Bad { id: str, at: str },
+}
+
+/// A compression thread. `turn` lets one compression at a time talk to it, so every answer goes
+/// back to the caller that is waiting for it.
+pub struct Lane {
+    priv feed: std.sync.Sink<Feed>
+    priv back: std.sync.Channel<Back>
+    priv turn: Mutex<()>
+    priv thread: Mutex<std.sys.Thread<()>>
+}
+
+/// Starts a lane's thread. Give the lane back to [[Lane.stop]].
+pub fn Lane.start() -> Lane needs { std.sys.Threads } fails { std.sys.IoError } {
+    let feed = std.sync.Channel.new<Feed>(DEPTH)
+    let back = std.sync.Channel.new<Back>(DEPTH)
+    let sink = feed.sink()
+    let ends = (move feed, back.sink())
+    match std.sys.Thread.spawn(move ends, std.sys.Thread.Options { name: .Some("bloodline-compress") }, { move ends => lane_main(move ends) }) {
+        .Ok(thread) => Lane { feed: move sink, back: move back, turn: Mutex.new(()), thread: Mutex.new(move thread) },
+        .Err(std.sys.Thread.SpawnError { arg, error }) => {
+            let (f, b) = move arg
+            close_ends(move f, move b)
+            std.sync.Sink.release(move sink)
+            std.sync.Channel.release(move back)
+            fail error
+        },
+    }
+}
+
+/// Closes the lane once nothing uses it, and waits for its thread to finish.
+pub fn Lane.stop(move l: Lane) {
+    std.sync.Sink.close(l.feed)
+    let Lane { feed, back, turn, thread } = move l
+    std.sys.Thread.join(Mutex.into_inner(move thread))
+    std.sync.Sink.release(move feed)
+    std.sync.Channel.release(move back)
+    let _ = Mutex.into_inner(move turn)
+}
+
+priv fn close_ends(move feed: std.sync.Channel<Feed>, move back: std.sync.Sink<Back>) {
+    std.sync.Channel.release(move feed)
+    std.sync.Sink.release(move back)
+}
+
+priv fn lane_main(move ends: (std.sync.Channel<Feed>, std.sync.Sink<Back>)) {
+    let (feed, back) = move ends
+    provide { Compress.OnLane } { serve_lane(feed, back) }
+    close_ends(move feed, move back)
+}
+
+/// Answers compressions until the feed is closed.
+priv fn serve_lane(feed: std.sync.Channel<Feed>, back: std.sync.Sink<Back>) needs { Compress } {
+    let e = Compress.encoder([], 0)
+    loop {
+        let next: Option<Feed> = try feed.recv()
+        let .Some(msg) = move next else { return }
+        let answer = match move msg {
+            .Pack { base, bytes } => pack_whole(base, bytes),
+            .Start { base, len } => match try bloodline.decode(base) {
+                .Ok(dict) => { e = Compress.encoder(dict, len); Back.Bytes { bytes: [] } },
+                .Err(bloodline.Damaged { id, at }) => Back.Bad { id, at },
+            },
+            .Piece { bytes } => { let out: Vec<u8> = []; e.push(bytes, mut out); Back.Bytes { bytes: out } },
+            .End => { let out: Vec<u8> = []; let _ = finish(mut e, mut out); e = Compress.encoder([], 0); Back.Bytes { bytes: out } },
+        }
+        if back.send(move answer) is .Err(_) { return }
+    }
+}
+
+/// The smaller of `bytes` compressed alone and against the blob `base` decodes to: a delta only
+/// when it is strictly smaller, as [[bloodline.Repo.put_blob]] has always chosen.
+priv fn pack_whole(base: [bloodline.Stored], bytes: [u8]) -> Back needs { Compress } {
+    let whole = squeeze(bytes, [])
+    if base.is_empty() { return Back.Packed { stored: whole, delta: false } }
+    let dict = bloodline.decode(base) catch { bloodline.Damaged { id, at } => return Back.Bad { id, at } }
+    let delta = squeeze(bytes, dict)
+    if delta.len() < whole.len() { Back.Packed { stored: delta, delta: true } } else { Back.Packed { stored: whole, delta: false } }
+}
+
+priv fn squeeze(bytes: [u8], dict: [u8]) -> Vec<u8> needs { Compress } {
+    let e = Compress.encoder(dict, bytes.len())
+    let out: Vec<u8> = []
+    e.push(bytes, mut out)
+    let _ = finish(mut e, mut out)
+    out
+}
+
+/// Ends a frame. zstd refuses to only when [[std.compress.zstd.EncodeOptions]] promised a content
+/// size, and [[bloodline.zstd_options]] promises none, so a refusal is a bug.
+priv fn finish(mut e: std.compress.zstd.Encoder, mut out: Vec<u8>) -> bool ensures { done => done } {
+    try { e.finish_reuse(mut out)?; true } catch { std.compress.zstd.EncodeError.ContentSizeMismatch => false }
+}
+
+/// How many messages the caller holding `turn` may have unanswered, and so how many each of a
+/// lane's channels holds: [[Lane.run]] sends the next piece while the lane compresses the one before.
+priv const DEPTH: u64 = 2
+
+/// Sends `msg` without waiting for its answer. Only the caller holding `turn` may, with fewer than
+/// [[DEPTH]] unanswered, so neither channel is ever full when the lane sends to it.
+priv fn Lane.post(l: Lane, move msg: Feed, unanswered: u64) fails { std.sync.ChannelClosed } requires unanswered < DEPTH {
+    if l.feed.send(move msg) is .Err(_) { fail std.sync.ChannelClosed {} }
+}
+
+/// Sends `msg` and waits for its answer. Only the caller holding `turn` may.
+priv fn Lane.ask(l: Lane, move msg: Feed) -> Back fails { std.sync.ChannelClosed } {
+    l.post(move msg, 0)?
+    l.back.recv()?
+}
+
+/// Compresses a whole blob on the lane's thread ([[Feed]] `Pack`).
+pub fn Lane.pack(l: Lane, move base: Vec<bloodline.Stored>, bytes: [u8]) -> bloodline.Packed fails { std.sync.ChannelClosed, bloodline.Damaged } {
+    match (l.turn.with { _ => l.ask(Feed.Pack { base, bytes: std.slice.to_vec(bytes) })? }) {
+        .Packed { stored, delta } => bloodline.Packed { stored, delta },
+        .Bad { id, at } => fail bloodline.Damaged { id, at },
+        .Bytes { .. } => fail std.sync.ChannelClosed {},
+    }
+}
+
+/// Compresses `bytes` against the blob `base` decodes to on the lane's thread, sending
+/// [[bloodline.CHUNK]] at a time and handing each piece of output to `take` as it comes, so neither
+/// side holds the whole blob. The next piece is sent before the last one's output is taken, so the
+/// lane compresses while `take` writes.
+pub fn Lane.run(l: Lane, move base: Vec<bloodline.Stored>, bytes: [u8], take: ([u8]) -> () from { take } fails E) fails { E, std.sync.ChannelClosed, bloodline.Damaged } {
+    l.turn.with { _ =>
+        if l.ask(Feed.Start { base, len: bytes.len() })? is .Bad { id, at } { fail bloodline.Damaged { id: id.clone(), at: at.clone() } }
+        let at: u64 = 0
+        let ended = false
+        let unanswered: u64 = 0
+        while !ended || unanswered > 0 {
+            if !ended && unanswered < DEPTH {
+                let end = std.num.min(at + bloodline.CHUNK, bytes.len())
+                let msg = if at < end { Feed.Piece { bytes: std.slice.to_vec(bytes[at..end]) } } else { ended = true; Feed.End }
+                l.post(move msg, unanswered)?
+                unanswered += 1
+                at = end
+            } else {
+                if l.back.recv()? is .Bytes { bytes: out } { take(out)? }
+                unanswered -= 1
+            }
+        }
+    }
+}

@@ -71,32 +71,32 @@ pub enum Command {
 }
 
 pub fn run(cmd: Command)
-    needs { scion.Squeeze, http.Call, http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks }
+    needs { bloodline.Squeeze, http.Call, http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks }
     fails {
         http.ClientError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, Refused,
-        scion.Broken, scion.Damaged, scion.AlreadyOpen, scion.Unsupported, http.RouteConflict, http.WorkerLimitExceeded, scion.server.BadConfig, scion.server.BadTokens, scion.server.Insecure,
+        bloodline.Broken, bloodline.Damaged, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded, bloodline.server.BadConfig, bloodline.server.BadTokens, bloodline.server.Insecure,
     }
 {
     match cmd {
         .Serve { dir, port } => {
             std.sys.Fs.make_dir_all(dir)?
-            std.sys.Stdio.eprintln("bl ${scion.server.VERSION}: serving $dir on http://localhost:$port (clone it with bl clone http://localhost:$port <dir>)")
-            let vars = scion.server.with_secret_files(std.sys.Env.vars())?
-            scion.server.serve(dir, port, scion.server.s3_from_env(vars)?, scion.server.pg_from_env(vars)?, scion.server.access_from_env(vars)?)?
+            std.sys.Stdio.eprintln("bl ${bloodline.server.VERSION}: serving $dir on http://localhost:$port (clone it with bl clone http://localhost:$port <dir>)")
+            let vars = bloodline.server.with_secret_files(std.sys.Env.vars())?
+            bloodline.server.serve(dir, port, bloodline.server.s3_from_env(vars)?, bloodline.server.pg_from_env(vars)?, bloodline.server.access_from_env(vars)?)?
         },
         .Token { name, read_only, days } => {
             if name.is_empty() || name.contains(" ") || days == 0 { fail Refused { kind: .BadTokenName, name: name.clone() } }
-            let token = scion.server.new_token()?
+            let token = bloodline.server.new_token()?
             let expires = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + days * 86_400
-            let line = scion.server.token_line(token, if read_only { scion.server.Role.Read } else { scion.server.Role.Write }, name, expires)
+            let line = bloodline.server.token_line(token, if read_only { bloodline.server.Role.Read } else { bloodline.server.Role.Write }, name, expires)
             std.sys.Stdio.write_out(std.bytes.of_str("$token\n"))?
             std.sys.Stdio.eprintln("Give the token above to its user as BL_TOKEN; it is not shown again. Add this line to the server's BLOODLINE_TOKENS_FILE and restart it:\n$line")
         },
         .Repack { dir } => {
-            let done = provide { scion.BlobStore.None, scion.LogStore.None } { scion.repack(dir)? }
+            let done = provide { bloodline.BlobStore.None, bloodline.LogStore.None } { bloodline.repack(dir)? }
             std.sys.Stdio.write_out(std.bytes.of_str("repacked ${done.blobs} blobs: ${done.before} -> ${done.after} bytes\n"))?
         },
-        .Clone { server, dir } => clone(scion.Api.Http.Client { base: server.clone() }, dir)?,
+        .Clone { server, dir } => clone(bloodline.Api.Http.Client { base: server.clone() }, dir)?,
         .Status { dir } => {
             let root = find_root(dir)?
             for d in status(root)? {
@@ -125,7 +125,7 @@ pub fn run(cmd: Command)
             std.sys.Stdio.write_out(std.bytes.of_str("now on main ${short(r.onto)}; your changes are uncommitted: $next\n"))?
         },
         .Log { path, limit, dir } => {
-            let api = scion.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
+            let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
             for l in api.log(if path.is_empty() { .None } else { .Some(path.clone()) }, .Some(limit))? {
                 std.sys.Stdio.write_out(std.bytes.of_str("${short(l.id)} ${l.author}: ${l.message}\n"))?
             }
@@ -138,7 +138,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         let cmd = cli.parse<Command>(std.os.args())?
         let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
         let token = std.sys.Env.var_non_empty("BL_TOKEN") ?? ""
-        provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch), std.sys.Threads.Live, scion.Squeeze.Lane } {
+        provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch), std.sys.Threads.Live, bloodline.Squeeze.Lane } {
             if token.is_empty() {
                 provide { http.Call.FromClient } { run(cmd)? }
             } else {
@@ -155,14 +155,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             std.sys.Stdio.eprintln("bl: cannot reach $url: is the server running? Start one with bl serve <repo dir>")
             1
         },
-        scion.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("bl: ${scion.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"); 1 },
-        scion.Damaged { id, at } => { std.sys.Stdio.eprintln("bl: blob $id is damaged ($at); nothing was rewritten"); 1 },
-        scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("bl: $dir is already served by another process"); 1 },
-        scion.Unsupported { found, supported } => { std.sys.Stdio.eprintln("bl: ${scion.Unsupported { found, supported }.why()}"); 1 },
+        bloodline.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("bl: ${bloodline.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"); 1 },
+        bloodline.Damaged { id, at } => { std.sys.Stdio.eprintln("bl: blob $id is damaged ($at); nothing was rewritten"); 1 },
+        bloodline.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("bl: $dir is already served by another process"); 1 },
+        bloodline.Unsupported { found, supported } => { std.sys.Stdio.eprintln("bl: ${bloodline.Unsupported { found, supported }.why()}"); 1 },
         std.os.Errno { .. } => { std.sys.Stdio.eprintln("bl: the system gave no random bytes"); 1 },
-        scion.server.BadTokens { line } => { std.sys.Stdio.eprintln("bl: BLOODLINE_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name> <expires, unix seconds>`"); 1 },
-        scion.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("bl: $setting $why"); 1 },
-        scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("bl: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
+        bloodline.server.BadTokens { line } => { std.sys.Stdio.eprintln("bl: BLOODLINE_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name> <expires, unix seconds>`"); 1 },
+        bloodline.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("bl: $setting $why"); 1 },
+        bloodline.server.BadConfig { missing } => { std.sys.Stdio.eprintln("bl: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
         http.WorkerLimitExceeded { requested, limit } => { std.sys.Stdio.eprintln("bl: $requested worker threads asked, this machine allows $limit"); 1 },
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
             | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. }
@@ -176,7 +176,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
 
 /// The server's own reason when it sent a `Problem`, else the bare status.
 pub fn server_said(status: u16, body: [u8]) -> str {
-    let p = std.json.decode_bytes<scion.Problem>(body) ?? scion.Problem { error: "", why: "the server answered $status" }
+    let p = std.json.decode_bytes<bloodline.Problem>(body) ?? bloodline.Problem { error: "", why: "the server answered $status" }
     let said = if p.paths.is_empty() { p.why } else { "${p.why}: ${std.text.join(p.paths, ", ")}" }
     if status == 409 { "$said (run bl rebase, fix them, then commit and land)" } else { said }
 }

@@ -1,0 +1,70 @@
+namespace bloodline
+
+/// Lands two edits of one file plus a new file, then checks what a reboot finds.
+priv layer Sweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
+    fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/r")? }
+    fn run() fails { std.sys.IoError } {
+        two_landings() catch {
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } =>
+                fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            _ => ?,
+        }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        whole_after_reboot() catch {
+            Invalid { .. } | Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.Malformed { .. } | std.os.Errno { .. } => false,
+            _ => ?,
+        }
+    }
+}
+
+priv fn two_landings() needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported } {
+    let r = Repo.open_with("/r", 1)?
+    defer Repo.close(move r)
+    let v1 = r.land(edit(r, "", "f", "1")?)?
+    let _ = r.land(edit(r, v1, "f", "2")?)?
+    let _ = r.land(edit(r, v1, "g", "2")?)?
+}
+
+/// Main is some prefix of the landings and every file on it is readable.
+priv fn whole_after_reboot() -> bool needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported, std.Malformed } {
+    let r = Repo.open_with("/r", 1)?
+    defer Repo.close(move r)
+    let n = r.log("", 10)?.len()
+    if !tree_agrees(r)? { return false }
+    let files = r.list("main", "")?
+    if files.len() != (if n == 3 { 2 } else { std.num.min(n, 1) }) { return false }
+    for f in files {
+        let want = if f.path == "f" && n == 1 { "1" } else { "2" }
+        if text_at(r, "main", f.path)? != want { return false }
+    }
+    true
+}
+
+test "a power cut at any disk operation leaves a readable prefix of main" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Sweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        dbg(s.edges)
+        dbg(s.first_bad())
+        assert s.edges > 10
+        assert s.passed()
+    }
+}
+
+test "a landing that was acknowledged survives a power cut" (seed: u64) {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        std.sys.Fs.make_dir_all("/r")?
+        let head = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let v1 = r.land(edit(r, "", "f", "1")?)?
+            let id = r.land(edit(r, v1, "f", "2")?)?
+            std.sim.Disk.crash(seed)
+            id
+        }
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.head() == head
+        assert text_at(r, "main", "f")? == "2"
+    }
+}

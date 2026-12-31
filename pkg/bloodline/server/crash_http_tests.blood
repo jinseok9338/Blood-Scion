@@ -1,0 +1,74 @@
+namespace bloodline.server
+
+priv fn land_over_http(api: bloodline.Api.Http.Client, parent: str, path: str, text: str) -> str needs { http.Call } fails { http.ClientError } {
+    let blob = api.put_blob(std.bytes.of_str(text), .None)?
+    let draft = api.commit(bloodline.Changeset {
+        parent: parent.clone(), author: "t", message: "m", time: 1, changes: [bloodline.Change { path: path.clone(), blob }],
+    }, .None)?
+    api.land(draft, .None)?.head
+}
+
+test "a land answered 200 over HTTP survives a power cut" (seed: u64) {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/r")?
+        let head = {
+            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+                let api = bloodline.Api.Http.Client { base: "http://local" }
+                let v1 = land_over_http(api, "", "f", "1")?
+                let id = land_over_http(api, v1, "f", "2")?
+                std.sim.Disk.crash(seed)
+                id
+            }
+        }
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            assert api.head()? == head
+            assert api.get_blob(api.file("main", "f")?.blob)? == std.bytes.of_str("2")
+        }
+    }
+}
+
+/// Two landings of one file and one of another over HTTP, then what a reboot serves.
+priv layer HttpSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random, bloodline.Squeeze } {
+    fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/r")? }
+    fn run() fails { std.sys.IoError } {
+        try {
+            provide { bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+                let api = bloodline.Api.Http.Client { base: "http://local" }
+                let v1 = land_over_http(api, "", "f", "1")?
+                let _ = land_over_http(api, v1, "f", "2")?
+                let _ = land_over_http(api, v1, "g", "2")?
+            }
+        } catch {
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } | bloodline.Broken { .. } | bloodline.AlreadyOpen { .. } | bloodline.Unsupported { .. } | std.os.Errno { .. } =>
+                fail std.sys.IoError { kind: .Invalid, path: "http" },
+            _ => ?,
+        }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        try {
+            provide { bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+                let api = bloodline.Api.Http.Client { base: "http://local" }
+                let n = api.log(.None, .None)?.len()
+                let files = api.list("main", .None, .None, .None)?
+                let fine = files.len() == (if n == 3 { 2 } else { std.num.min(n, 1) })
+                for f in files {
+                    let want = if f.path == "f" && n == 1 { "1" } else { "2" }
+                    if api.get_blob(f.blob)? != std.bytes.of_str(want) { return false }
+                }
+                fine
+            }
+        } catch {
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } | bloodline.Broken { .. } | bloodline.AlreadyOpen { .. } | bloodline.Unsupported { .. } | std.os.Errno { .. } => false,
+            _ => ?,
+        }
+    }
+}
+
+test "a power cut at any disk operation during HTTP landings leaves a served prefix of main" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, HttpSweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.edges > 10
+        assert s.passed()
+    }
+}

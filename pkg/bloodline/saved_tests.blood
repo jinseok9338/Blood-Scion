@@ -1,0 +1,104 @@
+namespace bloodline
+
+/// Opens `/s/<name>` for writing, made when missing.
+priv fn rw(name: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.open("/s/$name", std.sys.OpenHow.ReadWriteCreate)?
+}
+
+/// Makes the names opened in `/s` so far survive a crash.
+priv fn names_durable() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/s"))?
+}
+test "a log synced as dirty keeps its bytes through a crash, and the proof names main's positions" (seed: u64) {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/s")?
+        {
+            let log = rw("log")?
+            defer std.sys.Fs.close_quiet(move log)
+            names_durable()?
+            let _ = std.sys.Fs.write_at(log, 0, [7u8, 7, 7])?
+            let p = bloodline.saved.tables_ordered(bloodline.saved.sync_log(log, 5)?, [])
+            assert p.main() == 5 && p.table("rows").is_none()
+            bloodline.saved.unused(move p)
+        }
+        std.sim.Disk.crash(seed)
+        assert std.sys.Fs.read("/s/log")? == [7u8, 7, 7]
+    }
+}
+
+test "after ordered saves a crash keeps no roots without their nodes, and no later write without the roots" (seed: u64) {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, ordered_volatile: true })
+        std.sys.Fs.make_dir_all("/s")?
+        {
+            let log = rw("log")?
+            defer std.sys.Fs.close_quiet(move log)
+            let pack = rw("pack")?
+            defer std.sys.Fs.close_quiet(move pack)
+            let roots = rw("roots")?
+            defer std.sys.Fs.close_quiet(move roots)
+            names_durable()?
+            let _ = std.sys.Fs.write_at(pack, 0, [1u8, 2, 3, 4])?
+            let nodes = bloodline.saved.order_nodes(pack, 4, bloodline.saved.tables_ordered(bloodline.saved.sync_log(log, 1)?, []))?
+            defer bloodline.saved.written(move nodes)
+            assert nodes.end() == 4
+            bloodline.saved.put_roots(roots, 0, [9u8, 9], 4, nodes)?
+            assert std.sys.Fs.read("/s/roots")? == [9u8, 9]
+            let _ = std.sys.Fs.write_at(log, 0, [5u8])?
+            std.sys.Fs.sync(log, std.os.SyncMode.Ordered)?
+        }
+        std.sim.Disk.crash(seed)
+        let kept = if std.sys.Fs.exists("/s/roots")? { std.sys.Fs.read("/s/roots")? } else { [] }
+        let nodes = if std.sys.Fs.exists("/s/pack")? { std.sys.Fs.read("/s/pack")? } else { [] }
+        let after = if std.sys.Fs.exists("/s/log")? { std.sys.Fs.read("/s/log")? } else { [] }
+        assert kept.is_empty() || nodes == [1u8, 2, 3, 4]
+        assert after.is_empty() || kept == [9u8, 9]
+    }
+}
+
+test "the save proofs carry each ordered table's length to the roots" {
+    provide { std.sys.MemFs } {
+        let r = bloodline.table.Rows.open(writable("/t")?, "rows", 1)?
+        defer bloodline.table.Rows.close(move r)
+        r.push([1u8])?
+        r.push([2u8])?
+        let log = std.sys.Fs.open("/t/log", std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move log)
+        let pack = std.sys.Fs.open("/t/pack", std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move pack)
+        let p = bloodline.saved.tables_ordered(bloodline.saved.sync_log(log, 3)?, [r.order()?])
+        assert p.main() == 3 && p.table("rows") == .Some(2) && p.table("ids").is_none()
+        let n = bloodline.saved.order_nodes(pack, 0, move p)?
+        defer bloodline.saved.written(move n)
+        assert n.end() == 0 && n.table("rows") == .Some(2) && n.table("ids").is_none()
+    }
+}
+
+test "a checkpoint names only tables ordered at its lengths, and a crash keeps no later write without it" (seed: u64) {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, ordered_volatile: true })
+        std.sys.Fs.make_dir_all("/s")?
+        {
+            let ids = bloodline.table.Rows.open(writable("/s")?, "ids", 1)?
+            defer bloodline.table.Rows.close(move ids)
+            ids.push([1u8])?
+            let log = rw("log")?
+            defer std.sys.Fs.close_quiet(move log)
+            let pack = rw("pack")?
+            defer std.sys.Fs.close_quiet(move pack)
+            let check = rw("check")?
+            defer std.sys.Fs.close_quiet(move check)
+            names_durable()?
+            let nodes = bloodline.saved.order_nodes(pack, 0, bloodline.saved.tables_ordered(bloodline.saved.sync_log(log, 1)?, [ids.order()?]))?
+            defer bloodline.saved.written(move nodes)
+            assert bloodline.saved.orders(nodes, "ids", 1) && !bloodline.saved.orders(nodes, "ids", 0) && !bloodline.saved.orders(nodes, "drafts", 0)
+            bloodline.saved.put_checkpoint(check, 0, [9u8, 9], "ids", 1, "ids", 1, nodes)?
+            let _ = std.sys.Fs.write_at(log, 0, [5u8])?
+            std.sys.Fs.sync(log, std.os.SyncMode.Ordered)?
+        }
+        std.sim.Disk.crash(seed)
+        let kept = if std.sys.Fs.exists("/s/check")? { std.sys.Fs.read("/s/check")? } else { [] }
+        let after = if std.sys.Fs.exists("/s/log")? { std.sys.Fs.read("/s/log")? } else { [] }
+        assert after.is_empty() || kept == [9u8, 9]
+    }
+}

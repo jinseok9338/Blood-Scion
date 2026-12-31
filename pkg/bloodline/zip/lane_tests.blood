@@ -1,0 +1,53 @@
+namespace bloodline.zip
+
+priv fn rows(tag: str, n: u64) -> str {
+    let t = ""
+    for i in 0..n { t.push("$tag row $i ${(i * 7919 + 104729) % 1000003}\n") }
+    t
+}
+
+test "a blob packed on a lane is a small delta against a base it grew from, and decodes back" {
+    provide { std.sys.Threads.Live } {
+        let l = Lane.start()?
+        defer Lane.stop(move l)
+        let old = std.bytes.of_str(rows("v", 2000))
+        let alone = l.pack([], old)?
+        assert !alone.delta
+        let base = bloodline.Stored { id: bloodline.hex_id(old), bytes: alone.stored.clone(), at: "base" }
+        let new = std.bytes.of_str("${rows("v", 2000)}one more row\n")
+        let p = l.pack([base.clone()], new)?
+        assert p.delta && p.stored.len() < alone.stored.len() / 10
+        assert bloodline.decode([base, bloodline.Stored { id: bloodline.hex_id(new), bytes: p.stored, at: "delta" }])? == new
+    }
+}
+
+test "a blob streamed through a lane in pieces decodes back whole, alone and against its base" {
+    provide { std.sys.Threads.Live } {
+        let l = Lane.start()?
+        defer Lane.stop(move l)
+        let old = std.bytes.of_str(rows("v", 120000))
+        let new = std.bytes.of_str("${rows("v", 120000)}one more row\n")
+        assert new.len() > 2 * bloodline.CHUNK
+        let alone: Vec<u8> = []
+        l.run([], old, { piece => alone.append_copy(std.slice.to_vec(piece)) })?
+        let base = bloodline.Stored { id: bloodline.hex_id(old), bytes: alone.clone(), at: "base" }
+        assert bloodline.decode([base.clone()])? == old
+        let delta: Vec<u8> = []
+        l.run([base.clone()], new, { piece => delta.append_copy(std.slice.to_vec(piece)) })?
+        assert delta.len() < alone.len() / 100
+        assert bloodline.decode([base, bloodline.Stored { id: bloodline.hex_id(new), bytes: delta, at: "delta" }])? == new
+    }
+}
+
+test "a blob packed on a lane against a base that decodes to nothing is kept alone, not as a delta" {
+    provide { std.sys.Threads.Live } {
+        let l = Lane.start()?
+        defer Lane.stop(move l)
+        let none = std.bytes.of_str("")
+        let empty = l.pack([], none)?
+        let base = bloodline.Stored { id: bloodline.hex_id(none), bytes: empty.stored, at: "empty" }
+        let bytes = std.bytes.of_str(rows("v", 200))
+        let p = l.pack([base], bytes)?
+        assert !p.delta && p.stored == l.pack([], bytes)?.stored
+    }
+}

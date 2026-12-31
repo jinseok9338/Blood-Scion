@@ -1,0 +1,24 @@
+namespace bloodline
+
+/// `id` with digit `i` changed.
+priv fn flip(id: str, i: u64) -> str requires is_id(id) && i < 64 {
+    let digit = if id.byte(i) == '0' { "1" } else { "0" }
+    "${id[0..i]}$digit${id[i + 1..64]}"
+}
+
+test "an id reads back as the same hex, and ids differing in any one digit differ" {
+    let base = hex_id(std.bytes.of_str("base"))
+    let ids: Vec<str> = [base.clone(), std.text.repeat("0", 64), std.text.repeat("f", 64), "0123456789abcdef".repeat(4)]
+    for i in 0u64..64 { ids.push(flip(base, i)) }
+    for s in ids { assert Id.parse(s).hex() == s }
+    for i in 4u64..ids.len() { assert Id.parse(ids[i]) != Id.parse(base) }
+}
+
+test "the hash of an id depends on every word" {
+    provide { std.sys.Random.Fixed } {
+        let key = std.crypto.SipKey.random()?
+        let base = hex_id(std.bytes.of_str("base"))
+        let x = Id.parse(base)
+        for word in 0u64..4 { assert Id.parse(flip(base, 16 * word)).hash(key) != x.hash(key) }
+    }
+}

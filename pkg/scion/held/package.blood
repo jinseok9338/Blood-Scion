@@ -1,4 +1,0 @@
-Package {
-    name: "scion.held"
-    caps: [.Fs]
-}
