@@ -1,0 +1,127 @@
+namespace bloodline
+
+/// What git commit-tree prints for the history [[land_steps]] lands, each commit by Ann at
+/// 1700000000 plus its position, with the message `step <position>`.
+priv const STEP_COMMITS: [str; 4] = ["53b0fd038d3e7b6a5c79939638eb76de5e7ab806", "582b18ab306fc5b3ef40a3821659a2dde7feafc8", "17c28cd7fd8a284edb829def3cf9025de2782a63", "44137bb2673149d61936b10bf4df31de20de7eb1"]
+
+priv fn step_change(r: Repo, path: str, text: str, exec: bool, link: bool) -> Change needs { Squeeze, std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
+    Change { path: path.clone(), blob: if text.is_empty() { "" } else { r.put_blob(std.bytes.of_str(text), "")? }, exec, kind: if link { .Some(.Symlink) } else { .None } }
+}
+
+/// Lands the four steps whose trees git write-tree named in the tree tests: files, an executable,
+/// a symlink and directories, then deletions down to the empty tree.
+priv fn land_steps(r: Repo) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken } {
+    let steps: Vec<Vec<(str, str, bool, bool)>> = [
+        [("README", "hello\n", false, false), ("link", "README", false, true), ("src/a.txt", "a\n", false, false), ("src/lib/b.txt", "b\n", true, false)],
+        [("README", "", false, false), ("docs/x", "x\n", false, false), ("src/lib/b.txt", "b2\n", true, false)],
+        [("src/lib/b.txt", "", false, false)],
+        [("docs/x", "", false, false), ("link", "", false, false), ("src/a.txt", "", false, false)],
+    ]
+    for i in 0..steps.len() {
+        let changes = [step_change(r, p, t, x, l)? for (p, t, x, l) in steps[i]]
+        let pos = i + 1
+        let _ = r.land(r.commit(Changeset { parent: r.head(), author: "Ann <ann@example.com>", message: "step $pos\n", time: 1700000000 + pos, changes })?)?
+    }
+}
+
+/// The commit of every main position the mirror holds, in hex.
+priv fn mirrored(m: GitMirror) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    [m.commit(p)?.hex() for p in 1..m.len() + 1]
+}
+
+test "every main position gets the commit git prints for the same history, and each commit leads back to its position" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        assert m.len() == 0
+        m.advance(r, r.shown())?
+        assert mirrored(m)? == STEP_COMMITS.to_vec()
+        for p in 1..5u64 { assert m.position(m.commit(p)?)? == .Some(p) }
+        assert m.position(bloodline.git.Oid.parse(EMPTY_TREE))?.is_none()
+        assert m.position(text_oid("not a commit"))?.is_none()
+    }
+}
+
+test "the mirror derives nothing past what reads see of main" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        m.advance(r, durable.Synced.nothing())?
+        assert m.len() == 0
+        m.advance(r, r.shown())?
+        m.advance(r, r.shown())?
+        assert m.len() == 4
+    }
+}
+
+test "a reopen resumes from the newest checkpoint, and a rebuild from the log gives the same commits" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        for (every, kept) in [(3u64, 3u64), (1, 4), (8, 0)] {
+            {
+                let m = GitMirror.open(r, every)?
+                defer GitMirror.close(move m)
+                m.advance(r, r.shown())?
+            }
+            let m = GitMirror.open(r, every)?
+            defer GitMirror.close(move m)
+            assert m.len() == kept
+            m.advance(r, r.shown())?
+            assert mirrored(m)? == STEP_COMMITS.to_vec()
+            for name in ["git.0.objects", "git.0.ids", "git.0.main", "git.0.check"] { std.sys.Fs.remove("/r/$name")? }
+        }
+    }
+}
+
+test "a damaged checkpoint falls back to the other slot, and one that main does not back starts the mirror over" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        {
+            let m = GitMirror.open(r, 2)?
+            defer GitMirror.close(move m)
+            m.advance(r, r.shown())?
+        }
+        let forged = mirror_check_bytes(MirrorCheck { saves: 9, len: 2, end: GIT_HEAD, tag: 7 })
+        for (at, bytes, kept) in [(1u64, [255u8].to_vec(), 2u64), (MIRROR_CHECK, forged, 0)] {
+            {
+                let fd = std.sys.Fs.open("/r/git.0.check", std.sys.OpenHow.ReadWrite)?
+                defer std.sys.Fs.close_quiet(move fd)
+                let _ = std.sys.Fs.write_at(fd, at, bytes)?
+            }
+            let m = GitMirror.open(r, 8)?
+            defer GitMirror.close(move m)
+            assert m.len() == kept
+            m.advance(r, r.shown())?
+            assert mirrored(m)? == STEP_COMMITS.to_vec()
+        }
+    }
+}
+
+test "a gitlink, a deletion and a redacted blob put no entry, and a symlink keeps its kind" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let secret = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            r.put_blob(std.bytes.of_str("secret"), "")?
+        }
+        redact(secret, 1)?
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let link = step_change(r, "l", "t", false, true)?
+        let gitlink = Change { path: "g", kind: .Some(.Gitlink { commit: FIRST_COMMIT }) }
+        let puts = git_puts(r, [step_change(r, "x", "", false, false)?, link, Change { path: "s", blob: secret }, gitlink, step_change(r, "e", "run", true, false)?])?
+        assert [p.path.clone() for p in puts] == ["e", "g", "l", "s", "x"]
+        assert puts[0].entry == .Some((bloodline.git.Mode.Exec, text_oid("run"))) && puts[1].entry.is_none()
+        assert puts[2].entry == .Some((bloodline.git.Mode.Symlink, text_oid("t"))) && puts[3].entry.is_none() && puts[4].entry.is_none()
+    }
+}
