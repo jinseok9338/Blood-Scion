@@ -38,12 +38,13 @@ pub fn GitMirror.advance_by(mut m: GitMirror, r: Repo, upto: durable.Synced, mos
 
 /// [[GitMirror.advance_by]] of a mirror that held `start`: it then holds every position `upto`
 /// proves, or `most` more, whichever is fewer, and never fewer than it did.
-priv fn GitMirror.advance_by_from(mut m: GitMirror, r: Repo, upto: durable.Synced, most: u64, start: u64) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires start == m.len() && most >= 1 ensures { _ => m.len() >= start && m.len() <= start + most && (m.len() == start || m.len() <= upto.upto().main) && (m.len() >= upto.upto().main || m.len() == start + most) } {
+priv fn GitMirror.advance_by_from(mut m: GitMirror, r: Repo, upto: durable.Synced, most: u64, start: u64) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires start == m.len() && most >= 1 ensures { _ => m.store.settled() && m.len() >= start && m.len() <= start + most && (m.len() == start || m.len() <= upto.upto().main) && (m.len() >= upto.upto().main || m.len() == start + most) } {
     while m.len() < upto.upto().main && m.len() < start + most {
         let at = m.len()
         m.push_from(r, at)?
         if m.len() >= m.last.len + m.every { m.save(r)? }
     }
+    m.store.flush()?
 }
 
 /// [[GitMirror.advance]] by one position, to a mirror that held `start`: it holds exactly one more.
