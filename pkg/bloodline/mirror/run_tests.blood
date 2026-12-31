@@ -1,0 +1,24 @@
+namespace bloodline
+
+test "a pack built two objects a slice is the same pack as one built at once, listed for fetches and named by the export's main only once its index is written" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        m.advance(r, r.shown())?
+        let p = PackRun.start(m, GitExport.open("/x", m)?, EXPORT_OBJECTS)?
+        let done: Option<Exported> = .None
+        let slices: u64 = 0
+        while done.is_none() {
+            assert m.stored_packs("/x")?.is_empty() && !std.sys.Fs.exists("/x/refs/heads/main")?
+            done = r.pack_step(m, mut p, 2)?
+            slices += 1
+        }
+        let whole = r.export_git(mut m, "/y")?
+        let name = "objects/pack/pack-${STEP_COMMITS[3]}.pack"
+        assert done == .Some(whole) && slices == 4 + 10 && std.sys.Fs.read("/x/$name")? == std.sys.Fs.read("/y/$name")?
+        assert std.sys.Fs.read_text("/x/refs/heads/main")? == "${STEP_COMMITS[3]}\n" && m.stored_packs("/x")?.len() == 1
+    }
+}
