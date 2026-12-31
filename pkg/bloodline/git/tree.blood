@@ -61,9 +61,12 @@ pub fn sorted(entries: [Entry]) -> Vec<Entry> fails { bloodline.Invalid } ensure
 }
 
 /// The body of the tree object holding `entries`, given in any order.
-pub fn tree(entries: [Entry]) -> Vec<u8> fails { bloodline.Invalid } {
+pub fn tree(entries: [Entry]) -> Vec<u8> fails { bloodline.Invalid } { tree_in_order(sorted(entries)?) }
+
+/// The body of the tree object holding `entries`, given in git's order with names git accepts.
+pub fn tree_in_order(entries: [Entry]) -> Vec<u8> requires in_order(entries) {
     let out = std.bytes.Bytes.new()
-    for e in sorted(entries)? {
+    for e in entries {
         out.push_str(e.mode.octal())
         out.push_byte(' ')
         out.push_str(e.name)
@@ -73,9 +76,15 @@ pub fn tree(entries: [Entry]) -> Vec<u8> fails { bloodline.Invalid } {
     out.into_vec()
 }
 
+priv fn spells(s: [u8], o: str) -> bool {
+    if s.len() != o.len() { return false }
+    for i in 0..s.len() { if s[i] != o.byte(i) { return false } }
+    true
+}
+
 priv fn Mode.from_octal(s: [u8]) -> Option<Mode> {
     for m in [Mode.File, Mode.Exec, Mode.Symlink, Mode.Gitlink, Mode.Dir] {
-        if s == std.bytes.of_str(m.octal()).view_of() { return .Some(m) }
+        if spells(s, m.octal()) { return .Some(m) }
     }
     .None
 }

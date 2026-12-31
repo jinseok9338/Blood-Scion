@@ -8,20 +8,23 @@ priv fn step_change(r: Repo, path: str, text: str, exec: bool, link: bool) -> Ch
     Change { path: path.clone(), blob: if text.is_empty() { "" } else { r.put_blob(std.bytes.of_str(text), "")? }, exec, kind: if link { .Some(.Symlink) } else { .None } }
 }
 
-/// Lands the four steps whose trees git write-tree named in the tree tests: files, an executable,
-/// a symlink and directories, then deletions down to the empty tree.
-priv fn land_steps(r: Repo) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken } {
+/// Lands step `i` (from 0) of the four whose trees git write-tree named in the tree tests:
+/// files, an executable, a symlink and directories, then deletions down to the empty tree. Each
+/// change is a path, its text (none deletes it), and whether it is executable or a symlink.
+priv fn land_step(r: Repo, i: u64) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken } requires i < 4 {
     let steps: Vec<Vec<(str, str, bool, bool)>> = [
         [("README", "hello\n", false, false), ("link", "README", false, true), ("src/a.txt", "a\n", false, false), ("src/lib/b.txt", "b\n", true, false)],
         [("README", "", false, false), ("docs/x", "x\n", false, false), ("src/lib/b.txt", "b2\n", true, false)],
         [("src/lib/b.txt", "", false, false)],
         [("docs/x", "", false, false), ("link", "", false, false), ("src/a.txt", "", false, false)],
     ]
-    for i in 0..steps.len() {
-        let changes = [step_change(r, p, t, x, l)? for (p, t, x, l) in steps[i]]
-        let pos = i + 1
-        let _ = r.land(r.commit(Changeset { parent: r.head(), author: "Ann <ann@example.com>", message: "step $pos\n", time: 1700000000 + pos, changes })?)?
-    }
+    let changes = [step_change(r, p, t, x, l)? for (p, t, x, l) in steps[i]]
+    let pos = i + 1
+    let _ = r.land(r.commit(Changeset { parent: r.head(), author: "Ann <ann@example.com>", message: "step $pos\n", time: 1700000000 + pos, changes })?)?
+}
+
+priv fn land_steps(r: Repo) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken } {
+    for i in 0..4u64 { land_step(r, i)? }
 }
 
 /// The commit of every main position the mirror holds, in hex.
