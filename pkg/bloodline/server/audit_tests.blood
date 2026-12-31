@@ -20,7 +20,7 @@ test "each request is one line with who, route and status; refusals add why; the
             "request  GET /head 401 ",
             "refused  GET /head 401 unknown or expired token",
             "request  GET /head 401 ",
-            "refused ci POST /land/{id} 403 read token writing",
+            "refused ci POST /land/{id} 403 role does not allow it",
             "request ci POST /land/{id} 403 ",
         ]
         for e in got { assert !std.json.encode(e).contains(token) && !std.json.encode(e).contains("bl_nope") }

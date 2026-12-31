@@ -157,6 +157,38 @@ pub layer Live(dir: str): bloodline.Api needs { bloodline.Squeeze, std.sys.Fs, s
         found ?? fail answer("git_main", 404, bloodline.Missing { kind: .Revision, name: sha.clone() }.problem())
     }
 
+    fn tags() -> Vec<bloodline.TagLine> fails { http.Answered } {
+        fresh(repo, "tags")?
+        tag_lines(repo, git, "tags", repo.tags())?
+    }
+
+    fn tag(name: str) -> bloodline.TagLine fails { http.Answered } {
+        fresh(repo, "tag")?
+        tag_answer(repo, git, "tag", name)?
+    }
+
+    fn make_tag(t: bloodline.TagRequest, authorization: Option<str>) -> bloodline.TagLine fails { http.Answered } { make_tag_answer(repo, git, t, Identity.who(authorization))? }
+
+    fn untag(name: str, why: str, authorization: Option<str>) -> bloodline.TagLine fails { http.Answered } { untag_answer(repo, git, name, why, Identity.who(authorization))? }
+
+    fn pointers() -> Vec<bloodline.Pointer> fails { http.Answered } {
+        fresh(repo, "pointers")?
+        repo.pointers()
+    }
+
+    fn pointer(name: str) -> bloodline.Pointer fails { http.Answered } {
+        fresh(repo, "pointer")?
+        let moves = moves_answer(repo, "pointer", name)?
+        bloodline.Pointer { name: name.clone(), pos: moves[moves.len() - 1].pos }
+    }
+
+    fn pointer_moves(name: str) -> Vec<bloodline.MoveLine> fails { http.Answered } {
+        fresh(repo, "pointer_moves")?
+        [m.line() for m in moves_answer(repo, "pointer_moves", name)?]
+    }
+
+    fn move_pointer(name: str, m: bloodline.MoveRequest, authorization: Option<str>) -> bloodline.Pointer fails { http.Answered } { move_answer(repo, name, m, Identity.who(authorization))? }
+
     fn llms() -> http.Response { http.Response.text(200, llms_txt()) }
 }
 

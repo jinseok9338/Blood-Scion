@@ -4,8 +4,9 @@ test "a token reaches only what its role allows, and anything else is refused be
     let reader = "bl_reader-token"
     let writer = "bl_writer-token"
     let old = "bl_expired-token"
-    let t = Tokens.parse("# tokens\n\n${token_line(reader, Role.Read, "ci", 2000)}\n${token_hash(writer)}  write  alice 2000\n${token_line(old, Role.Write, "old", 999)}\n")?
-    assert t.len() == 3
+    let admin = "bl_admin-token"
+    let t = Tokens.parse("# tokens\n\n${token_line(reader, Role.Read, "ci", 2000)}\n${token_hash(writer)}  write  alice 2000\n${token_line(old, Role.Write, "old", 999)}\n${token_line(admin, Role.Admin, "root", 2000)}\n")?
+    assert t.len() == 4
     let cases: Vec<(http.Method, str, Option<str>, Access)> = [
         (http.Method.Get, "/health", .None, Access.Public),
         (http.Method.Get, "/head", .None, Access.Unauthenticated),
@@ -19,6 +20,11 @@ test "a token reaches only what its role allows, and anything else is refused be
         (http.Method.Post, "/land/{id}", .Some("Bearer $writer"), Access.Allowed { name: "alice" }),
         (http.Method.Put, "/blobs", .None, Access.Unauthenticated),
         (http.Method.Get, "/head", .Some("Bearer $old"), Access.Unauthenticated),
+        (http.Method.Delete, "/tags/{name}", .Some("Bearer $reader"), Access.Forbidden { name: "ci" }),
+        (http.Method.Delete, "/tags/{name}", .Some("Bearer $writer"), Access.Forbidden { name: "alice" }),
+        (http.Method.Delete, "/tags/{name}", .Some("Bearer $admin"), Access.Allowed { name: "root" }),
+        (http.Method.Post, "/env/{name}", .Some("Bearer $admin"), Access.Allowed { name: "root" }),
+        (http.Method.Post, "/tags", .Some("Bearer $writer"), Access.Allowed { name: "alice" }),
     ]
     for (method, pattern, auth, want) in cases { assert access(t, method, pattern, auth, 1000) == want }
     assert access(t, http.Method.Get, "/head", .Some("Bearer $reader"), 2000) == Access.Allowed { name: "ci" }
@@ -27,7 +33,7 @@ test "a token reaches only what its role allows, and anything else is refused be
 
 test "a tokens file line that is not a hash, a role and a name is refused with its line number" {
     let good = token_hash("x")
-    for (text, line) in [("$good read b\u{7}ob 9", 1u64), ("$good admin bob 9", 1u64), ("\nnot-a-hash read bob 9", 2u64), ("$good read bob", 1u64), ("$good read bob soon", 1u64), ("$good read bob 9 extra", 1u64)] {
+    for (text, line) in [("$good read b\u{7}ob 9", 1u64), ("$good owner bob 9", 1u64), ("\nnot-a-hash read bob 9", 2u64), ("$good read bob", 1u64), ("$good read bob soon", 1u64), ("$good read bob 9 extra", 1u64)] {
         let got = try { let _ = Tokens.parse(text)?; 0u64 } catch { BadTokens { line } => line }
         assert got == line
     }

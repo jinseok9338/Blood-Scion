@@ -1,0 +1,60 @@
+/// Tags and environment pointers over HTTP: each answer and the refusals it may give.
+namespace bloodline.server
+
+/// The standing tags with their git ids, failures answered as route `op`.
+priv fn tag_lines(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>, op: str, tags: Vec<bloodline.Tagged>) -> Vec<bloodline.TagLine> needs { std.sys.Fs, bloodline.BlobStore, Audit } fails { http.Answered } {
+    try { git.with { mut m => [repo.tag_line(mut m, t)? for t in tags] } } catch {
+        bloodline.Invalid { kind, paths } => fail answer(op, 400, bloodline.Invalid { kind, paths }.problem()),
+        bloodline.Damaged { id: bad, at } => fail answer_damaged(op, bad, at),
+        bloodline.Broken { kind, at, detail } => fail answer_broken(op, kind, at, detail),
+        std.sys.IoError { kind, path } => fail internal(op, "${std.text.show(kind)} $path"),
+    }
+}
+
+/// Tag `name` as reads see it, standing or deleted, failures answered as route `op`.
+priv fn tag_answer(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>, op: str, name: str) -> bloodline.TagLine needs { std.sys.Fs, bloodline.BlobStore, Audit } fails { http.Answered } {
+    let t = repo.tag_named(name) catch {
+        bloodline.Invalid { kind, paths } => fail answer(op, 400, bloodline.Invalid { kind, paths }.problem()),
+        bloodline.Missing { kind, name: missing } => fail answer(op, 404, bloodline.Missing { kind, name: missing }.problem()),
+    }
+    tag_lines(repo, git, op, [t])?[0].clone()
+}
+
+priv fn make_tag_answer(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>, t: bloodline.TagRequest, by: Option<bloodline.Provenance>) -> bloodline.TagLine needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } fails { http.Answered } {
+    let made = repo.tag(t.name, t.at, t.note, by) catch {
+        bloodline.Invalid { kind, paths } => fail answer("make_tag", 400, bloodline.Invalid { kind, paths }.problem()),
+        bloodline.Missing { kind, name: missing } => fail answer("make_tag", 404, bloodline.Missing { kind, name: missing }.problem()),
+        bloodline.NameConflict { kind, name: taken } => fail answer("make_tag", 409, bloodline.NameConflict { kind, name: taken }.problem()),
+        bloodline.Broken { kind, at, detail } => fail answer_broken("make_tag", kind, at, detail),
+        std.sys.IoError { kind, path } => fail internal("make_tag", "${std.text.show(kind)} $path"),
+    }
+    tag_lines(repo, git, "make_tag", [made])?[0].clone()
+}
+
+priv fn untag_answer(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>, name: str, why: str, by: Option<bloodline.Provenance>) -> bloodline.TagLine needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } fails { http.Answered } {
+    repo.untag(name, why, by) catch {
+        bloodline.Invalid { kind, paths } => fail answer("untag", 400, bloodline.Invalid { kind, paths }.problem()),
+        bloodline.Missing { kind, name: missing } => fail answer("untag", 404, bloodline.Missing { kind, name: missing }.problem()),
+        bloodline.Broken { kind, at, detail } => fail answer_broken("untag", kind, at, detail),
+        std.sys.IoError { kind, path } => fail internal("untag", "${std.text.show(kind)} $path"),
+    }
+    tag_answer(repo, git, "untag", name)?
+}
+
+/// The moves of pointer `name`, oldest first, failures answered as route `op`.
+priv fn moves_answer(repo: bloodline.Repo, op: str, name: str) -> Vec<bloodline.Moved> needs { Audit } fails { http.Answered } {
+    repo.pointer_moves(name) catch {
+        bloodline.Invalid { kind, paths } => fail answer(op, 400, bloodline.Invalid { kind, paths }.problem()),
+        bloodline.Missing { kind, name: missing } => fail answer(op, 404, bloodline.Missing { kind, name: missing }.problem()),
+    }
+}
+
+priv fn move_answer(repo: bloodline.Repo, name: str, m: bloodline.MoveRequest, by: Option<bloodline.Provenance>) -> bloodline.Pointer needs { std.sys.Fs, bloodline.LogStore, Audit } fails { http.Answered } {
+    repo.move_pointer(name, m.at, m.why, by) catch {
+        bloodline.Invalid { kind, paths } => fail answer("move_pointer", 400, bloodline.Invalid { kind, paths }.problem()),
+        bloodline.Missing { kind, name: missing } => fail answer("move_pointer", 404, bloodline.Missing { kind, name: missing }.problem()),
+        bloodline.NameConflict { kind, name: taken } => fail answer("move_pointer", 409, bloodline.NameConflict { kind, name: taken }.problem()),
+        bloodline.Broken { kind, at, detail } => fail answer_broken("move_pointer", kind, at, detail),
+        std.sys.IoError { kind, path } => fail internal("move_pointer", "${std.text.show(kind)} $path"),
+    }
+}

@@ -41,7 +41,7 @@ pub fn NameConflict.problem(e: NameConflict) -> Problem {
         .TagDeleted => "an admin deleted this tag, and its name is not given again",
         .NotHeld => "a pointer moves only forward along main or back to a position it held before",
     }
-    Problem { error: "conflict", why, paths: [e.name.clone()] }
+    Problem { error: "taken", why, paths: [e.name.clone()] }
 }
 
 /// The log on disk cannot be trusted until a restart replays it, or a store did not answer. Answers 503.

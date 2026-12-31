@@ -1,0 +1,84 @@
+/// Tags and pointers as the HTTP API takes and answers them. Who wrote a record shows as the
+/// token's name and whom it acts for; token hashes and addresses stay in the log.
+namespace bloodline
+
+/// A request to tag the revision `at` names (`main`, `main@N` or a changeset id on main) as
+/// `name`, with `note` for an annotated git tag.
+@derive(std.Json)
+pub struct TagRequest {
+    pub name: str
+    pub at: str
+    @std.Json(omit_empty) pub note: Option<TagNote> = .None
+}
+
+/// A request to move a pointer to the revision `at` names, as a [[TagRequest]]'s, for `why`.
+@derive(std.Json)
+pub struct MoveRequest {
+    pub at: str
+    pub why: str
+}
+
+/// Who wrote a record, as the API shows it.
+@derive(std.Json, Eq, Show)
+pub struct Who {
+    pub actor: str
+    @std.Json(omit_empty) pub on_behalf_of: str = ""
+}
+
+/// An admin's deletion of a tag, as the API shows it.
+@derive(std.Json, Eq, Show)
+pub struct Deletion {
+    @std.Json(omit_empty) pub by: Option<Who> = .None
+    pub why: str
+}
+
+/// A tag as the API answers it. `git` is the id of the git object it mirrors as: an annotated
+/// tag object when it has a note, else the commit of its position.
+@derive(std.Json, Eq, Show)
+pub struct TagLine {
+    pub name: str
+    pub pos: u64
+    @std.Json(omit_empty) pub note: Option<TagNote> = .None
+    @std.Json(omit_empty) pub by: Option<Who> = .None
+    pub git: str
+    @std.Json(omit_empty) pub deleted: Option<Deletion> = .None
+}
+
+/// A pointer's move as the API answers it: to `pos`, from `from` (0 on its first move), who and why.
+@derive(std.Json, Eq, Show)
+pub struct MoveLine {
+    pub pos: u64
+    pub from: u64
+    @std.Json(omit_empty) pub by: Option<Who> = .None
+    pub why: str
+}
+
+/// The part of `p` the API shows.
+pub fn who(p: Option<Provenance>) -> Option<Who> {
+    match p {
+        .Some(v) => .Some(Who { actor: v.actor.clone(), on_behalf_of: v.on_behalf_of.clone() }),
+        .None => .None,
+    }
+}
+
+pub fn Moved.line(m: Moved) -> MoveLine { MoveLine { pos: m.pos, from: m.from, by: who(m.by), why: m.why.clone() } }
+
+/// The id of the git object tag `t` mirrors as when its position's commit is `commit`: an
+/// annotated tag object when it has a note, else `commit`, as a lightweight tag names it.
+/// `Invalid` only for a tag [[Names.check]] refuses.
+pub fn git_tag_oid(t: Tagged, commit: bloodline.git.Oid) -> bloodline.git.Oid fails { Invalid } {
+    let .Some(n) = t.note else { return commit }
+    let tag = bloodline.git.Tag { object: commit, kind: .Commit, name: t.name.clone(), tagger: git_person(n.tagger.name, n.tagger.time, n.tagger.tz), message: n.message.clone() }
+    bloodline.git.Oid.of(.Tag, tag.body()?)
+}
+
+/// Tag `t` as the API answers it, its git id from the mirror `m`. A tag reads see names a
+/// position reads see, so the mirror lacking it is damaged derived data.
+pub fn Repo.tag_line(r: Repo, mut m: GitMirror, t: Tagged) -> TagLine needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
+    let .Some(commit) = r.git_sha(mut m, t.pos)? else { fail Broken { kind: .CorruptDerived, detail: "the git mirror has no commit for main@${t.pos}" } }
+    let deleted: Option<Deletion> = match t.gone {
+        .Some(g) => .Some(Deletion { by: who(g.by), why: g.why.clone() }),
+        .None => .None,
+    }
+    TagLine { name: t.name.clone(), pos: t.pos, note: t.note.clone(), by: who(t.by), git: git_tag_oid(t, bloodline.git.Oid.parse(commit))?.hex(), deleted }
+}
