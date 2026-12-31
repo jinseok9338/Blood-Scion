@@ -263,6 +263,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
 pub fn server_said(status: u16, body: [u8]) -> str {
     let p = std.json.decode_bytes<bloodline.Problem>(body) ?? bloodline.Problem { error: "", why: "the server answered $status" }
     let said = if p.paths.is_empty() { p.why } else { "${p.why}: ${std.text.join(p.paths, ", ")}" }
+    if status == 503 && p.error == "unknown" { return "$said (your drafts are kept: run bl land again)" }
     if status == 409 && p.error == "conflict" { "$said (run bl rebase, fix them, then commit and land)" } else { said }
 }
 

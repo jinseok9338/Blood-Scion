@@ -39,8 +39,9 @@ pub layer Sender(token: str): http.Call needs { http.Client, std.sys.Clock } {
 
 /// How long to wait before sending again a request answered `status` with `Retry-After:
 /// retry_after`, or `.None` to keep the answer. The server answers 503 with `Retry-After` only to a
-/// request it did not run (its write queue or its connections are full), so sending it again cannot
-/// run it twice; any other answer, a 503 without `Retry-After` included, is kept.
+/// request it did not run (its write queue or its connections are full), or to a land whose outcome
+/// it does not know, which lands a draft at most once however often it is sent, so sending it again
+/// cannot run it twice; any other answer, a 503 without `Retry-After` included, is kept.
 pub fn wait_secs(status: u16, retry_after: Option<str>) -> Option<u64> ensures { w => w is .None || w is .Some(s) && s <= MAX_WAIT_SECS } {
     if status != 503 { return .None }
     let secs = http.parse_retry_after_secs(retry_after ?? return .None) ?? return .None

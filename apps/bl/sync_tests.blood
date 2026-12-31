@@ -72,3 +72,31 @@ test "log on the command line names the path, the limit and the working copy" {
     let bare = cli.parse<Command>(["log"])?
     assert bare is .Log { path, limit, dir } && path == "" && limit == 20 && dir == "."
 }
+
+test "a land the server answers unknown keeps the drafts, and land after a power cut and restart reports where they landed" {
+    for cut in 0..8u64 {
+        provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
+            let sent = {
+                provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+                    seed(bloodline.Api.Http.Client { base: "http://local" }, "f", "0")?
+                    clone(bloodline.Api.Http.Client { base: "http://local" }, "/w")?
+                    write("/w/f", "1")?
+                    let _ = commit("/w", "one", "ada", 1)?
+                    let sent = submit("/w")?[0].sent.clone()
+                    let _ = std.sim.Disk.run(.Cut { at: 2, before: true })?
+                    let said = try { let _ = land("/w")?; "" } catch { http.ClientError.Response { status, body, .. } => server_said(status, body), _ => ? }
+                    let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+                    assert said.ends_with("(your drafts are kept: run bl land again)")
+                    assert [d.sent.clone() for d in load_state("/w")?.drafts] == [sent.clone()]
+                    std.sim.Disk.crash(cut)
+                    sent
+                }
+            }
+            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+                let (landed, _) = land("/w")?
+                assert [l.draft.clone() for l in landed.landed] == [sent.clone()] && landed.landed[0].id == landed.head
+                assert load_state("/w")?.drafts.is_empty() && std.sys.Fs.read_text("/w/f")? == "1"
+            }
+        }
+    }
+}

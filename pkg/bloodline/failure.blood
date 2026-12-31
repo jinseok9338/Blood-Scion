@@ -44,7 +44,8 @@ pub fn NameConflict.problem(e: NameConflict) -> Problem {
     Problem { error: "taken", why, paths: [e.name.clone()] }
 }
 
-/// The log on disk cannot be trusted until a restart replays it, or a store did not answer. Answers 503.
+/// The log on disk cannot be trusted until a restart replays it, a store did not answer, or a
+/// landing was written but whether it stays on main is not known (`LandUnknown`). Answers 503.
 pub struct Broken {
     pub kind: Broken.Kind
     pub at: u64 = 0
@@ -53,7 +54,7 @@ pub struct Broken {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Broken.Kind { CorruptLog, CorruptRecord, WrongParent, WriteFailed, StoreFailed, CorruptDerived }
+pub enum Broken.Kind { CorruptLog, CorruptRecord, WrongParent, WriteFailed, StoreFailed, CorruptDerived, LandUnknown }
 
 /// A stored copy of blob `id` does not match its id, or the blob it is a delta from is gone: the
 /// server's storage is at fault, not the request. Answers 500.
@@ -121,6 +122,7 @@ pub fn Broken.problem(e: Broken) -> Problem {
         .WriteFailed => "a log write failed, restart the server",
         .StoreFailed => "a store did not answer, try again",
         .CorruptDerived => "derived data is damaged at byte ${e.at}, restart the server to rebuild it",
+        .LandUnknown => "the landing may or may not be on main: land the same draft again, which lands it at most once and answers where",
     }
-    Problem { error: "broken", why }
+    Problem { error: if e.kind == .LandUnknown { "unknown" } else { "broken" }, why }
 }
