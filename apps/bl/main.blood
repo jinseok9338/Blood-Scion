@@ -103,6 +103,15 @@ pub enum Command {
         @cli.Command(short: "C", help: "Working copy", default: ".")
         dir: str,
     },
+    /// Lands the first-parent history of the git repository `repo` on main of `server`, a changeset per commit. Run again, it goes on from where main ends.
+    Import {
+        @cli.Command(positional: true, help: "Folder of the git repository")
+        repo: str,
+        @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
+        server: str,
+        @cli.Command(help: "The commit whose first-parent history to import", default: "HEAD")
+        rev: str,
+    },
     /// Lists main's changesets, newest first, optionally only those touching one path.
     Log {
         @cli.Command(positional: true, help: "Only changes to this path", default: "")
@@ -115,8 +124,9 @@ pub enum Command {
 }
 
 pub fn run(cmd: Command)
-    needs { bloodline.Squeeze, http.Call, http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks }
+    needs { bloodline.Squeeze, http.Call, http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, std.sys.Process }
     fails {
+        NotImported,
         http.ClientError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, Refused, bloodline.Invalid,
         bloodline.Broken, bloodline.Damaged, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NotExported, http.RouteConflict, http.WorkerLimitExceeded, bloodline.server.BadConfig, bloodline.server.BadTokens, bloodline.server.Insecure,
     }
@@ -187,6 +197,15 @@ pub fn run(cmd: Command)
             let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
             for l in env_lines(api, name, at, why)? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
+        .Import { repo, server, rev } => {
+            let api = bloodline.Api.Http.Client { base: server.clone() }
+            let done = import_all(api, repo, rev, 1000)?
+            let tip = if done.last.is_empty() { "main is empty: $rev has no commits" }
+                else if done.same { "the git mirror gives each the id it has in $repo, up to ${done.last}" }
+                else if done.diverged.is_empty() { "the git mirror gave an earlier import's commits other ids, so these too get new ones; each keeps its id in its git origin" }
+                else { "the git mirror gives each the id it has in $repo up to before ${done.diverged}, then new ones: ${done.why}. Each keeps its id in its git origin" }
+            std.sys.Stdio.write_out(std.bytes.of_str("imported ${done.commits} commits; $tip\n"))?
+        },
         .Log { path, limit, dir } => {
             let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
             for l in api.log(if path.is_empty() { .None } else { .Some(path.clone()) }, .Some(limit))? {
@@ -228,6 +247,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         bloodline.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("bl: $dir is already served by another process"); 1 },
         bloodline.Unsupported { found, supported } => { std.sys.Stdio.eprintln("bl: ${bloodline.Unsupported { found, supported }.why()}"); 1 },
         std.os.Errno { .. } => { std.sys.Stdio.eprintln("bl: the system gave no random bytes"); 1 },
+        NotImported { kind, commit, detail } => { std.sys.Stdio.eprintln("bl: ${NotImported { kind, commit, detail }.why()}"); 1 },
         bloodline.NotExported { sha } => { std.sys.Stdio.eprintln("bl: the export's refs/heads/main ($sha) is no commit of this repository"); 1 },
         bloodline.server.BadTokens { line } => { std.sys.Stdio.eprintln("bl: BLOODLINE_TOKENS_FILE line $line is not `<sha256 hex> <read|write|admin> <name> <expires, unix seconds>`"); 1 },
         bloodline.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("bl: $setting $why"); 1 },

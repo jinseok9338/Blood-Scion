@@ -1,0 +1,134 @@
+/// `bl import`: puts the first-parent history of a local git repository on main, a changeset per
+/// commit, and goes on from where main ends when run again.
+namespace bl
+
+/// What one [[import]] did: how many commits it put on main and the git commit main now ends at.
+/// `same` while the git mirror gives every imported commit its original id. `diverged` is the
+/// first commit of this import that it does not, and `why` says what the mirror writes otherwise.
+@derive(Eq, Show)
+pub struct Imported {
+    pub commits: u64
+    pub last: str
+    pub same: bool = true
+    pub diverged: str = ""
+    pub why: str = ""
+}
+
+/// Why the mirror gives commit `r`, read from `body`, another id: it keeps only the first parent
+/// of a merge, writes the headers again from what it keeps, and writes trees in today's modes.
+priv fn why_other(r: bloodline.git.Read, body: [u8]) -> str {
+    if r.commit.parents.len() > 1 { "a merge, and the mirror keeps only its first parent" }
+    else if !r.exact(body) { "its header is written in a way the mirror does not repeat" }
+    else { "its tree is written in a way the mirror does not repeat, such as an old file mode like 100664" }
+}
+
+/// The git commit main's head was imported from, "" when main is empty.
+priv fn imported_tip(api: bloodline.Api.Http.Client) -> str needs { http.Call } fails { http.ClientError, NotImported } {
+    let lines = api.log(.None, .Some(1))?
+    if lines.is_empty() { return "" }
+    let .Some(g) = lines[0].git.clone() else { fail NotImported { kind: .OtherHistory, detail: "main's head ${short(lines[0].id)} was not imported from git" } }
+    g.sha
+}
+
+/// Main's files by path, each with its blob: what the next changes upload against.
+priv fn main_blobs(api: bloodline.Api.Http.Client, head: str) -> Map<str, str> needs { http.Call } fails { http.ClientError, Refused } {
+    let out: Map<str, str> = Map.new()
+    if head.is_empty() { return out }
+    for f in listed(api, head)? { out.insert(f.path.clone(), f.blob.clone()) }
+    out
+}
+
+/// The changes `diffs` of commit `sha` make, each new file's bytes read from `objects` and
+/// uploaded against the blob its path had. `files` follows each path to its blob.
+priv fn changes_of(api: bloodline.Api.Http.Client, mut objects: GitPipe, mut files: Map<str, str>, sha: str, diffs: [GitDiff]) -> Vec<bloodline.Change>
+    needs { http.Call }
+    fails { http.ClientError, std.sys.IoError, NotImported }
+{
+    let out: Vec<bloodline.Change> = []
+    for d in diffs {
+        let path = std.bytes.to_str(d.path) catch { std.Malformed { .. } => fail NotImported { kind: .Unfit, commit: sha.clone(), detail: "a path is not UTF-8: ${std.text.from_utf8_lossy(d.path)}" } }
+        if d.mode == "000000" || d.mode == "160000" {
+            files.remove(path)
+            out.push(bloodline.Change { path: path.clone(), kind: if d.mode == "160000" { .Some(.Gitlink { commit: d.now.clone() }) } else { .None } })
+            continue
+        }
+        let base = files.get_cloned(path)
+        let blob = if d.was == d.now && base is .Some(b) { b.clone() } else {
+            let bytes = objects.object(d.now, "blob")? ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "git cat-file gave no blob ${d.now}" }
+            if bytes.len() > bloodline.MAX_BLOB { fail NotImported { kind: .Unfit, commit: sha.clone(), detail: "$path is over ${bloodline.MAX_BLOB} bytes" } }
+            bloodline.send_blob(api, bytes, base)?
+        }
+        files.insert(path.clone(), blob.clone())
+        out.push(bloodline.Change { path, blob, exec: d.mode == "100755", kind: if d.mode == "120000" { .Some(.Symlink) } else { .None } })
+    }
+    out
+}
+
+/// Lands, oldest first, at most `limit` first-parent commits of `rev` in the git repository at
+/// `repo` that main does not hold yet: after the commit main's head was imported from, or all of
+/// them when main is empty. Refused when main holds anything else. Reads git a commit at a time,
+/// so memory follows one commit and main's file list, not the history.
+pub fn import(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64) -> Imported
+    needs { http.Call, std.sys.Process }
+    fails { http.ClientError, std.sys.IoError, NotImported, Refused }
+    requires limit >= 1
+{
+    let head = api.head()?
+    let after = if head.is_empty() { "" } else { imported_tip(api)? }
+    let files = main_blobs(api, head)?
+    let args: Vec<str> = ["rev-list", "--first-parent", "--reverse", rev.clone()]
+    if !after.is_empty() { args.push("^$after") }
+    if !git_has(repo, "$rev^{commit}")? { fail NotImported { kind: .GitFailed, detail: "$repo has no commit $rev" } }
+    if !after.is_empty() && !git_has(repo, "$after^{commit}")? { fail NotImported { kind: .OtherHistory, detail: "main ends at commit $after, which $repo does not have" } }
+    let commits = GitPipe.start(repo, args, false)?
+    defer { let _ = try GitPipe.close(move commits) }
+    let objects = GitPipe.start(repo, ["cat-file", "--batch"], true)?
+    defer { let _ = try GitPipe.close(move objects) }
+    let out = Imported { commits: 0, last: after.clone(), same: after.is_empty() || mirrored_as_is(api, after)? }
+    let parent = head.clone()
+    while out.commits < limit {
+        let .Some(sha) = commits.line()? else { break }
+        let body = objects.object(sha, "commit")? ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "git cat-file gave no commit" }
+        let r = bloodline.git.read_commit(body) ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "not a commit object" }
+        let first = if r.commit.parents.is_empty() { "" } else { r.commit.parents[0].hex() }
+        if first != out.last { fail NotImported { kind: .OtherHistory, commit: sha.clone(), detail: "main ends at ${if out.last.is_empty() { "no commit" } else { out.last.clone() }}" } }
+        let diffs = git_diff(repo, first, sha)? ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "git diff-tree failed" }
+        let set = imported_set(r.clone(), sha, parent, changes_of(api, mut objects, mut files, sha, diffs)?)?
+        parent = api.land(api.commit(set, .None)?, .None)?.head
+        if out.same && !mirrored_as_is(api, sha)? {
+            out.same = false
+            out.diverged = sha.clone()
+            out.why = why_other(r, body)
+        }
+        out.commits += 1
+        out.last = sha.clone()
+    }
+    out
+}
+
+/// [[import]] `step` commits at a time until none is left, saying on stderr how far it got.
+pub fn import_all(api: bloodline.Api.Http.Client, repo: str, rev: str, step: u64) -> Imported
+    needs { http.Call, std.sys.Process, std.sys.Stdio }
+    fails { http.ClientError, std.sys.IoError, NotImported, Refused }
+    requires step >= 1
+{
+    let total = Imported { commits: 0, last: "" }
+    loop {
+        let got = import(api, repo, rev, step)?
+        if total.diverged.is_empty() { total.diverged = got.diverged.clone(); total.why = got.why.clone() }
+        total.commits += got.commits
+        total.same = got.same
+        total.last = got.last.clone()
+        if got.commits > 0 { std.sys.Stdio.eprintln("bl import: ${total.commits} commits landed, main is at git commit ${short(got.last)}") }
+        if got.commits < step { return total }
+    }
+}
+
+/// Whether the git mirror holds commit `sha` itself: then main's history up to it has the same
+/// git ids as the repository it was imported from.
+pub fn mirrored_as_is(api: bloodline.Api.Http.Client, sha: str) -> bool needs { http.Call } fails { http.ClientError } {
+    try { let _ = api.git_main(sha)?; true } catch {
+        http.ClientError.Response { status, method, url, body, headers, kind } => if status == 404 { false } else { fail http.ClientError.Response { status, method, url, body, headers, kind } },
+        _ => ?,
+    }
+}
