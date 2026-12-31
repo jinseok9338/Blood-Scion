@@ -1,0 +1,63 @@
+namespace bloodline
+
+priv fn text_oid(s: str) -> bloodline.git.Oid { bloodline.git.Oid.of(.Blob, std.bytes.of_str(s)) }
+
+test "an object put twice is stored once and reads back as its kind and body" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let g = GitStore.open(writable("/r")?, 0)?
+        defer GitStore.close(move g)
+        let body = std.bytes.of_str("hello\n")
+        let id = g.put(.Blob, body, 0)?
+        let end = g.end()
+        assert g.put(.Blob, body, 0)? == id && g.end() == end
+        assert id.hex() == "ce013625030ba8dba906f756967f9e9ca394464a"
+        assert g.get(id)? == .Some((bloodline.git.Kind.Blob, body))
+        assert g.get(text_oid("other"))?.is_none()
+    }
+}
+
+test "objects past a cut are not found though the table still names them, and are written again" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let g = GitStore.open(writable("/r")?, 0)?
+        defer GitStore.close(move g)
+        let a = g.put(.Blob, std.bytes.of_str("a"), 0)?
+        let end = g.end()
+        let b = g.put(.Blob, std.bytes.of_str("b"), 0)?
+        g.cut(end)?
+        assert g.find(b)?.is_none() && g.find(a)?.is_some()
+        let c = g.put(.Blob, std.bytes.of_str("c"), 0)?
+        assert g.find(b)?.is_none() && g.find(c)? == .Some((end, 0))
+        assert g.put(.Blob, std.bytes.of_str("b"), 0)? == b && g.get(b)?.is_some()
+    }
+}
+
+test "objects outlive a reopen, and files of another generation or with a damaged head start over" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let held = writable("/r")?
+        let id = {
+            let g = GitStore.open(held, 0)?
+            defer GitStore.close(move g)
+            g.put(.Blob, std.bytes.of_str("kept"), 0)?
+        }
+        for (gen, damage, found) in [(0u64, false, true), (1, false, false), (0, false, true), (0, true, false)] {
+            if damage { std.sys.Fs.write("/r/git.0.objects", std.bytes.of_str("not a head at all, longer than one"))? }
+            let g = GitStore.open(held, gen)?
+            defer GitStore.close(move g)
+            assert g.find(id)?.is_some() == found
+            assert found || g.end() == GIT_HEAD
+        }
+    }
+}
+
+test "an object whose stored bytes changed is damaged, not read" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let g = GitStore.open(writable("/r")?, 0)?
+        defer GitStore.close(move g)
+        let id = g.put(.Blob, std.bytes.of_str("abc"), 0)?
+        let fd = std.sys.Fs.open("/r/git.0.objects", std.sys.OpenHow.ReadWrite)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, GIT_HEAD + GIT_RECORD, std.bytes.of_str("x"))?
+        let got: Option<Option<(bloodline.git.Kind, Vec<u8>)>> = try { .Some(g.get(id)?) } catch { Broken { kind: .CorruptDerived, .. } => .None, _ => ? }
+        assert got.is_none()
+    }
+}

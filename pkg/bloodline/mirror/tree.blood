@@ -1,0 +1,72 @@
+/// Git trees grown from the tree before them: only the trees on the way to a changed path are
+/// written again, every other subtree is named by the id it already had.
+namespace bloodline
+
+/// What one main position does to a path in git: the entry it puts there, or none to remove it.
+pub struct GitPut {
+    pub path: str
+    pub entry: Option<(bloodline.git.Mode, bloodline.git.Oid)>
+}
+
+/// Whether the paths of `puts` rise strictly, so each is put once and a directory's puts are
+/// next to each other.
+pub fn puts_in_order(puts: [GitPut]) -> bool {
+    for i in 1..puts.len() { if !sorts_before(puts[i - 1].path, puts[i].path) { return false } }
+    true
+}
+
+/// The entries of tree `id`; a stored object that is not a tree is damaged.
+pub fn GitStore.tree_of(g: GitStore, id: bloodline.git.Oid) -> Vec<bloodline.git.Entry> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let .Some((k, body)) = g.get(id)? else { fail Broken { kind: .CorruptDerived, detail: "git tree ${id.hex()} is not stored" } }
+    if k != .Tree { fail Broken { kind: .CorruptDerived, detail: "git object ${id.hex()} is not a tree" } }
+    bloodline.git.entries(body) ?? fail Broken { kind: .CorruptDerived, detail: "git tree ${id.hex()}" }
+}
+
+/// Writes the trees `puts` make of the tree `top` (none for the empty tree) and answers the new
+/// top: the empty tree when nothing is left.
+pub fn GitStore.grow(mut g: GitStore, top: Option<bloodline.git.Oid>, puts: [GitPut]) -> bloodline.git.Oid needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires puts_in_order(puts) {
+    match g.grow_dir(top, puts, 0)? {
+        .Some(id) => id,
+        .None => g.put(.Tree, [], 0)?,
+    }
+}
+
+/// Whether `q` lies under the directory `p[0..slash]`.
+priv fn lies_under(q: str, p: str, slash: u64) -> bool { q.len() > slash && q.byte(slash) == '/' && q[0..slash] == p[0..slash] }
+
+/// The directory `name` among `entries`, if there is one.
+priv fn dir_named(entries: [bloodline.git.Entry], name: str) -> Option<bloodline.git.Oid> {
+    for e in entries { if e.mode == .Dir && e.name == name { return .Some(e.id) } }
+    .None
+}
+
+/// The tree `puts`, all under the directory their first `from` bytes name, make of the tree `at`
+/// of that directory; `.None` when it is left empty, as git keeps no empty directory.
+priv fn GitStore.grow_dir(mut g: GitStore, at: Option<bloodline.git.Oid>, puts: [GitPut], from: u64) -> Option<bloodline.git.Oid> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let kept: Vec<bloodline.git.Entry> = if at is .Some(id) { g.tree_of(id)? } else { [] }
+    let out: Vec<bloodline.git.Entry> = []
+    let touched: Set<str> = Set.new()
+    let i: u64 = 0
+    while i < puts.len() {
+        let p = puts[i].path.clone()
+        let slash = from
+        while slash < p.len() && p.byte(slash) != '/' { slash += 1 }
+        let name = p[from..slash].clone()
+        let _ = touched.insert(name.clone())
+        if slash == p.len() {
+            if puts[i].entry is .Some((mode, id)) { out.push(bloodline.git.Entry { mode, name, id }) }
+            i += 1
+            continue
+        }
+        let j = i + 1
+        while j < puts.len() && lies_under(puts[j].path, p, slash) { j += 1 }
+        if g.grow_dir(dir_named(kept, name), puts[i..j], slash + 1)? is .Some(id) { out.push(bloodline.git.Entry { mode: .Dir, name, id }) }
+        i = j
+    }
+    for e in kept { if !touched.contains(e.name) { out.push(e.clone()) } }
+    if out.is_empty() { return .None }
+    let body = bloodline.git.tree(out) catch {
+        Invalid { paths, .. } => fail Broken { kind: .CorruptLog, detail: "main holds what no git tree can: ${std.text.join(paths, " ")}" },
+    }
+    .Some(g.put(.Tree, body, 0)?)
+}

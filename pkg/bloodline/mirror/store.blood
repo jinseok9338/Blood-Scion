@@ -1,0 +1,140 @@
+/// The git trees and commits the mirror derives from main, appended to one file of the
+/// repository and found by id through a table beside it. Both are derived data, named by the
+/// generation they were derived under: whatever a cut or damage loses is derived again from main.
+namespace bloodline
+
+/// Raise it whenever objects are written differently: files of another version start over.
+pub const GIT_VERSION: u64 = 1
+/// Bytes before the first object: a magic, [[GIT_VERSION]] and the generation.
+pub const GIT_HEAD: u64 = 24
+/// Bytes before an object's body: its id, its kind and the body's length.
+pub const GIT_RECORD: u64 = 25
+priv const GIT_MAGIC: str = "SCNGITO1"
+
+/// The open object file of generation `gen` and its table from object id (20 bytes, then 12
+/// zero bytes) to where the object starts and, for a commit, its main position (0 for a tree).
+pub linear struct GitStore {
+    priv held: bloodline.held.Writable
+    priv fd: std.os.Fd
+    priv ids: bloodline.table.IdTable
+    priv gen: u64
+    priv end: u64
+}
+
+/// The name both files of generation `gen` start with.
+pub fn git_files(gen: u64) -> str { "git.$gen" }
+
+priv fn git_head(gen: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(GIT_HEAD)
+    out.push_str(GIT_MAGIC)
+    out.push_u64_le(GIT_VERSION)
+    out.push_u64_le(gen)
+    out
+}
+
+priv fn open_git_ids(held: bloodline.held.Writable, name: str, fresh: bool) -> bloodline.table.IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } ensures { t => t.width() == 16 } {
+    try { if fresh { bloodline.table.IdTable.make(held, name, 16)? } else { bloodline.table.IdTable.open(held, name, 16)? } } catch {
+        bloodline.table.Corrupt { .. } => {
+            try { bloodline.table.IdTable.make(held, name, 16)? } catch {
+                bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: name.clone() },
+                _ => ?,
+            }
+        },
+        _ => ?,
+    }
+}
+
+/// Opens the objects of generation `gen` in the repository `held` is the lock of. Files of another
+/// version or generation, or a table that does not read, start over empty.
+pub fn GitStore.open(held: bloodline.held.Writable, gen: u64) -> GitStore needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } ensures { g => g.end() >= GIT_HEAD } {
+    let base = std.path.join(held.dir(), git_files(gen))
+    let fd = std.sys.Fs.open("$base.objects", std.sys.OpenHow.ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let whole = size >= GIT_HEAD && std.sys.Fs.read_exact_at(fd, 0, GIT_HEAD)? == git_head(gen).view_of().to_vec()
+    if !whole {
+        held.cut(fd, 0)?
+        let _ = write_all_at(fd, 0, git_head(gen).view_of())?
+    }
+    let ids = open_git_ids(held, "${git_files(gen)}.ids", !whole)?
+    GitStore { held: held.again(), fd: move fd, ids: move ids, gen, end: if whole { size } else { GIT_HEAD } }
+}
+
+pub fn GitStore.close(move g: GitStore) needs { std.sys.Fs } {
+    let GitStore { fd, ids, .. } = move g
+    std.sys.Fs.close_quiet(move fd)
+    bloodline.table.IdTable.close(move ids)
+}
+
+/// Where the next object goes.
+pub fn GitStore.end(g: GitStore) -> u64 { g.end }
+
+/// Keeps the objects before `end`, the end a checkpoint saved: the rest is derived again.
+pub fn GitStore.cut(mut g: GitStore, end: u64) needs { std.sys.Fs } fails { std.sys.IoError } requires end >= GIT_HEAD && end <= g.end() ensures { _ => g.end() == end } {
+    if end < g.end { g.held.cut(g.fd, end)? }
+    g.end = end
+}
+
+priv fn git_key(id: bloodline.git.Oid) -> Vec<u8> ensures { k => k.len() == 32 } {
+    let b = std.bytes.Bytes.with_capacity(32)
+    id.push_raw(mut b)
+    b.push_bytes([0u8 for _ in 0..12])
+    b.into_vec()
+}
+
+priv fn kind_byte(k: bloodline.git.Kind) -> u8 { match k { .Blob => 1, .Tree => 2, .Commit => 3, .Tag => 4 } }
+
+priv fn kind_of(b: u8) -> Option<bloodline.git.Kind> {
+    for k in [bloodline.git.Kind.Blob, .Tree, .Commit, .Tag] { if kind_byte(k) == b { return .Some(k) } }
+    .None
+}
+
+/// Where object `id` starts and the main position kept with it, when the table names a whole
+/// record of it before the end. A name the table kept past a cut is not one.
+pub fn GitStore.find(g: GitStore, id: bloodline.git.Oid) -> Option<(u64, u64)> needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => (r ?? (GIT_HEAD, 0)).0 >= GIT_HEAD } {
+    let row = g.ids.get(git_key(id)) catch {
+        bloodline.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+        _ => ?,
+    }
+    let .Some(v) = row else { return .None }
+    let at = std.bytes.load_u64_le(v, 0)
+    if at < GIT_HEAD || at > g.end || g.end - at < GIT_RECORD { return .None }
+    let head = std.sys.Fs.read_exact_at(g.fd, at, GIT_RECORD)?
+    if head[0..20] != git_key(id)[0..20] || g.end - at - GIT_RECORD < std.bytes.load_u32_le(head, 21).to_u64() { return .None }
+    .Some((at, std.bytes.load_u64_le(v, 8)))
+}
+
+/// The kind and body of object `id`, checked against its id; `.None` when the store lacks it.
+pub fn GitStore.get(g: GitStore, id: bloodline.git.Oid) -> Option<(bloodline.git.Kind, Vec<u8>)> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let .Some((at, _)) = g.find(id)? else { return .None }
+    let head = std.sys.Fs.read_exact_at(g.fd, at, GIT_RECORD)?
+    let body = std.sys.Fs.read_exact_at(g.fd, at + GIT_RECORD, std.bytes.load_u32_le(head, 21).to_u64())?
+    let .Some(k) = kind_of(head[20]) else { fail Broken { kind: .CorruptDerived, at, detail: "git object kind" } }
+    if bloodline.git.Oid.of(k, body) != id { fail Broken { kind: .CorruptDerived, at, detail: "git object ${id.hex()}" } }
+    .Some((k, body))
+}
+
+/// Stores the object of kind `k` with body `body` unless it is stored, keeping `pos` with it when
+/// it is not 0, and answers its id.
+pub fn GitStore.put(mut g: GitStore, k: bloodline.git.Kind, body: [u8], pos: u64) -> bloodline.git.Oid needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let id = bloodline.git.Oid.of(k, body)
+    let found = g.find(id)?
+    let at = if found is .Some((was, _)) { was } else { g.end }
+    if found is .Some((_, p)) && (p == pos || pos == 0) { return id }
+    if found.is_none() {
+        let rec = std.bytes.Bytes.with_capacity(GIT_RECORD + body.len())
+        id.push_raw(mut rec)
+        rec.push_byte(kind_byte(k))
+        rec.push_u32_le(body.len().to_u32())
+        rec.push_bytes(body)
+        g.end += write_all_at(g.fd, at, rec.view_of())?
+    }
+    let val = std.bytes.Bytes.with_capacity(16)
+    val.push_u64_le(at)
+    val.push_u64_le(pos)
+    g.ids.put(git_key(id), val.view_of()) catch {
+        bloodline.table.Corrupt { at: where, name } => fail Broken { kind: .CorruptDerived, at: where, detail: name },
+        _ => ?,
+    }
+    id
+}
