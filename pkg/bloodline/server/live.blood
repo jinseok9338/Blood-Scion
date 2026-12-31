@@ -4,12 +4,13 @@ namespace bloodline.server
 pub const LOG_LIMIT: u64 = 100
 
 /// Serves the repository in `dir`, which only this process may open, over the API and git's read protocol.
-pub layer Live(dir: str): bloodline.Api, GitRead needs { bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+pub layer Live(dir: str): bloodline.Api, GitRead, Exporter needs { bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
     let repo: bloodline.Repo = bloodline.Repo.open(dir)?
     defer bloodline.Repo.close(move repo)
     let git: Mutex<bloodline.GitMirror> = open_mirror(repo)?
     defer close_mirror(move git)
     let packs: Mutex<Map<u64, bloodline.PackSend>> = Mutex.new(Map.new())
+    let exporting: Mutex<Option<bloodline.PackRun>> = Mutex.new(.None)
 
     fn head() -> str fails { http.Answered } {
         fresh(repo, "head")?
@@ -199,6 +200,8 @@ pub layer Live(dir: str): bloodline.Api, GitRead needs { bloodline.Squeeze, std.
     fn pull(flight: u64, mut out: std.bytes.Bytes) -> bool { git_pull_answer(repo, git, packs, flight, mut out) }
 
     fn forget(flight: u64) { let _ = packs.with { mut p => p.remove(flight) } }
+
+    fn export_step(lag: u64) -> ExportTurn { export_turn(repo, git, exporting, lag) }
 }
 
 /// The git mirror of `repo`, for one request at a time.

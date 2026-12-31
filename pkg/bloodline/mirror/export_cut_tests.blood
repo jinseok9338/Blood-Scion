@@ -24,8 +24,9 @@ priv fn export_whole(m: GitMirror) -> bool needs { std.sys.Fs } fails { std.sys.
 /// export writes more than one pack.
 priv const SWEEP_OBJECTS: u64 = 4
 
-/// Lands the steps and exports twice, after the second step and after the fourth, then checks
-/// what a reboot finds and that exporting again reaches main.
+/// Lands the steps and exports twice, after the second step and after the fourth, the second time
+/// in a server's bounded steps, one mirrored position and two objects of a pack at a time; then
+/// checks what a reboot finds and that exporting again reaches main.
 priv layer ExportSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
     fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/r")? }
     fn run() fails { std.sys.IoError } {
@@ -37,7 +38,8 @@ priv layer ExportSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.
             for i in 0..2u64 { land_step(r, i)? }
             let _ = r.export_git(mut m, "/x", SWEEP_OBJECTS)?
             for i in 2..4u64 { land_step(r, i)? }
-            let _ = r.export_git(mut m, "/x", SWEEP_OBJECTS)?
+            let run: Option<PackRun> = .None
+            while r.export_step(mut m, mut run, "/x", 1, SWEEP_OBJECTS, 1, 2)? != .Idle {}
         } catch {
             Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | NotExported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
             _ => ?,
@@ -61,7 +63,7 @@ priv layer ExportSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.
     }
 }
 
-test "a power cut at any disk operation while exporting in several packs leaves main naming a commit whose packs are whole and disjoint, and the next export reaches main" {
+test "a power cut at any disk operation while exporting in several packs, at once or in a server's steps, leaves main naming a commit whose packs are whole and disjoint, and the next export reaches main" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, ExportSweep } {
         let s = std.sim.sim_fs_cut_sweep()?
         assert s.edges > 10

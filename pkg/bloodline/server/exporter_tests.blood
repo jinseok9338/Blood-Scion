@@ -1,0 +1,41 @@
+namespace bloodline.server
+
+test "the server's export steps do nothing until main is lag positions ahead, then bring the export to main and log the pack" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let _ = land_paths(api, ["a", "b/c"])?
+        assert Exporter.export_step(2) == .Idle
+        let _ = land_paths(api, ["b/d"])?
+        let turns: Vec<ExportTurn> = []
+        while turns.is_empty() || turns[turns.len() - 1] != .Idle { turns.push(Exporter.export_step(2)) }
+        assert turns.len() >= 4 && turns[0..turns.len() - 1].to_vec().all { t => t == .Again }
+        assert std.sys.Fs.read_text("/r/git.export/refs/heads/main")? == "${api.git_sha(2)?}\n"
+        let logged = [e.detail.clone() for e in Audit.recorded() if e.event == "exported" && e.route == "git_export"]
+        assert logged.len() == 1 && logged[0].starts_with("main@0..2: ")
+    }
+}
+
+/// An exporter whose first two steps work and the rest find nothing, counting them in `calls`
+/// and opening `third` at the third.
+priv layer TwoSteps(calls: std.sync.Shared<Mutex<u64>>, third: std.sync.Shared<std.sync.Latch>): Exporter {
+    fn export_step(_lag: u64) -> ExportTurn {
+        let n = std.sync.Shared.with_mutex(calls, { mut c => { c += 1; c } })
+        if n == 3 { std.sync.Shared.with(third, { l => l.count_down() }) }
+        if n <= 2 { .Again } else { .Idle }
+    }
+}
+
+test "the exporter takes steps back to back while they work, waits after one that finds nothing, and stops at once when cancelled" {
+    let calls = std.sync.Shared.new_mutex(0u64)
+    defer std.sync.Shared.release_mutex(move calls)
+    let third = std.sync.Shared.new(std.sync.Latch.new(1))
+    defer std.sync.Shared.release(move third)
+    provide { std.tasks.PoolTasks, TwoSteps(calls, third) } {
+        scope {
+            let task = fork { keep_exporting(1) }
+            defer std.tasks.Task.cancel(move task)
+            assert std.sync.Shared.with(third, { l => l.wait_timeout(std.time.seconds(30)) })
+        }
+    }
+    assert std.sync.Shared.with_mutex(calls, { mut c => c }) == 3
+}
