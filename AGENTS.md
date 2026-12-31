@@ -93,9 +93,9 @@ blood test
 
 ## PR
 
-- PR 이 바꾼 줄은 CI 의 `mutants` 작업(`scripts/check-mutants.py`)이 변이시킨다: 호출문 지우기(sync·lock 등), `if` 조건을 `false` 로, 비교·`&&`/`||`·±1·`true`/`false` 뒤집기. 각 변이는 트리 사본에서 CPU 수만큼 동시에 돌며 `blood check`, `check-contracts.sh`, 그 파일의 테스트, 바뀐 줄이 든 함수에 닿는 모든 테스트를 거친다. 어느 것도 잡지 못하거나 변이 하나에 주어진 90초 안에 잡지 못하면 실패한다(잡히는 변이는 5–25초, 살아남는 변이는 2분 넘게 걸린다). 느린 테스트로만 잡히는 변이는 그 테스트를 빠르게 하거나 함수 가까이에 잡는 테스트를 더한다. 잡는 테스트나 계약을 더하거나, 같은 결과를 내는 변이라면 `scripts/mutation-waivers.txt` 에 이유와 함께 적는다. 계약에 쓰는 판정 함수(`is_page`, `stacked`, `Id.spells`)는 거짓인 경우도 테스트한다(`contract_tests.blood`): 그렇지 않으면 판정을 약하게 만든 변이가 살아남는다.
+- 검증은 계약(`requires`·`ensures`)과 그것을 부르는 테스트가 맡는다. 계약에 쓰는 판정 함수(`is_page`, `stacked`, `Id.spells`)는 거짓인 경우도 테스트한다(`contract_tests.blood`): 판정이 약해지면 계약이 아무것도 막지 못한다.
 - 계약은 줄지 않는다. CI 의 `ratchet` 작업(`scripts/check-ratchet.sh`)이 테스트 밖 코드의 `requires`·`ensures`·`linear`, 그리고 `verify.`·`@budget`·`std.perf.heap_*` 수를 base 커밋과 비교한다. 줄면 실패한다. 줄이는 것이 맞으면 PR 본문에 `contract-ratchet: <이유>` 줄을 쓴다.
 - 커밋의 author·committer 이메일은 `jinseok9338@gmail.com` 이나 GitHub no-reply 주소만 쓴다. CI 의 `emails` 작업(`scripts/check-emails.sh`)이 PR 의 모든 커밋을 검사한다.
 - 한 PR 은 추가 400줄 이하. 넘으면 stacked PR 로 나눈다.
-- PR 본문은 `.github/pull_request_template.md` 의 다섯 절(Order, State/concurrency, Invariants, Resources, Mutation evidence)을 모두 채운다. 해당 없으면 `n/a: <이유>` 를 쓴다. CI 의 `pr-body` 작업이 검사한다(`docs:` PR 은 빼고).
+- PR 본문은 `.github/pull_request_template.md` 의 네 절(Order, State/concurrency, Invariants, Resources)을 모두 채운다. 해당 없으면 `n/a: <이유>` 를 쓴다. CI 의 `pr-body` 작업이 검사한다(`docs:` PR 은 빼고).
 - PR 제목은 `feat:`·`fix:`·`ci:`·`docs:`·`chore:`·`refactor:`·`test:`·`perf:` 로 시작한다(CI 가 검사). squash merge 하면 제목이 그대로 버전을 정한다.

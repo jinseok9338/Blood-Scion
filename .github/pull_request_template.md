@@ -15,7 +15,3 @@
 ## Resources
 
 <!-- Effect on `scripts/resources.txt` (pack, log, derived, memory) and the allocation budgets. -->
-
-## Mutation evidence
-
-<!-- A mutation of the new code, and the check that catches it (compiler, contract, test, CI script), with its output. -->

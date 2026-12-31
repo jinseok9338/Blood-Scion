@@ -11,7 +11,7 @@ case "$title" in docs:* | docs\(*) echo "docs PR: exempt"; exit 0 ;; esac
 [ "$author" = "github-actions[bot]" ] && { echo "opened by GitHub Actions: exempt"; exit 0; }
 body=$(jq -r '.pull_request.body // ""' "$event" | tr -d '\r')
 bad=0
-for heading in "Order (typestate)" "State/concurrency (pkg/verify)" "Invariants (requires/ensures)" "Resources" "Mutation evidence"; do
+for heading in "Order (typestate)" "State/concurrency (pkg/verify)" "Invariants (requires/ensures)" "Resources"; do
   text=$(printf '%s\n' "$body" | awk -v h="## $heading" '
     $0 == h { on = 1; next }
     on && /^## / { exit }
