@@ -1,0 +1,104 @@
+namespace bloodline
+
+/// The levels of the runs the cover at `top` names, oldest first.
+priv fn levels_of(mut d: Derived, top: u64) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    match d.get(top)? {
+        .Cover { levels, .. } => levels,
+        _ => [99],
+    }
+}
+
+priv fn put_at(pos: u64, path: str) -> Edit { Edit { pos, change: Change { path: path.clone(), blob: hex_id(std.bytes.of_str("$pos $path")) } } }
+
+test "runs of one level merge into one run a level up, and every older cover reads as it did" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        let d = Derived.open(writable("/d")?, 1)?
+        defer Derived.close(move d)
+        let tops: Vec<u64> = [0]
+        for pos in 1u64..MERGE_RUNS * MERGE_RUNS + 2 {
+            let edits: Vec<Edit> = [put_at(pos, "p$pos"), put_at(pos, "shared")]
+            if pos % 5 == 0 { edits.push(Edit { pos, change: Change { path: "p${pos - 1}" } }) }
+            tops.push(d.grow(tops[tops.len() - 1], edits)?)
+        }
+        assert levels_of(mut d, tops[MERGE_RUNS - 1])? == [0u64 for _ in 0..MERGE_RUNS - 1]
+        assert levels_of(mut d, tops[MERGE_RUNS])? == [1u64]
+        assert levels_of(mut d, tops[MERGE_RUNS * MERGE_RUNS])? == [2u64]
+        assert levels_of(mut d, tops[MERGE_RUNS * MERGE_RUNS + 1])? == [2u64, 0]
+        for j in 1..tops.len() {
+            assert d.file(tops[j], "shared")? == .Some(File { path: "shared", blob: hex_id(std.bytes.of_str("$j shared")) })
+            let want: Vec<str> = []
+            for pos in 1..j + 1 { if !(pos + 1 <= j && (pos + 1) % 5 == 0) { want.push("p$pos") } }
+            want.sort()
+            want.push("shared")
+            assert [f.path.clone() for f in d.list(tops[j], "", "", std.u64.MAX)?] == want
+        }
+        assert d.changed(tops[tops.len() - 1], "shared", 3)? == [MERGE_RUNS * MERGE_RUNS + 1, MERGE_RUNS * MERGE_RUNS, MERGE_RUNS * MERGE_RUNS - 1]
+    }
+}
+
+test "a listing in pages over runs of several levels gives each live path once, in order" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        let d = Derived.open(writable("/d")?, 1)?
+        defer Derived.close(move d)
+        let top: u64 = 0
+        for pos in 1u64..20 { top = d.grow(top, [put_at(pos, "d/f${1000 + (pos * 37) % 41}"), put_at(pos, "d/g${1000 + pos}")])? }
+        let all = d.list(top, "d", "", std.u64.MAX)?
+        assert all.len() == 19 + 19
+        for limit in [1u64, 3, 16, 17, 20, 37] {
+            let paged: Vec<File> = []
+            let after = ""
+            loop {
+                let page = d.list(top, "d", after, limit)?
+                assert page.len() <= limit
+                if page.is_empty() { break }
+                after = page[page.len() - 1].path.clone()
+                paged.append_move(page)
+            }
+            assert paged == all
+        }
+        assert d.under(top, "d")? == 38 && d.under(top, "e")? == 0
+    }
+}
+
+test "a cover lists a file named by its prefix only with room for it, and keeps deleted paths among its entries" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        let d = Derived.open(writable("/d")?, 1)?
+        defer Derived.close(move d)
+        let one = d.grow(0, [put_at(1, "f"), put_at(1, "g")])?
+        let two = d.grow(one, [Edit { pos: 2, change: Change { path: "g" } }])?
+        assert d.list(two, "f", "", 0)?.is_empty() && d.list(two, "f", "", 1)?.len() == 1
+        assert [e.0.clone() for e in d.entries(two)?] == ["f", "g"]
+        assert [e.1 % 2 for e in d.entries(two)?] == [1u64, 0]
+    }
+}
+
+test "a listing past pages of deleted paths still gives every live path once, in order" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        let d = Derived.open(writable("/d")?, 1)?
+        defer Derived.close(move d)
+        let top: u64 = 0
+        for pos in 1u64..MERGE_RUNS + 1 { top = d.grow(top, [put_at(pos, "d/k${1000 + pos * 100 + i}") for i in 0u64..20])? }
+        let dead: Vec<Edit> = []
+        for pos in 1u64..MERGE_RUNS + 1 {
+            for i in 0u64..20 { if i % 3 != 0 { dead.push(Edit { pos: MERGE_RUNS + 1, change: Change { path: "d/k${1000 + pos * 100 + i}" } }) } }
+        }
+        top = d.grow(top, dead)?
+        let all = d.list(top, "d", "", std.u64.MAX)?
+        assert all.len() == MERGE_RUNS * 7
+        for limit in [1u64, 2, 5, 10] {
+            let paged: Vec<File> = []
+            let after = ""
+            loop {
+                let page = d.list(top, "d", after, limit)?
+                if page.is_empty() { break }
+                after = page[page.len() - 1].path.clone()
+                paged.append_move(page)
+            }
+            assert paged == all
+        }
+    }
+}

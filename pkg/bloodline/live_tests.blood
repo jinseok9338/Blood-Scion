@@ -6,10 +6,10 @@ priv fn live_names() -> Vec<str> { ["f${1000 + i}" for i in 0u64..600] }
 /// A tree of [[live_names]] with every name `gone` picks deleted, saved as root 1.
 priv fn live_tree(mut d: Derived, gone: [bool]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let names = live_names()
-    let one = d.grow(0, [Edit { pos: 1, change: Change { path: n.clone(), blob: hex_id(std.bytes.of_str(n)) } } for n in names])?
+    let one = d.tally(0, [Edit { pos: 1, change: Change { path: n.clone(), blob: hex_id(std.bytes.of_str(n)) } } for n in names])?
     let dead: Vec<Edit> = []
     for i in 0..names.len() { if gone[i] { dead.push(Edit { pos: 2, change: Change { path: names[i].clone() } }) } }
-    let top = if dead.is_empty() { one } else { d.grow(one, dead)? }
+    let top = if dead.is_empty() { one } else { d.tally(one, dead)? }
     d.push_root(top, 0, 7)
     d.save(1, logged(1)?)?
     top

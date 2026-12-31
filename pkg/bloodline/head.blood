@@ -59,7 +59,7 @@ priv fn head_last(mut s: State, path: str) -> Last needs { std.sys.Fs } fails { 
 
 /// How many live files lie under the directory `name` at main's head.
 priv fn head_under(mut s: State, name: str) -> i64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => r >= 0 } {
-    s.tree.live_in(s.head.root.top, "$name/", "${name}0")?.to_i64() + (s.head.under.get_cloned(name) ?? 0)
+    s.tree.under(s.head.root.top, name)?.to_i64() + (s.head.under.get_cloned(name) ?? 0)
 }
 
 /// How many live files at main's head lowercase to `low` or lie under the directory it names.
@@ -102,7 +102,7 @@ priv fn derive_main(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { s
         }
         let flips: Vec<Edit> = []
         let top = s.tree.grow_flips(s.head.root.top, edits, mut flips)?
-        let fold = if flips.is_empty() { s.head.root.fold } else { s.tree.tally(s.head.root.fold, flips)? }
+        let fold = if flips.is_empty() { s.head.root.fold } else { s.tree.tally(s.head.root.fold, [Edit { pos: f.pos, change: Change { path: f.change.path.lower(), blob: f.change.blob.clone() } } for f in flips])? }
         s.tree.push_root(top, fold, main_tag(s.index, pos)?)
         s.head = new_head(s.index.key, s.tree.root(s.tree.len())?)
     }

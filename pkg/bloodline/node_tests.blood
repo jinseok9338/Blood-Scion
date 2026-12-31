@@ -11,6 +11,8 @@ priv fn sample_nodes() -> Vec<Node> {
         Node.Version { v: Version { pos: 1_000_000, blob: blob_of("y"), exec: true, gone: false, prev: 12_345_678 } },
         Node.Version { v: Version { pos: 7, blob: Id.none(), exec: false, gone: true, prev: 99 } },
         Node.Version { v: Version { pos: 8, blob: Id.none(), exec: true, gone: true, prev: 0 } },
+        Node.Cover { levels: [], runs: [], dirs: 0 },
+        Node.Cover { levels: [2, 0, 0], runs: [20, 4_000, 1u64 << 50], dirs: 77 },
     ]
 }
 

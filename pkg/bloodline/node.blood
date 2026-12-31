@@ -7,6 +7,7 @@ pub const NODE_FANOUT: u64 = 16
 priv const LEAF: u8 = 1
 priv const INNER: u8 = 2
 priv const VERSION: u8 = 3
+priv const COVER: u8 = 4
 
 /// What main position `pos` did to one path: gave it `blob`, or deleted it when `gone` (then
 /// `blob` is [[Id.none]]). `prev` is the offset of the path's version before it, 0 for none.
@@ -23,11 +24,14 @@ pub struct Version {
 /// `Leaf` holds paths in byte order; `vals[i]` is twice the offset of that path's newest
 /// [[Version]], plus one when the path is a file there and not deleted. `Inner` holds, for each
 /// child in order, the first path under it, its offset, and how many live paths are under it.
+/// `Cover` names the runs a root reads, oldest first, each with its level, and the top of the
+/// tree that counts live files under each directory.
 @derive(Eq, Show)
 pub enum Node {
     Leaf { keys: Vec<str>, vals: Vec<u64> },
     Inner { keys: Vec<str>, kids: Vec<u64>, lives: Vec<u64> },
     Version { v: Version },
+    Cover { levels: Vec<u64>, runs: Vec<u64>, dirs: u64 },
 }
 
 /// A kind byte, then for a leaf or inner node the entry count and each entry, its path as the
@@ -58,6 +62,15 @@ pub fn Node.encode(n: Node) -> std.bytes.Bytes {
             out.push_byte((if v.exec { 1u8 } else { 0u8 }) + (if v.gone { 2u8 } else { 0u8 }))
             if !v.gone { v.blob.push_raw(mut out) }
             push_uvar(mut out, v.prev)
+        },
+        .Cover { levels, runs, dirs } => {
+            out.push_byte(COVER)
+            push_uvar(mut out, runs.len())
+            for i in 0..runs.len() {
+                push_uvar(mut out, levels[i])
+                push_uvar(mut out, runs[i])
+            }
+            push_uvar(mut out, dirs)
         },
     }
     out
@@ -133,6 +146,15 @@ pub fn Node.decode(body: [u8]) -> Option<Node> {
         } else {
             Node.Inner { keys, kids: [nums[2 * i] for i in 0..n], lives: [nums[2 * i + 1] for i in 0..n] }
         }
+    } else if kind == COVER {
+        let n = read_uvar(mut r)?
+        let levels: Vec<u64> = []
+        let runs: Vec<u64> = []
+        for _ in 0..n {
+            levels.push(read_uvar(mut r)?)
+            runs.push(read_uvar(mut r)?)
+        }
+        Node.Cover { levels, runs, dirs: read_uvar(mut r)? }
     } else {
         return .None
     }

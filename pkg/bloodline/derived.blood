@@ -4,7 +4,7 @@
 namespace bloodline
 
 /// Raise it whenever nodes or roots are written differently: files of another version start over.
-pub const DERIVED_VERSION: u64 = 2
+pub const DERIVED_VERSION: u64 = 3
 /// Bytes before the first record of either file: its magic, [[DERIVED_VERSION]] and `every`.
 pub const DERIVED_HEAD: u64 = 20
 priv const NODES_MAGIC: str = "SDNP"
@@ -206,6 +206,7 @@ pub fn fits(n: Node) -> bool {
         .Leaf { keys, vals } => keys.len() <= NODE_FANOUT && keys.len() == vals.len(),
         .Inner { keys, kids, lives } => keys.len() >= 1 && keys.len() <= NODE_FANOUT && keys.len() == kids.len() && keys.len() == lives.len(),
         .Version { .. } => true,
+        .Cover { levels, runs, .. } => levels.len() == runs.len(),
     }
 }
 
