@@ -1,0 +1,90 @@
+namespace bloodline
+
+priv fn stored(from: u64, to: u64) -> StoredPack { StoredPack { pack: "/p/$from-$to", from, to, count: to - from, bytes: 100 } }
+
+priv fn fresh(from: u64, to: u64) -> PackPart { .Fresh { from, to } }
+
+priv fn whole(from: u64, to: u64) -> PackPart { .Stored { p: stored(from, to) } }
+
+test "a fetch is answered by the stored packs that start where it stands and end by its want, and fresh objects between" {
+    let packs = [stored(0, 2), stored(2, 4), stored(2, 3), stored(6, 9)]
+    let cases: Vec<(u64, u64, Vec<PackPart>)> = [
+        (0, 4, [whole(0, 2), whole(2, 4)]),
+        (2, 4, [whole(2, 4)]),
+        (1, 4, [fresh(1, 2), whole(2, 4)]),
+        (0, 3, [whole(0, 2), whole(2, 3)]),
+        (0, 10, [whole(0, 2), whole(2, 4), fresh(4, 6), whole(6, 9), fresh(9, 10)]),
+        (3, 8, [fresh(3, 8)]),
+        (4, 4, []),
+        (9, 12, [fresh(9, 12)]),
+    ]
+    for (have, want, parts) in cases { assert plan_reuse(packs, have, want) == parts }
+    assert plan_reuse([], 0, 5) == [fresh(0, 5)].to_vec()
+}
+
+test "parts_cover refuses parts with a gap, an overlap, an empty part, or the wrong end" {
+    let cases: Vec<(Vec<PackPart>, u64, u64, bool)> = [
+        ([whole(0, 2), fresh(2, 4)], 0, 4, true),
+        ([], 3, 3, true),
+        ([], 0, 4, false),
+        ([whole(0, 2), fresh(3, 4)], 0, 4, false),
+        ([whole(0, 3), fresh(2, 4)], 0, 4, false),
+        ([fresh(0, 0), whole(0, 4)], 0, 4, false),
+        ([whole(0, 2), fresh(2, 4)], 0, 5, false),
+        ([whole(1, 2), fresh(2, 4)], 0, 4, false),
+    ]
+    for (parts, have, want, ok) in cases { assert parts_cover(parts, have, want) == ok }
+    assert packs_by_from([stored(0, 2), stored(2, 4)]) && !packs_by_from([stored(2, 4), stored(0, 2)])
+}
+
+test "random stored packs answer any fetch with parts that cover it, each stored part one of them" (seed: u64, mut t: std.Tape) {
+    for _ in 0..50 {
+        let packs: Vec<StoredPack> = []
+        for _ in 0..t.pick(6) {
+            let from = t.pick(20)
+            packs.push(stored(from, from + t.pick(6)))
+        }
+        packs.sort_by { a, b => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
+        let have = t.pick(20)
+        let want = have + t.pick(10)
+        let parts = plan_reuse(packs, have, want)
+        let (sent, held) = (0u64, 0u64)
+        for part in parts {
+            if part is .Stored { p } {
+                sent += 1
+                if packs.contains(p) { held += 1 }
+            }
+        }
+        assert parts_cover(parts, have, want) && held == sent
+    }
+}
+
+test "an export's published packs are listed with the positions they hold, and their entries read in steps are the pack's" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        assert m.stored_packs("/x")?.is_empty()
+        for i in 0..2u64 { land_step(r, i)? }
+        let _ = r.export_git(mut m, "/x")?
+        for i in 2..4u64 { land_step(r, i)? }
+        let _ = r.export_git(mut m, "/x")?
+        std.sys.Fs.write("/x/objects/pack/pack-${STEP_COMMITS[2]}.pack", std.bytes.of_str("PACK"))?
+        std.sys.Fs.write("/x/objects/pack/pack-0123456789abcdef0123456789abcdef01234567.idx", std.bytes.of_str("not ours"))?
+        let packs = m.stored_packs("/x")?
+        assert packs.len() == 2
+        let want = [(0u64, 2u64, 15u64, STEP_COMMITS[1]), (2, 4, 5, STEP_COMMITS[3])]
+        for i in 0..2u64 {
+            let (from, to, count, head) = want[i]
+            let p = packs[i].clone()
+            let file = std.sys.Fs.read("/x/objects/pack/pack-$head.pack")?
+            assert p.from == from && p.to == to && p.count == count && p.bytes == file.len() && p.pack == "/x/objects/pack/pack-$head.pack"
+            let got: Vec<u8> = []
+            while got.len() < p.entry_bytes() { got.append_move(p.entries(got.len(), 7)?) }
+            assert got[..] == file[bloodline.git.PACK_HEAD..file.len() - bloodline.git.PACK_SUM]
+        }
+        assert plan_reuse(packs, 0, 4) == [PackPart.Stored { p: packs[0].clone() }, .Stored { p: packs[1].clone() }].to_vec()
+        assert plan_reuse(packs, 1, 4) == [PackPart.Fresh { from: 1, to: 2 }, .Stored { p: packs[1].clone() }].to_vec()
+    }
+}

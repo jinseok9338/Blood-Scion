@@ -1,0 +1,125 @@
+/// Packs an export published, as the source of fetch answers: a fetch sends them as they are,
+/// without building a pack per client, and builds objects fresh only for positions no such pack
+/// holds. Their entries are self-contained (a delta's base is in the same pack), so the entries of
+/// several packs, one after another under one pack head, are a pack git indexes. Two exports may
+/// each hold an object (bytes a path returns to), which `git index-pack --strict` (a client with
+/// `transfer.fsckObjects`) refuses within one pack; such a client needs the packs sent apart.
+namespace bloodline
+
+/// A pack an export published (synced, then its index written whole), holding the objects main
+/// positions after `from` through `to` first need: `count` entries in a pack of `bytes` bytes.
+@derive(Eq, Show)
+pub struct StoredPack {
+    pub pack: str
+    pub from: u64
+    pub to: u64
+    pub count: u64
+    pub bytes: u64
+}
+
+/// A part of a fetch answer: a stored pack's entries as they are, or the objects main positions
+/// after `from` through `to` first need, built fresh.
+@derive(Eq, Show)
+pub enum PackPart { Stored { p: StoredPack }, Fresh { from: u64, to: u64 } }
+
+/// The main position after which `part` starts.
+pub fn PackPart.from(part: PackPart) -> u64 {
+    match part {
+        .Stored { p: StoredPack { from, .. } } => from,
+        .Fresh { from, .. } => from,
+    }
+}
+
+/// The last main position `part` covers.
+pub fn PackPart.to(part: PackPart) -> u64 {
+    match part {
+        .Stored { p: StoredPack { to, .. } } => to,
+        .Fresh { to, .. } => to,
+    }
+}
+
+/// Whether `parts` cover main positions after `have` through `want` in order: each part starts
+/// where the one before ended and none is empty.
+pub fn parts_cover(parts: [PackPart], have: u64, want: u64) -> bool {
+    let at = have
+    for part in parts {
+        if part.from() != at || part.to() <= at { return false }
+        at = part.to()
+    }
+    at == want
+}
+
+/// Whether `packs` are listed by `from`.
+pub fn packs_by_from(packs: [StoredPack]) -> bool {
+    for i in 1..packs.len() { if packs[i - 1].from > packs[i].from { return false } }
+    true
+}
+
+/// The parts that answer a fetch of main positions after `have` through `want` from `stored`,
+/// listed by `from`: each pack that starts where the answer stands and ends by `want` goes as it
+/// is, and the positions no such pack covers are built fresh.
+pub fn plan_reuse(stored: [StoredPack], have: u64, want: u64) -> Vec<PackPart> requires have <= want && packs_by_from(stored) ensures { r => parts_cover(r, have, want) } {
+    let at = have
+    let out: Vec<PackPart> = []
+    for p in stored {
+        if p.from < at || p.to > want || p.to <= p.from { continue }
+        if p.from > at { out.push(.Fresh { from: at, to: p.from }) }
+        out.push(.Stored { p: p.clone() })
+        at = p.to
+    }
+    if at < want { out.push(.Fresh { from: at, to: want }) }
+    out
+}
+
+/// The packs the export in `dir` published for `m`'s history, by `from`. A pack is listed only
+/// once [[bloodline.saved.published]] finds its index, which is written after the pack is synced,
+/// so never one a cut left without it; a pack whose head commit `m` does not hold (another history
+/// or generation) is left out.
+pub fn GitMirror.stored_packs(m: GitMirror, dir: str) -> Vec<StoredPack> needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => packs_by_from(r) } {
+    let packs = std.path.join(dir, "objects/pack")
+    let out: Vec<StoredPack> = []
+    if !std.sys.Fs.exists(packs)? { return out }
+    for f in std.sys.Fs.list(packs)? {
+        if f.name.len() != 49 || !f.name.starts_with("pack-") || !f.name.ends_with(".idx") || !is_git_sha(f.name[5..45]) { continue }
+        let .Some(proof) = bloodline.saved.published(std.path.join(packs, f.name))? else { continue }
+        let index = std.sys.Fs.read(bloodline.saved.reused(move proof))?
+        let .Some(to) = m.position(bloodline.git.Oid.parse(f.name[5..45]))? else { continue }
+        let pack = std.path.join(packs, "${f.name[0..45]}.pack")
+        let bytes = size_of(pack)?
+        if bytes < bloodline.git.PACK_HEAD + bloodline.git.PACK_SUM { fail Broken { kind: .CorruptDerived, detail: "pack of main@$to is cut short" } }
+        out.push(StoredPack { from: m.first_held(index, to)?, to, count: bloodline.git.idx_count(index), bytes, pack })
+    }
+    out.sort_by { a, b => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
+    out
+}
+
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.size(fd)?
+}
+
+/// The position before the first whose commit `index` lists. An export packs the commits of a run
+/// of positions ending at its head `to`, so the pack holds the positions after it through `to`.
+priv fn GitMirror.first_held(m: GitMirror, index: [u8], to: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires to >= 1 && to <= m.len() ensures { r => r < to } {
+    if !bloodline.git.idx_holds(index, m.commit(to)?) { fail Broken { kind: .CorruptDerived, detail: "pack of main@$to lacks its head commit" } }
+    let (lo, hi) = (1u64, to)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if bloodline.git.idx_holds(index, m.commit(mid)?) { hi = mid } else { lo = mid + 1 }
+    }
+    lo - 1
+}
+
+/// Bytes of the pack's entries: all of it but its head and trailing sum.
+pub fn StoredPack.entry_bytes(p: StoredPack) -> u64 {
+    if p.bytes < bloodline.git.PACK_HEAD + bloodline.git.PACK_SUM { 0 } else { p.bytes - bloodline.git.PACK_HEAD - bloodline.git.PACK_SUM }
+}
+
+/// The pack's entries from byte `at` of them, at most `n` bytes: an answer streams a stored pack
+/// in steps of these, after its own pack head.
+pub fn StoredPack.entries(p: StoredPack, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } requires n >= 1 && at < p.entry_bytes() ensures { r => r.len() >= 1 && r.len() <= n } {
+    let fd = std.sys.Fs.open(p.pack, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.read_exact_at(fd, bloodline.git.PACK_HEAD + at, std.num.min(n, p.entry_bytes() - at))?
+}
