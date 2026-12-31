@@ -1,0 +1,163 @@
+namespace bloodline
+
+/// Main's length and two tags as the model sees them: 0 for none, the position of a standing tag,
+/// and 10 more than it for one an admin deleted.
+@derive(Eq, Hash, Show)
+priv struct TagState {
+    len: u64
+    tags: Vec<u64>
+}
+
+@derive(Copy, Eq, Show)
+priv enum TagAct {
+    Land,
+    Tag { t: u8, pos: u64 },
+    Untag { t: u8 },
+    Restart,
+    Replay,
+}
+
+/// Tags never move: a tag goes only on a position main has, under a name never taken before, and
+/// an admin's deletion keeps the name taken. A restart, from the checkpoint or from the whole log
+/// (`Replay`), changes nothing.
+@derive(Copy)
+priv struct TagModel {}
+
+impl verify.Model<TagState, TagAct> for TagModel {
+    fn init(_m: Self, mut out: Vec<TagState>) { out.push(TagState { len: 0, tags: [0, 0] }) }
+    fn actions(_m: Self, s: TagState, mut out: Vec<TagAct>) {
+        if s.len < 2 { out.push(TagAct.Land) }
+        for t in 0u8..2 {
+            for pos in 0..3u64 { out.push(TagAct.Tag { t, pos }) }
+            out.push(TagAct.Untag { t })
+        }
+        out.push(TagAct.Restart)
+        out.push(TagAct.Replay)
+    }
+    fn step(_m: Self, s: TagState, a: TagAct) -> Option<TagState> {
+        let next = s.clone()
+        match a {
+            TagAct.Land => { next.len += 1 },
+            TagAct.Tag { t, pos } => { if pos >= 1 && pos <= s.len && s.tags[t.to_u64()] == 0 { next.tags[t.to_u64()] = pos } },
+            TagAct.Untag { t } => { if s.tags[t.to_u64()] >= 1 && s.tags[t.to_u64()] < 10 { next.tags[t.to_u64()] += 10 } },
+            TagAct.Restart | TagAct.Replay => {},
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<TagAct> for TagModel {
+    fn action_name(_m: Self, a: TagAct) -> str { "$a" }
+}
+
+priv fn model_tag(t: u8) -> str { "v$t" }
+
+/// Applies `a`, any action but a restart, to `r` as a client would; a refusal changes nothing.
+priv fn tag_step(r: Repo, a: TagAct) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Conflict, Broken } {
+    match a {
+        TagAct.Land => { let _ = r.land(edit(r, r.head(), "f", r.head())?)? },
+        TagAct.Tag { t, pos } => {
+            let _: Option<Tagged> = try { .Some(r.tag(model_tag(t), "main@$pos", .None, .None)?) } catch { Missing { .. } | NameConflict { .. } => .None, _ => ? }
+        },
+        TagAct.Untag { t } => { let _: Option<()> = try { .Some(r.untag(model_tag(t), "model", .None)?) } catch { Missing { .. } => .None, _ => ? } },
+        TagAct.Restart | TagAct.Replay => {},
+    }
+}
+
+/// What a client reads of main's length and the tags; a state no model reaches when the list of
+/// standing tags and the reads of each disagree.
+priv fn tags_seen(r: Repo) -> TagState fails { Invalid } {
+    let s = TagState { len: r.state.with { mut st => st.shown.upto().main }, tags: [0, 0] }
+    for t in 0u8..2 {
+        let got: Option<Tagged> = try { .Some(r.tag_named(model_tag(t))?) } catch { Missing { .. } => .None, _ => ? }
+        if got is .Some(g) { s.tags[t.to_u64()] = g.pos + (if g.gone is .Some(_) { 10 } else { 0 }) }
+    }
+    let standing = [model_tag(t) for t in 0u8..2 if (s.tags[t.to_u64()] >= 1 && s.tags[t.to_u64()] < 10)]
+    if [t.name.clone() for t in r.tags()] != standing { return TagState { len: 99, tags: [] } }
+    s
+}
+
+/// A repository with a root, so a checkpoint, at every landing, driven through `acts` on a fresh
+/// disk; `Restart` reopens it, `Replay` reopens it with its checkpoint gone. What a client reads
+/// at the end, which reopening from the checkpoint and from the whole log must read too; a state
+/// no model reaches when they differ or the repository fails.
+priv fn tags_after(acts: [TagAct]) -> TagState {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Squeeze.Inline } {
+        let got: Option<TagState> = try {
+            let live = tag_sessions(acts)?
+            let from_check = tags_reopened(false)?
+            if from_check == live && tags_reopened(true)? == live { live } else { TagState { len: 998, tags: [] } }
+        }
+        got ?? TagState { len: 999, tags: [] }
+    }
+}
+
+/// What a client reads of `/r` reopened, with its checkpoint gone when `whole`.
+priv fn tags_reopened(whole: bool) -> TagState needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Invalid, Broken, AlreadyOpen, Unsupported } {
+    if whole && std.sys.Fs.exists("/r/$CHECK_FILE")? { std.sys.Fs.remove("/r/$CHECK_FILE")? }
+    let r = Repo.open_with("/r", 1)?
+    defer Repo.close(move r)
+    tags_seen(r)?
+}
+
+priv fn tag_sessions(acts: [TagAct]) -> TagState
+    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore }
+    fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Conflict, Broken, AlreadyOpen, Unsupported }
+{
+    let at: u64 = 0
+    loop {
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        while at < acts.len() && !(acts[at] is TagAct.Restart) && !(acts[at] is TagAct.Replay) {
+            tag_step(r, acts[at])?
+            at += 1
+        }
+        if at >= acts.len() { return tags_seen(r)? }
+        if acts[at] is TagAct.Replay && std.sys.Fs.exists("/r/$CHECK_FILE")? { std.sys.Fs.remove("/r/$CHECK_FILE")? }
+        at += 1
+    }
+}
+
+priv struct TagSut {
+    acts: Vec<TagAct>
+}
+
+impl verify.Sut<TagState, TagAct> for TagSut {
+    fn reset(mut sut: Self) { sut.acts = [] }
+    fn apply(mut sut: Self, a: TagAct) fails { verify.Refused } { sut.acts.push(a) }
+    fn observe(sut: Self) -> TagState { tags_after(sut.acts) }
+}
+
+test "tags on a repository are made, refused, deleted and restarted as the model does, every reachable step" {
+    let sp = verify.spec<TagModel, TagState, TagAct>(TagModel {})
+    let space = sp.explore(.{ name: "tags" })
+    let sut = TagSut { acts: [] }
+    sp.conform(space, mut sut, .{ name: "tags" })
+    assert space.states_len() > 30
+}
+
+test "long random runs of landings, tags, deletions and restarts read as the model does, also after a power cut" (seed: u64, mut t: std.Tape) {
+    let m = TagModel {}
+    let s = TagState { len: 0, tags: [0, 0] }
+    let acts: Vec<TagAct> = []
+    for _ in 0..40 {
+        let options: Vec<TagAct> = []
+        verify.Model.actions(m, s, mut options)
+        let a = options[t.pick(options.len())]
+        acts.push(a)
+        s = verify.Model.step(m, s, a) ?? s
+    }
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        std.sys.Fs.make_dir_all("/r")?
+        {
+            let r = Repo.open_with("/r", 1)?
+            defer Repo.close(move r)
+            for a in acts { tag_step(r, a)? }
+            assert tags_seen(r)? == s
+            std.sim.Disk.crash(seed)
+        }
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        assert tags_seen(r)? == s
+    }
+}

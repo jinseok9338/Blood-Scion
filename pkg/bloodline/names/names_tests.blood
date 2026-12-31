@@ -126,3 +126,23 @@ test "a tag written before a landing is read from the checkpoint the landing sav
         assert [t.name.clone() for t in r.tags()] == ["v1"] && r.tag_named("v2")?.gone is .Some(_)
     }
 }
+
+test "a tag that was acknowledged survives a power cut" (seed: u64) {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        std.sys.Fs.make_dir_all("/r")?
+        {
+            let r = Repo.open_with("/r", 1)?
+            defer Repo.close(move r)
+            let _ = r.land(edit(r, "", "f", "1")?)?
+            let _ = r.tag("v1", "main", .Some(TagNote { tagger: Committer { name: "a", time: 1 }, message: "m" }), .None)?
+            let _ = r.land(edit(r, r.head(), "f", "2")?)?
+            r.untag("v1", "why", .None)?
+            let _ = r.tag("v2", "main@2", .None, .None)?
+            std.sim.Disk.crash(seed)
+        }
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        assert [(t.name.clone(), t.pos) for t in r.tags()] == [("v2", 2u64)]
+        assert r.tag_named("v1")?.gone is .Some(_) && r.tag_named("v1")?.note is .Some(n) && n.message == "m"
+    }
+}
