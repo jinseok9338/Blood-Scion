@@ -1,0 +1,93 @@
+namespace bloodline
+
+/// The request of command `command`, then its arguments `args` after a delimiter, then a flush.
+priv fn upload_req(command: str, args: [str]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    bloodline.git.push_line(mut b, "command=$command")
+    bloodline.git.push_delim(mut b)
+    for l in args { bloodline.git.push_line(mut b, l) }
+    bloodline.git.push_flush(mut b)
+    b.into_vec()
+}
+
+/// The whole answer `a` makes, a pack sent through.
+priv fn answer_bytes(r: Repo, m: GitMirror, move a: GitAnswer) -> Vec<u8> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
+    match a {
+        .Whole(b) => b,
+        .Pack(s) => {
+            let out = std.bytes.Bytes.new()
+            while !r.send_step(m, mut s, mut out)? {}
+            out.into_vec()
+        },
+    }
+}
+
+priv fn upload_refusal(r: Repo, mut m: GitMirror, body: [u8], encoding: str) -> Option<bloodline.git.Refused.Kind> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
+    try { let _ = r.git_upload(mut m, body, encoding)?; .None } catch { bloodline.git.Refused { kind, .. } => .Some(kind), _ => ? }
+}
+
+priv fn starts(b: [u8], s: str) -> bool { b.len() >= s.len() && b[0..s.len()] == std.bytes.of_str(s)[..] }
+
+test "a fetch acknowledges haves on main, says NAK when it knows none, and reports the shallow end it was asked for" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        named_repo(r)?
+        r.mirror_all(mut m)?
+        let c1 = m.commit(1)?.hex()
+        let c3 = m.commit(3)?.hex()
+        let other = std.text.repeat("2", 40)
+        let cases: Vec<(Vec<str>, str)> = [
+            (["want $c3", "have $other", "have $c1"], "0014acknowledgments\n0031ACK $c1\n000aready\n0001000dpackfile\n"),
+            (["want $c3", "have $other"], "0014acknowledgments\n0008NAK\n0000"),
+            (["want $c3", "deepen 1", "done"], "0011shallow-info\n0035shallow $c3\n0001000dpackfile\n"),
+            (["want $c3", "shallow $c3", "deepen 2", "deepen-relative", "done"], "0011shallow-info\n0037unshallow $c3\n0001000dpackfile\n"),
+            (["want $c3", "done"], "000dpackfile\n"),
+        ]
+        for (args, want) in cases {
+            let b = answer_bytes(r, m, r.git_upload(mut m, upload_req("fetch", args), "")?)?
+            assert starts(b, want)
+        }
+    }
+}
+
+test "a wanted annotated tag, and with include-tag any on the commits sent, goes with the pack" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        named_repo(r)?
+        let refs = r.git_refs(mut m)?
+        let v1 = refs[4].id.hex()
+        let c1 = m.commit(1)?.hex()
+        let cases: Vec<(Vec<str>, bool)> = [(["want $v1", "done"], true), (["want $c1", "done"], false), (["want $c1", "include-tag", "done"], true), (["want ${m.commit(3)?.hex()}", "have $c1", "include-tag", "done"], false)]
+        for (args, sent) in cases {
+            let b = answer_bytes(r, m, r.git_upload(mut m, upload_req("fetch", args), "")?)?
+            assert (sent_ids(b)? ?? []).contains(v1) == sent
+        }
+    }
+}
+
+test "a request is refused for a want not on main, no want, an unknown command or an encoding git does not send" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        named_repo(r)?
+        let ls = upload_req("ls-refs", ["ref-prefix refs/heads/main"])
+        assert r.git_upload(mut m, std.compress.gzip.compress(ls), "gzip")? is .Whole(_)
+        let cases: Vec<(Vec<u8>, str, bloodline.git.Refused.Kind)> = [
+            (upload_req("fetch", ["want ${std.text.repeat("3", 40)}", "done"]), "", .NotOurs),
+            (upload_req("fetch", ["done"]), "", .Argument),
+            (upload_req("push", []), "", .Command),
+            (ls.clone(), "br", .Unsupported),
+            (ls.clone(), "gzip", .Framing),
+        ]
+        for (body, encoding, kind) in cases { assert upload_refusal(r, mut m, body, encoding)? == .Some(kind) }
+        assert std.bytes.to_str(git_error(bloodline.git.Refused { kind: .NotOurs, what: "x" }))? == "0017ERR not our ref: x\n"
+    }
+}

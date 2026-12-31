@@ -1,0 +1,86 @@
+/// The git read protocol's requests, answered from a repository and its git mirror: `ls-refs`
+/// lists the refs, `fetch` negotiates over main positions and answers a pack sent in steps.
+namespace bloodline
+
+/// The most a git protocol request may unpack to.
+pub const GIT_REQUEST_MAX: u64 = 16_777_216
+
+/// What a git protocol request gets: a whole answer, or a pack sent in steps after its start.
+pub enum GitAnswer { Whole(Vec<u8>), Pack(PackSend) }
+
+/// The request `body` that came with content encoding `encoding`: git gzips larger requests.
+pub fn git_request(body: [u8], encoding: str) -> Vec<u8> fails { bloodline.git.Refused } {
+    if encoding.is_empty() || encoding == "identity" { return body.to_vec() }
+    if encoding != "gzip" { fail bloodline.git.Refused { kind: .Unsupported, what: "content-encoding $encoding" } }
+    std.compress.gzip.decompress(body, GIT_REQUEST_MAX) catch {
+        std.compress.gzip.Error.BadMagic | std.compress.gzip.Error.Corrupt | std.compress.gzip.Error.Truncated | std.compress.gzip.Error.ChecksumMismatch | std.compress.gzip.Error.OutputTooLarge => fail bloodline.git.Refused { kind: .Framing, what: "gzip body" },
+    }
+}
+
+/// The answer that tells git why its request was refused: one `ERR` line, which git prints.
+pub fn git_error(e: bloodline.git.Refused) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    bloodline.git.push_line(mut b, "ERR ${e.line()}")
+    b.into_vec()
+}
+
+/// The answer to the protocol v2 request `body`, sent with content encoding `encoding`.
+pub fn Repo.git_upload(r: Repo, mut m: GitMirror, body: [u8], encoding: str) -> GitAnswer needs { std.sys.Fs, BlobStore } fails { bloodline.git.Refused, std.sys.IoError, Damaged, Broken } {
+    let c = bloodline.git.read_command(git_request(body, encoding)?)?
+    if c.name == "ls-refs" {
+        let args = bloodline.git.ls_refs_args(c.args)?
+        return .Whole(ls_refs_answer(r.git_refs(mut m)?, args))
+    }
+    if c.name != "fetch" { fail bloodline.git.Refused { kind: .Command, what: c.name.clone() } }
+    r.git_fetch(mut m, bloodline.git.fetch_args(c.args)?)?
+}
+
+/// An annotated tag as a fetch may send it: its position, its object's id and body.
+priv struct TagObject {
+    priv pos: u64
+    priv id: bloodline.git.Oid
+    priv body: Vec<u8>
+}
+
+/// The answer to fetch `f`. A want must be a commit on main or an annotated tag's object; a have
+/// or shallow commit not on main is one this server does not know, so it is left out.
+pub fn Repo.git_fetch(r: Repo, mut m: GitMirror, f: bloodline.git.Fetch) -> GitAnswer needs { std.sys.Fs, BlobStore } fails { bloodline.git.Refused, std.sys.IoError, Damaged, Broken } {
+    if f.wants.is_empty() { fail bloodline.git.Refused { kind: .Argument, what: "a fetch without a want" } }
+    let tags = r.tags()
+    r.mirror_all(mut m)?
+    let annotated: Vec<TagObject> = []
+    for t in tags {
+        let commit = m.commit(t.pos)?
+        let body = git_tag_body(t, commit) catch { Invalid { .. } => fail Broken { kind: .CorruptLog, detail: "tag ${t.name} cannot be a git tag" } }
+        if body is .Some(b) { annotated.push(TagObject { pos: t.pos, id: bloodline.git.Oid.of(.Tag, b), body: b }) }
+    }
+    let wants: Vec<u64> = []
+    let sent: Set<bloodline.git.Oid> = Set.new()
+    let bodies: Vec<Vec<u8>> = []
+    for w in f.wants {
+        if m.position(w)? is .Some(p) { wants.push(p); continue }
+        let .Some(t) = annotated.find { a => a.id == w } else { fail bloodline.git.Refused { kind: .NotOurs, what: w.hex() } }
+        wants.push(t.pos)
+        if sent.insert(t.id) { bodies.push(t.body.clone()) }
+    }
+    let acks: Vec<bloodline.git.Oid> = []
+    let have: u64 = 0
+    for h in f.haves {
+        if m.position(h)? is .Some(p) {
+            acks.push(h)
+            have = std.num.max(have, p)
+        }
+    }
+    let shallows: Vec<u64> = []
+    for s in f.shallows { if m.position(s)? is .Some(p) { shallows.push(p) } }
+    let plan = plan_fetch(wants, have, shallows, f.deepen)
+    if f.include_tag {
+        for a in annotated { if a.pos >= plan.first() && a.pos <= plan.to && sent.insert(a.id) { bodies.push(a.body.clone()) } }
+    }
+    let info: Option<ShallowInfo> = if !plan.info { .None } else {
+        .Some(ShallowInfo { shallow: if plan.shallow == 0 { .None } else { .Some(m.commit(plan.shallow)?) }, unshallow: [m.commit(u)? for u in plan.unshallow] })
+    }
+    let (head, follows) = fetch_preamble(if f.done { .None } else { .Some(acks) }, info)
+    if !follows { return .Whole(head) }
+    .Pack(r.pack_send(m, plan, bodies, head)?)
+}
