@@ -1,0 +1,102 @@
+namespace bloodline.git
+
+/// A blob, an executable's blob, the tree of both and a commit of that tree by Ann.
+priv fn fixture() -> Vec<(Kind, Vec<u8>)> fails { bloodline.Invalid } {
+    let hello = std.bytes.of_str("hello\n")
+    let run = std.bytes.of_str("#!/bin/sh\necho hi\n")
+    let t = tree([Entry { mode: .File, name: "README", id: Oid.of(.Blob, hello) }, Entry { mode: .Exec, name: "run", id: Oid.of(.Blob, run) }])?
+    let ann = Person { name: "Ann", email: "ann@example.com", secs: 1700000001, zone: "+0900" }
+    let c = Commit { tree: Oid.of(.Tree, t), author: ann.clone(), committer: ann, message: "first\n" }.body()?
+    [(.Blob, hello), (.Blob, run), (.Tree, t), (.Commit, c)]
+}
+
+/// The pack of `objects` in the order given, its trailing sum, and where each object sits.
+priv fn pack_of(objects: [(Kind, Vec<u8>)]) -> (Vec<u8>, Vec<u8>, Vec<Packed>) {
+    let out = pack_head(objects.len())
+    let packed: Vec<Packed> = []
+    for (k, body) in objects {
+        let e = pack_entry(k, body)
+        packed.push(Packed { id: Oid.of(k, body), crc: std.hash.crc32(e), at: out.len() })
+        out.append_move(e)
+    }
+    let sum = std.crypto.sha1(out).to_vec()
+    out.append_move(sum.clone())
+    (out, sum, packed)
+}
+
+priv fn hex_of(b: [u8]) -> str { Oid.from_raw(b[b.len() - 20..b.len()]).hex() }
+
+test "an entry head is the kind and the body length, four bits then seven-bit groups, low first" {
+    let cases: Vec<(Kind, u64, Vec<u8>)> = [
+        (.Blob, 0, [0x30]),
+        (.Blob, 15, [0x3f]),
+        (.Blob, 16, [0xb0, 0x01]),
+        (.Commit, 148, [0x94, 0x09]),
+        (.Tree, 65, [0xa1, 0x04]),
+        (.Tag, 1_048_576, [0xc0, 0x80, 0x80, 0x04]),
+    ]
+    for (k, n, want) in cases {
+        let e = pack_entry(k, [0u8 for _ in 0..n])
+        assert e[0..want.len()] == want[..]
+        assert entry_head(want) == .Some((k, n, want.len())) && frames_entry(e, k, n)
+    }
+}
+
+test "entry_head refuses deltas, kinds git does not define and a header cut short" {
+    let cases: Vec<Vec<u8>> = [[], [0x00], [0x50], [0x60, 0x01], [0x70], [0xb0], [0xb0, 0x80], [0xb0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01]]
+    for b in cases { assert entry_head(b).is_none() }
+    assert !frames_entry([0x30], .Tree, 0) && !frames_entry([0x30], .Blob, 1)
+}
+
+test "the pack of a blob, a tree and a commit gets from git index-pack the index idx writes" {
+    let (pack, sum, packed) = pack_of(fixture()?)
+    assert pack[0..PACK_HEAD] == pack_head(4)[..]
+    assert hex_of(pack) == "c7ae473c00b76fa9e742e7b3dcc86e06f4105ae9"
+    let index = idx(by_id(packed), sum)
+    assert index.len() == 1184 && hex_of(index) == "15c31388c6f4deaddb48d2b935fb0067779ccb28"
+    let listed: Vec<(str, Kind, u64, u64)> = [
+        ("ce013625030ba8dba906f756967f9e9ca394464a", .Blob, 6, 12),
+        ("4163036efa65bd4a469e752267498f01ea36a55c", .Blob, 18, 27),
+        ("634bab06cf14776455ca09fefa69a582328bf09d", .Tree, 65, 55),
+        ("79b80c064468570e16ad3f030f1e1a2afc229b2b", .Commit, 148, 131),
+    ]
+    for i in 0..4u64 {
+        let (id, k, n, at) = listed[i]
+        assert packed[i].id.hex() == id && packed[i].at == at && frames_entry(pack[at..pack.len()], k, n)
+    }
+}
+
+test "every entry inflates back to its object's body" {
+    let objects = fixture()?
+    let (pack, _, packed) = pack_of(objects)
+    for i in 0..objects.len() {
+        let .Some((_, _, head)) = entry_head(pack[packed[i].at..pack.len()]) else { assert false; continue }
+        let end = if i + 1 < packed.len() { packed[i + 1].at } else { pack.len() - PACK_SUM }
+        assert std.hash.crc32(pack[packed[i].at..end]) == packed[i].crc
+        assert std.compress.deflate.inflate_zlib(pack[packed[i].at + head..end], std.compress.deflate.Options.default())? == objects[i].1
+    }
+}
+
+test "an offset at 2 GiB or past it is kept in the table of 8-byte offsets" {
+    let a = Packed { id: Oid.of(.Blob, []), crc: 7, at: 12 }
+    let b = Packed { id: Oid.of(.Blob, std.bytes.of_str("hello\n")), crc: 9, at: BIG_OFFSET + 5 }
+    let packed = by_id([a, b])
+    assert packed == [b, a].to_vec()
+    let index = idx(packed, [0u8 for _ in 0..20])
+    let offsets = 8 + 1024 + 2 * 24
+    assert index.len() == idx_size(packed) && index.len() == offsets + 8 + 8 + 40
+    assert std.bytes.load_u32_be(index, offsets) == 0x80000000 && std.bytes.load_u32_be(index, offsets + 4) == 12
+    assert std.bytes.load_u64_be(index, offsets + 8) == BIG_OFFSET + 5
+    assert std.bytes.load_u32_be(index, 8 + 4 * 0xcd) == 0 && std.bytes.load_u32_be(index, 8 + 4 * 0xce) == 1 && std.bytes.load_u32_be(index, 8 + 4 * 255) == 2
+}
+
+test "ids_rise holds only when each id sorts strictly before the next" {
+    let lo = Packed { id: Oid.parse("0000000000000000000000000000000000000001"), crc: 0, at: 12 }
+    let hi = Packed { id: Oid.parse("ff00000000000000000000000000000000000000"), crc: 0, at: 40 }
+    let cases: Vec<(Vec<Packed>, bool)> = [([], true), ([lo], true), ([lo, hi], true), ([hi, lo], false), ([lo, lo], false), ([lo, hi, hi], false)]
+    for (p, want) in cases { assert ids_rise(p) == want }
+}
+
+test "crc32 is the CRC-32 git keeps for each entry" {
+    assert std.hash.crc32(std.bytes.of_str("123456789")) == 0xcbf43926
+}
