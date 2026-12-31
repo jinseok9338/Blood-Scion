@@ -84,40 +84,11 @@ pub fn git_has(repo: str, name: str) -> bool needs { std.sys.Process } fails { s
 }
 
 /// One path a commit changed against its first parent, as `git diff-tree --raw` names it: the
-/// object it had and has, as 40 hex, and the mode it has now, `000000` once deleted.
+/// object it had and has, as 40 hex, and the mode it has now, `000000` once deleted ([[tree_diff]]).
 @derive(Eq, Show)
 pub struct GitDiff {
     pub path: Vec<u8>
     pub mode: str
     pub was: str
     pub now: str
-}
-
-/// What commit `sha` changed against `parent`, "" for none, file by file; `.None` when git
-/// failed or printed what `--raw -z` does not.
-pub fn git_diff(repo: str, parent: str, sha: str) -> Option<Vec<GitDiff>> needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("git")
-    cmd.args = ["-C", repo.clone(), "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--no-commit-id"]
-    if parent.is_empty() { cmd.args.push("--root") } else { cmd.args.push(parent.clone()) }
-    cmd.args.push(sha.clone())
-    let out = std.sys.run_bytes(cmd, 1u64 << 30)?
-    if out.truncated || out.status != (std.sys.Exit.Code { code: 0 }) { return .None }
-    raw_diffs(out.stdout)
-}
-
-/// The entries of `git diff-tree --raw -z` output: `:<mode> <mode> <sha> <sha> <status>`, NUL,
-/// path, NUL, each.
-pub fn raw_diffs(out: [u8]) -> Option<Vec<GitDiff>> {
-    let diffs: Vec<GitDiff> = []
-    let at: u64 = 0
-    while at < out.len() {
-        let meta_end = std.bytes.find_byte(out, at, out.len(), 0)
-        let path_end = std.bytes.find_byte(out, std.num.min(meta_end + 1, out.len()), out.len(), 0)
-        if path_end >= out.len() || out[at] != ':' { return .None }
-        let meta: Vec<str> = [w.clone() for w in std.text.from_utf8_lossy(out[at + 1..meta_end]).split(" ")]
-        if meta.len() != 5 || meta[2].len() != 40 || meta[3].len() != 40 { return .None }
-        diffs.push(GitDiff { path: out[meta_end + 1..path_end].to_vec(), mode: meta[1].clone(), was: meta[2].clone(), now: meta[3].clone() })
-        at = path_end + 1
-    }
-    .Some(diffs)
 }

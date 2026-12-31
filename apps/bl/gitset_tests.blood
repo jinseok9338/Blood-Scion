@@ -44,14 +44,3 @@ test "a commit whose path Bloodline refuses is unfit, naming the commit and the 
     let refused: Option<(NotImported.Kind, str, bool)> = try { let _ = imported_set(r, sha, "", bad)?; .None } catch { NotImported { kind, commit, detail } => .Some((kind, commit, detail.contains("a/../b"))) }
     assert refused == .Some((NotImported.Kind.Unfit, sha.clone(), true))
 }
-
-test "git diff-tree raw output reads as paths with their old and new objects and new mode, and other output is refused" {
-    let a = std.text.repeat("a", 40)
-    let z = std.text.repeat("0", 40)
-    let ok = std.bytes.of_str(":100644 100755 $a $a M\u{0}run.sh\u{0}:100644 000000 $a $z D\u{0}dir/gone\u{0}")
-    let want: Vec<GitDiff> = [GitDiff { path: std.bytes.of_str("run.sh"), mode: "100755", was: a.clone(), now: a.clone() }, GitDiff { path: std.bytes.of_str("dir/gone"), mode: "000000", was: a.clone(), now: z.clone() }]
-    assert raw_diffs(ok) == .Some(want)
-    assert raw_diffs([]) == .Some([])
-    let bad: Vec<str> = ["100644 100755 $a $a M\u{0}x\u{0}", ":100644 100755 $a M\u{0}x\u{0}", ":100644 100755 abc $a M\u{0}x\u{0}", ":100644 100755 $a $a M\u{0}x"]
-    for b in bad { assert raw_diffs(std.bytes.of_str(b)) is .None }
-}
