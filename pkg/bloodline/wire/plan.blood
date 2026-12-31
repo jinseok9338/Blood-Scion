@@ -5,7 +5,8 @@ namespace bloodline
 /// Where a fetch's objects come from. `Since`: the client has all of history through `from`, so
 /// it gets every object the mirror first wrote after `from`. `Diffs`: the client has the tree of
 /// `from` but maybe not older ones, so it gets each later position's new trees and blobs.
-/// `Snapshot`: the client lacks the tree of `at`, so it gets all of it, then the diffs after it.
+/// `Snapshot`: the client lacks the tree of `at`, so it gets all of it, then the diffs after it;
+/// from position 1 that is all history, sent `Since` 0.
 @derive(Copy, Eq, Show)
 pub enum Sends { Since { from: u64 }, Diffs { from: u64 }, Snapshot { at: u64 } }
 
@@ -63,7 +64,8 @@ pub fn plan_fetch(wants: [u64], have: u64, shallows: [u64], deepen: bloodline.gi
     let kept: Sends = if shallows.is_empty() { .Since { from: common } } else { .Diffs { from: common } }
     if end == 0 { return FetchPlan { to, sends: kept, info } }
     let unshallow = [s for s in shallows if s > end && s <= to]
-    let sends: Sends = if common == 0 || !unshallow.is_empty() { .Snapshot { at: end } } else { kept }
+    let whole: Sends = if end == 1 { .Since { from: 0 } } else { .Snapshot { at: end } }
+    let sends: Sends = if common == 0 || !unshallow.is_empty() { whole } else { kept }
     let told = end > 1
     for s in shallows { if s == end { told = false } }
     let p = FetchPlan { to, sends, shallow: if told { end } else { 0 }, unshallow, info }
