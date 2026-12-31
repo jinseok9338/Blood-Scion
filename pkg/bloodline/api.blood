@@ -90,6 +90,49 @@ pub shareable service Api {
     @http.get(path: "/git/main/{sha}", max_body: 0)
     fn git_main(sha: str) -> u64 fails { http.Answered }
 
+    /// The tags standing on main, by name.
+    @http.get(path: "/tags", max_body: 0)
+    fn tags() -> Vec<TagLine> fails { http.Answered }
+
+    /// Tag `name`: its position, note, who made it, the git object it mirrors as, and an admin's
+    /// deletion if there was one. 404 for a name never tagged.
+    @http.get(path: "/tags/{name}", max_body: 0)
+    fn tag(name: str) -> TagLine fails { http.Answered }
+
+    /// Tags a main position for good and answers the tag. The same tag again changes nothing;
+    /// another position or note under a name used before is refused (409).
+    @http.post(path: "/tags", status: 201, max_body: 131072)
+    @http.body(t)
+    @http.headers(authorization: "Authorization")
+    fn make_tag(t: TagRequest, authorization: Option<str>) -> TagLine fails { http.Answered }
+
+    /// Deletes tag `name` for reason `why`, with an `admin` token. The record stays in the log
+    /// and the name is never given again.
+    @http.delete(path: "/tags/{name}", max_body: 0)
+    @http.query_params(why: "why")
+    @http.headers(authorization: "Authorization")
+    fn untag(name: str, why: str, authorization: Option<str>) -> TagLine fails { http.Answered }
+
+    /// The environment pointers, by name, and the main position each points at.
+    @http.get(path: "/env", max_body: 0)
+    fn pointers() -> Vec<Pointer> fails { http.Answered }
+
+    /// Where environment pointer `name` points.
+    @http.get(path: "/env/{name}", max_body: 0)
+    fn pointer(name: str) -> Pointer fails { http.Answered }
+
+    /// Every move of pointer `name`, oldest first: to, from, who and why.
+    @http.get(path: "/env/{name}/moves", max_body: 0)
+    fn pointer_moves(name: str) -> Vec<MoveLine> fails { http.Answered }
+
+    /// Moves pointer `name`, making it on its first move. After that it goes only forward along
+    /// main or back to a position it held before (409 otherwise). A move to where it points
+    /// changes nothing.
+    @http.post(path: "/env/{name}", max_body: 131072)
+    @http.body(m)
+    @http.headers(authorization: "Authorization")
+    fn move_pointer(name: str, m: MoveRequest, authorization: Option<str>) -> Pointer fails { http.Answered }
+
     /// This description, as plain text.
     @http.get(path: "/llms.txt", max_body: 0)
     fn llms() -> http.Response

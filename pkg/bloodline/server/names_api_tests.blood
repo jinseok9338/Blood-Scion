@@ -1,0 +1,69 @@
+namespace bloodline.server
+
+/// The status a refused tag answers, 0 when it was made.
+priv fn tag_status(api: bloodline.Api.Http.Client, t: bloodline.TagRequest) -> u16 needs { http.Call } fails { http.ClientError } {
+    try { let _ = api.make_tag(t, .None)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
+}
+
+/// The status a refused move of pointer `name` answers, 0 when it moved.
+priv fn move_status(api: bloodline.Api.Http.Client, name: str, m: bloodline.MoveRequest) -> u16 needs { http.Call } fails { http.ClientError } {
+    try { let _ = api.move_pointer(name, m, .None)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
+}
+
+test "a tag annotated or not mirrors as the git object real git names, and the same tag gives the same id forever" {
+    let commit = bloodline.git.Oid.parse("0123456789abcdef0123456789abcdef01234567")
+    let cases: Vec<(bloodline.Tagged, str)> = [
+        (bloodline.Tagged { name: "v1.2.0", pos: 1, at: 0, note: .Some(bloodline.TagNote { tagger: bloodline.Committer { name: "Ann <ann@example.com>", time: 1767139200, tz: "+0900" }, message: "release 1.2.0\n" }) }, "302254eaa7640ff8b5ffbffd8514690ddee84ff2"),
+        (bloodline.Tagged { name: "v1", pos: 1, at: 0, note: .Some(bloodline.TagNote { tagger: bloodline.Committer { name: "ci", time: 5, tz: "-0000" } }) }, "19b8042917169aafcec5ca3546a16d01a1b8f909"),
+        (bloodline.Tagged { name: "v0", pos: 1, at: 0 }, "0123456789abcdef0123456789abcdef01234567"),
+    ]
+    for (t, want) in cases { assert bloodline.git_tag_oid(t, commit)?.hex() == want }
+}
+
+test "tags over HTTP are made once, refused when they would move, and deleted with the reason kept" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let _ = land_paths(api, ["a"])?
+        let _ = land_paths(api, ["b"])?
+        let note = bloodline.TagNote { tagger: bloodline.Committer { name: "Ann <ann@example.com>", time: 7 }, message: "m" }
+        let v1 = api.make_tag(bloodline.TagRequest { name: "v1", at: "main@1", note: .Some(note.clone()) }, .None)?
+        let v2 = api.make_tag(bloodline.TagRequest { name: "v2", at: "main" }, .None)?
+        assert v1.pos == 1 && v1.note == .Some(note.clone()) && bloodline.is_git_sha(v1.git) && v1.git != api.git_sha(1)?
+        assert v2.pos == 2 && v2.git == api.git_sha(2)?
+        assert api.make_tag(bloodline.TagRequest { name: "v1", at: "main@1", note: .Some(note.clone()) }, .None)? == v1
+        assert api.tag("v1")? == v1 && [t.name.clone() for t in api.tags()?] == ["v1", "v2"]
+        let cases: Vec<(str, str, u16)> = [("v1", "main@2", 409), ("v3", "main@9", 404), ("v3", "nope", 404), ("a/b", "main", 400), ("v3", "main@0", 404)]
+        for (name, at, status) in cases {
+            assert tag_status(api, bloodline.TagRequest { name: name.clone(), at: at.clone() })? == status
+        }
+        assert http.call(.Get, "/tags/nope").status == 404
+        assert http.call(.Delete, "/tags/v2").status == 400
+        let gone = api.untag("v2", "wrong build", .None)?
+        assert gone.deleted == .Some(bloodline.Deletion { why: "wrong build" }) && gone.git == v2.git
+        assert [t.name.clone() for t in api.tags()?] == ["v1"] && api.tag("v2")? == gone
+        assert tag_status(api, bloodline.TagRequest { name: "v2", at: "main@2" })? == 409
+    }
+}
+
+test "a pointer over HTTP moves forward or back to where it was, and keeps who moved it and why" {
+    let t = Tokens.parse("${token_line("bl_deploy", Role.Write, "deploy", 9_999_999_999)}\n")?
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.FromTokens(t), Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let auth: Option<str> = .Some("Bearer bl_deploy")
+        for p in ["a", "b", "c"] { let _ = land_paths(api, [p.clone()])? }
+        assert api.move_pointer("prod", bloodline.MoveRequest { at: "main@1", why: "first" }, auth)? == bloodline.Pointer { name: "prod", pos: 1 }
+        let _ = api.move_pointer("prod", bloodline.MoveRequest { at: "main@3", why: "deploy" }, auth)?
+        let _ = api.move_pointer("prod", bloodline.MoveRequest { at: "main@1", why: "rollback" }, auth)?
+        let _ = api.move_pointer("staging", bloodline.MoveRequest { at: "main@3", why: "try" }, .None)?
+        let cases: Vec<(str, str, str, u16)> = [("prod", "main@2", "x", 0), ("staging", "main@2", "x", 409), ("prod", "main@9", "x", 404), ("prod", "main", "", 400), ("a..b", "main", "x", 400)]
+        for (name, at, why, status) in cases {
+            assert move_status(api, name, bloodline.MoveRequest { at: at.clone(), why: why.clone() })? == status
+        }
+        assert api.pointers()? == [bloodline.Pointer { name: "prod", pos: 2 }, bloodline.Pointer { name: "staging", pos: 3 }]
+        assert api.pointer("prod")? == bloodline.Pointer { name: "prod", pos: 2 }
+        let moves = api.pointer_moves("prod")?
+        assert [(m.pos, m.from, m.why.clone()) for m in moves] == [(1u64, 0u64, "first"), (3, 1, "deploy"), (1, 3, "rollback"), (2, 1, "x")]
+        assert moves[0].by == .Some(bloodline.Who { actor: "deploy" }) && moves[3].by is .None
+        assert http.call(.Get, "/env/nope").status == 404 && http.call(.Get, "/env/nope/moves").status == 404
+    }
+}
