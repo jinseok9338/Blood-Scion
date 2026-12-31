@@ -7,6 +7,8 @@ pub const LOG_LIMIT: u64 = 100
 pub layer Live(dir: str): bloodline.Api needs { bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
     let repo: bloodline.Repo = bloodline.Repo.open(dir)?
     defer bloodline.Repo.close(move repo)
+    let git: Mutex<bloodline.GitMirror> = open_mirror(repo)?
+    defer close_mirror(move git)
 
     fn head() -> str fails { http.Answered } {
         fresh(repo, "head")?
@@ -134,8 +136,36 @@ pub layer Live(dir: str): bloodline.Api needs { bloodline.Squeeze, std.sys.Fs, s
         files
     }
 
+    fn git_sha(pos: u64) -> str fails { http.Answered } {
+        fresh(repo, "git_sha")?
+        let found: Option<str> = try { git.with { mut m => repo.git_sha(mut m, pos)? } } catch {
+            bloodline.Damaged { id: bad, at } => fail answer_damaged("git_sha", bad, at),
+            bloodline.Broken { kind, at, detail } => fail answer_broken("git_sha", kind, at, detail),
+            std.sys.IoError { kind, path } => fail internal("git_sha", "${std.text.show(kind)} $path"),
+        }
+        found ?? fail answer("git_sha", 404, bloodline.Missing { kind: .Revision, name: "main@$pos" }.problem())
+    }
+
+    fn git_main(sha: str) -> u64 fails { http.Answered } {
+        fresh(repo, "git_main")?
+        let found: Option<u64> = try { git.with { mut m => repo.git_main(mut m, sha)? } } catch {
+            bloodline.Invalid { kind, paths } => fail answer("git_main", 400, bloodline.Invalid { kind, paths }.problem()),
+            bloodline.Damaged { id: bad, at } => fail answer_damaged("git_main", bad, at),
+            bloodline.Broken { kind, at, detail } => fail answer_broken("git_main", kind, at, detail),
+            std.sys.IoError { kind, path } => fail internal("git_main", "${std.text.show(kind)} $path"),
+        }
+        found ?? fail answer("git_main", 404, bloodline.Missing { kind: .Revision, name: sha.clone() }.problem())
+    }
+
     fn llms() -> http.Response { http.Response.text(200, llms_txt()) }
 }
+
+/// The git mirror of `repo`, for one request at a time.
+priv fn open_mirror(repo: bloodline.Repo) -> Mutex<bloodline.GitMirror> needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    Mutex.new(bloodline.GitMirror.open(repo)?)
+}
+
+priv fn close_mirror(move git: Mutex<bloodline.GitMirror>) needs { std.sys.Fs } { bloodline.GitMirror.close(Mutex.into_inner(move git)) }
 
 /// A refusal (4xx) or failure (5xx) answered to the client, also recorded in the [[Audit]] log.
 priv fn answer(op: str, status: u16, move p: bloodline.Problem) -> http.Answered needs { Audit } {

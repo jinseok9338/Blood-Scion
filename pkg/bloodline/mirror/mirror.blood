@@ -136,3 +136,26 @@ pub fn GitMirror.position(m: GitMirror, id: bloodline.git.Oid) -> Option<u64> ne
     if pos == 0 || pos > m.len() || m.commit(pos)? != id { return .None }
     .Some(pos)
 }
+
+/// The commit id of main position `pos` once the mirror holds every position reads see, if main
+/// has that position. A blob a landed changeset names that no store holds is damage.
+pub fn Repo.git_sha(r: Repo, mut m: GitMirror, pos: u64) -> Option<str> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
+    r.mirror_all(mut m)?
+    if pos == 0 || pos > m.len() { return .None }
+    .Some(m.commit(pos)?.hex())
+}
+
+/// The main position whose commit is `sha`, once the mirror holds every position reads see.
+/// `Invalid` when `sha` is not 40 lowercase hex.
+pub fn Repo.git_main(r: Repo, mut m: GitMirror, sha: str) -> Option<u64> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
+    if !is_git_sha(sha) { fail Invalid { kind: .BadGitSha, paths: [sha.clone()] } }
+    r.mirror_all(mut m)?
+    m.position(bloodline.git.Oid.parse(sha))?
+}
+
+priv fn Repo.mirror_all(r: Repo, mut m: GitMirror) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
+    m.advance(r, r.shown()) catch {
+        Missing { name, .. } => fail Damaged { id: name.clone(), at: "a blob main holds is in no store" },
+        _ => ?,
+    }
+}

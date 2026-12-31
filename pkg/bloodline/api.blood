@@ -81,6 +81,15 @@ pub shareable service Api {
     @http.get(path: "/list/{rev}", max_body: 0)
     fn list(rev: str, prefix: Option<str>, after: Option<str>, limit: Option<u64>) -> Vec<File> fails { http.Answered }
 
+    /// The git commit id, 40 hex, of main position `pos` (counting from 1): the commit of the tree
+    /// main holds there, whose parent is the commit of the position before. 404 past main's end.
+    @http.get(path: "/git/sha/{pos}", max_body: 0)
+    fn git_sha(pos: u64) -> str fails { http.Answered }
+
+    /// The main position whose git commit is `sha`, 40 lowercase hex: 404 for any other id.
+    @http.get(path: "/git/main/{sha}", max_body: 0)
+    fn git_main(sha: str) -> u64 fails { http.Answered }
+
     /// This description, as plain text.
     @http.get(path: "/llms.txt", max_body: 0)
     fn llms() -> http.Response

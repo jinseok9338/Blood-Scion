@@ -1,0 +1,51 @@
+namespace bloodline
+
+/// Whether the mirror of `r` holds the commits git printed for the first positions of
+/// [[land_steps]], no more than main has, and once brought up to what reads see, exactly one for
+/// each main position, each leading back to it.
+priv fn mirror_agrees(r: Repo, mut m: GitMirror) -> bool needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } {
+    let n = r.shown().upto().main
+    if m.len() > n || m.len() > 4 || mirrored(m)? != STEP_COMMITS[0..m.len()].to_vec() { return false }
+    m.advance(r, r.shown())?
+    if m.len() != n || n > 4 || mirrored(m)? != STEP_COMMITS[0..n].to_vec() { return false }
+    for p in 1..n + 1 { if m.position(m.commit(p)?)? != .Some(p) { return false } }
+    true
+}
+
+/// Lands the steps and mirrors each, a checkpoint after every position, then checks what a reboot finds.
+priv layer MirrorSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
+    fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/r")? }
+    fn run() fails { std.sys.IoError } {
+        try {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            land_steps(r)?
+            let m = GitMirror.open(r, 1)?
+            defer GitMirror.close(move m)
+            m.advance(r, r.shown())?
+        } catch {
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            _ => ?,
+        }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        try {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let m = GitMirror.open(r, 1)?
+            defer GitMirror.close(move m)
+            mirror_agrees(r, mut m)?
+        } catch {
+            Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => false,
+            _ => ?,
+        }
+    }
+}
+
+test "a power cut at any disk operation while mirroring leaves a mirror that derives the same commit for every position on main" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, MirrorSweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.edges > 10
+        assert s.passed()
+    }
+}

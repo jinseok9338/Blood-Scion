@@ -1,0 +1,17 @@
+namespace bloodline.server
+
+test "GET /git/sha/{pos} and GET /git/main/{sha} answer each other for every main position, 404 past main or for a position that is not a number, and 400 for a bad id" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let _ = land_paths(api, ["a", "b/c"])?
+        let first = api.git_sha(1)?
+        let _ = land_paths(api, ["d"])?
+        let second = api.git_sha(2)?
+        assert bloodline.is_git_sha(first) && bloodline.is_git_sha(second) && first != second
+        assert api.git_sha(1)? == first
+        assert api.git_main(first)? == 1 && api.git_main(second)? == 2
+        for (path, status) in [("/git/sha/0", 404u16), ("/git/sha/3", 404), ("/git/main/${std.text.repeat("0", 40)}", 404), ("/git/main/nope", 400), ("/git/sha/nope", 404)] {
+            assert http.call(.Get, path).status == status
+        }
+    }
+}

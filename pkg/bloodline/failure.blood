@@ -8,7 +8,7 @@ pub struct Invalid {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin }
+pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha }
 
 /// The revision or file named does not exist. Answers 404.
 pub struct Missing {
@@ -75,6 +75,7 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
         .BadKind => "a symlink needs a blob, a gitlink a 40-hex commit and no blob, and neither may be exec",
         .BadZone => "a time zone is +hhmm or -hhmm, and +0000 is left empty",
         .BadCommitter => "committer must be 1 to $MAX_AUTHOR bytes without control characters",
+        .BadGitSha => "a git commit id is 40 lowercase hex digits",
         .BadGitOrigin => "git origin needs 40-hex SHAs, at most $MAX_DROPPED dropped parents, and headers git does not write itself, at most $MAX_HEADERS bytes, and raw_message in even lowercase hex",
     }
     Problem { error: "invalid", why, paths: e.paths.clone() }

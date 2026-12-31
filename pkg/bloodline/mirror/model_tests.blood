@@ -1,0 +1,97 @@
+namespace bloodline
+
+/// What the mirror shows once brought up to what reads see: how many positions main has, and
+/// whether every one of them has exactly the commit git printed for it, leading back to it alone.
+@derive(Copy, Eq, Hash, Show)
+priv struct MirrorState {
+    main: u64
+    agrees: bool
+}
+
+@derive(Copy, Eq, Show)
+priv enum MirrorAct { Land, Reopen, Cut, Rebuild }
+
+/// Landing the next of [[land_step]]'s four, reopening, a power cut after the last acknowledged
+/// write, and dropping every mirror file. Only a landing changes what main holds, and nothing
+/// changes any position's commit.
+@derive(Copy)
+priv struct MirrorModel {}
+
+impl verify.Model<MirrorState, MirrorAct> for MirrorModel {
+    fn init(_m: Self, mut out: Vec<MirrorState>) { out.push(MirrorState { main: 0, agrees: true }) }
+    fn actions(_m: Self, s: MirrorState, mut out: Vec<MirrorAct>) {
+        if s.main < 4 { out.push(MirrorAct.Land) }
+        out.push(MirrorAct.Reopen)
+        out.push(MirrorAct.Cut)
+        out.push(MirrorAct.Rebuild)
+    }
+    fn step(_m: Self, s: MirrorState, a: MirrorAct) -> Option<MirrorState> {
+        .Some(MirrorState { main: if a == MirrorAct.Land { s.main + 1 } else { s.main }, agrees: true })
+    }
+}
+
+impl verify.Named<MirrorAct> for MirrorModel {
+    fn action_name(_m: Self, a: MirrorAct) -> str { "$a" }
+}
+
+/// Drives a repository and its mirror, checkpointing every second position, through `acts` on a
+/// fresh disk, opening both again after each act but a landing, and asserts after every act and
+/// every opening that the mirror shows the model's state.
+priv fn mirror_follows(acts: [MirrorAct])
+    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore, std.sim.Disk, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported }
+{
+    std.sys.Fs.make_dir_all("/r")?
+    let s = MirrorState { main: 0, agrees: true }
+    let at: u64 = 0
+    while at <= acts.len() {
+        if at > 0 && acts[at - 1] == MirrorAct.Rebuild {
+            for name in ["objects", "ids", "main", "check"] { std.sys.Fs.remove("/r/git.0.$name")? }
+        }
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r, 2)?
+        defer GitMirror.close(move m)
+        assert MirrorState { main: r.shown().upto().main, agrees: mirror_agrees(r, mut m)? } == s
+        while at < acts.len() && acts[at] == MirrorAct.Land {
+            land_step(r, s.main)?
+            s = verify.Model.step(MirrorModel {}, s, acts[at]) ?? s
+            assert MirrorState { main: r.shown().upto().main, agrees: mirror_agrees(r, mut m)? } == s
+            at += 1
+        }
+        if at < acts.len() {
+            if acts[at] == MirrorAct.Cut { std.sim.Disk.crash(at) }
+            s = verify.Model.step(MirrorModel {}, s, acts[at]) ?? s
+        }
+        at += 1
+    }
+}
+
+test "every main position keeps exactly one commit, its own, after every act from every reachable state" {
+    let sp = verify.spec<MirrorModel, MirrorState, MirrorAct>(MirrorModel {})
+    let space = sp.explore(.{ name: "git mirror" })
+    assert space.states_len() == 5
+    for i in 0..space.states_len() {
+        let trace = space.trace(verify.StateId.of(i))
+        let options: Vec<MirrorAct> = []
+        verify.Model.actions(MirrorModel {}, MirrorState { main: trace.len(), agrees: true }, mut options)
+        for a in options {
+            let acts = trace.clone()
+            acts.push(a)
+            provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { mirror_follows(acts)? }
+        }
+    }
+}
+
+test "long random runs of landings, reopens, power cuts and rebuilds keep every position's one commit" (seed: u64, mut t: std.Tape) {
+    let s = MirrorState { main: 0, agrees: true }
+    let acts: Vec<MirrorAct> = []
+    for _ in 0..16 {
+        let options: Vec<MirrorAct> = []
+        verify.Model.actions(MirrorModel {}, s, mut options)
+        let a = options[t.pick(options.len())]
+        acts.push(a)
+        s = verify.Model.step(MirrorModel {}, s, a) ?? s
+    }
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { mirror_follows(acts)? }
+}
