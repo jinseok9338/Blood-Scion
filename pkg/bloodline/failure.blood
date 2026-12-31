@@ -8,7 +8,7 @@ pub struct Invalid {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted }
+pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader }
 
 /// The revision or file named does not exist. Answers 404.
 pub struct Missing {
@@ -71,6 +71,7 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
         .TooManyFiles => "more than $LIST_PAGE files, ask for them in pages with limit and after",
         .WrongOffset => "the part does not start where the upload ends; GET /uploads/{id} gives its size",
         .Redacted => "this blob was redacted and cannot be stored again",
+        .BadGitHeader => "a git header has a newline, NUL, < or > where it may not, or a zone that is not +hhmm",
     }
     Problem { error: "invalid", why, paths: e.paths.clone() }
 }
