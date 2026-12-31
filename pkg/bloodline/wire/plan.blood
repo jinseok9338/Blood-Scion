@@ -64,7 +64,7 @@ pub fn plan_fetch(wants: [u64], have: u64, shallows: [u64], deepen: bloodline.gi
     }
     let kept: Sends = if shallows.is_empty() { .Since { from: common } } else { .Diffs { from: common } }
     if end == 0 { return FetchPlan { to, sends: kept, info } }
-    let unshallow = [s for s in shallows if s > end && s <= to]
+    let unshallow = [s for s in shallows if (s > end || (s == end && !exact)) && s <= to]
     let whole: Sends = if end == 1 { .Since { from: 0 } } else { .Snapshot { at: end } }
     let sends: Sends = if common == 0 || !unshallow.is_empty() { whole } else { kept }
     let told = exact

@@ -12,6 +12,7 @@ test "a fetch sends the commits from past the newest have, or from the shallow e
         ([10], 0, [], .Tips { n: 11 }, FetchPlan { to: 10, sends: .Since { from: 0 }, info: true }),
         ([10], 10, [3], .Relative { n: 2 }, FetchPlan { to: 10, sends: .Since { from: 0 }, shallow: 1, unshallow: [3], info: true }),
         ([10], 10, [3], .Relative { n: 3 }, FetchPlan { to: 10, sends: .Since { from: 0 }, unshallow: [3], info: true }),
+        ([10], 10, [1], .Tips { n: deep }, FetchPlan { to: 10, sends: .Since { from: 0 }, unshallow: [1], info: true }),
         ([10], 0, [], .Tips { n: deep }, FetchPlan { to: 10, sends: .Since { from: 0 }, info: true }),
         ([12], 10, [10], .All, FetchPlan { to: 12, sends: .Diffs { from: 10 }, info: true }),
         ([12], 10, [10], .Tips { n: 1 }, FetchPlan { to: 12, sends: .Diffs { from: 10 }, shallow: 12, info: true }),
