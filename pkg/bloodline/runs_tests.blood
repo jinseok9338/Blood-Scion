@@ -89,3 +89,22 @@ test "a listing past pages of deleted paths still gives every live path once, in
         for limit in [1u64, 2, 5, 10] { assert all.len() == MERGE_RUNS * 7 && paged(mut d, top, limit)? == all }
     }
 }
+
+test "tiered holds only for levels that never rise and hold fewer than MERGE_RUNS runs of a level" {
+    assert tiered([]) && tiered([2u64, 1, 1, 0]) && tiered([0u64 for _ in 0..MERGE_RUNS - 1])
+    assert !tiered([0u64, 1]) && !tiered([0u64 for _ in 0..MERGE_RUNS]) && !tiered([3u64, 1, 2])
+    assert in_order([("a", 1u64), ("b", 0)]) && !in_order([("b", 1u64), ("a", 0)]) && !in_order([("a", 1u64), ("a", 0)])
+}
+
+test "a cover node that names more runs of a level than a merge leaves is damaged" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        let d = Derived.open(writable("/d")?, 1)?
+        defer Derived.close(move d)
+        let one = d.grow(0, [put_at(1, "f")])?
+        let run = if d.get(one)? is .Cover { runs, .. } { runs[0] } else { 0 }
+        let bad = d.put(Node.Cover { levels: [0u64 for _ in 0..MERGE_RUNS], runs: [run for _ in 0..MERGE_RUNS], dirs: 0 })?
+        let got = try { d.list(bad, "", "", 10)?.len() } catch { Broken { .. } => 99, _ => ? }
+        assert got == 99 && d.list(one, "", "", 10)?.len() == 1
+    }
+}
