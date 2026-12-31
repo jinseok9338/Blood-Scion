@@ -4,15 +4,20 @@ namespace bloodline
 /// The changeset the log holds at `p`, checked against the record's checksum. A record that no
 /// longer reads back as it did at replay is `Broken.CorruptLog`.
 priv fn read_set(log: std.os.Fd, p: Place) -> Changeset needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let head = std.sys.Fs.read_exact_at(log, p.at, HEADER)?
-    let len = std.bytes.load_u32_le(head, 0).to_u64()
-    let body = std.sys.Fs.read_exact_at(log, p.at + HEADER, len)?
-    if !std.hash.blake3(body).eq(head[4..HEADER]) { fail Broken { kind: .CorruptLog, at: p.at } }
-    let e = std.json.decode_bytes<Entry>(body) catch {
-        std.json.Bad { .. } => fail Broken { kind: .CorruptLog, at: p.at },
-    }
+    let e = read_entry(log, p.at)?
     if p.slot >= e.sets.len() { fail Broken { kind: .CorruptLog, at: p.at } }
     e.sets[p.slot].clone()
+}
+
+/// The record at offset `at` of the log.
+priv fn read_entry(log: std.os.Fd, at: u64) -> Entry needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let head = std.sys.Fs.read_exact_at(log, at, HEADER)?
+    let len = std.bytes.load_u32_le(head, 0).to_u64()
+    let body = std.sys.Fs.read_exact_at(log, at + HEADER, len)?
+    if !std.hash.blake3(body).eq(head[4..HEADER]) { fail Broken { kind: .CorruptLog, at } }
+    std.json.decode_bytes<Entry>(body) catch {
+        std.json.Bad { .. } => fail Broken { kind: .CorruptLog, at },
+    }
 }
 
 /// The changes each draft of `c` makes, oldest first, reading landed ones from the log.
@@ -187,3 +192,5 @@ priv fn main_log(mut s: State, path: str, limit: u64, upto: u64) -> Vec<u64> nee
     }
     out
 }
+
+pub fn Repo.head(r: Repo) -> str { r.state.with { mut s => s.shown_head.clone() } }
