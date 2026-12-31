@@ -2,7 +2,7 @@
 /// objects main's commits after the exported position need that no earlier pack holds, then its
 /// index, and only then moves `refs/heads/main`: the ref is how far the export got, so a cut
 /// leaves it naming a whole pack. The packs are disjoint, so a fetch may send them one after
-/// another under one head.
+/// another under one head; the export then names its head in [[DISJOINT_FILE]].
 namespace bloodline
 
 /// Bytes the export gathers before it writes them to the pack.
@@ -105,10 +105,12 @@ pub fn Repo.export_git(r: Repo, mut m: GitMirror, dir: str) -> Exported needs { 
 priv fn Repo.export_from(r: Repo, m: GitMirror, mut e: GitExport, start: u64) -> Exported needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires start == e.at && start <= m.len() ensures { x => e.at == m.len() && e.at >= start && x.from == start && x.to == e.at } {
     let to = m.len()
     if to == start { return Exported { from: start, to, objects: 0, bytes: 0 } }
-    let wants = r.wants(m, start, to, m.stored_packs(e.dir)?.filter { p => p.to <= start })?
+    let earlier = m.stored_packs(e.dir)?.filter { p => p.to <= start }
+    let wants = r.wants(m, start, to, earlier)?
     let head = m.commit(to)?
     let base = std.path.join(e.dir, "objects/pack/pack-${head.hex()}")
     let bytes: u64 = 0
+    let apart = m.disjoint_through(e.dir, earlier)? >= start && !(std.sys.Fs.exists("$base.idx")? && idx_overlaps("$base.idx", earlier)?)
     let proof = match bloodline.saved.published("$base.idx")? {
         .Some(p) => p,
         .None => {
@@ -120,6 +122,7 @@ priv fn Repo.export_from(r: Repo, m: GitMirror, mut e: GitExport, start: u64) ->
         },
     }
     bloodline.saved.point_ref(std.path.join(e.dir, "refs/heads/main"), "${head.hex()}\n", move proof)?
+    if apart { std.sys.Fs.write_durable(std.path.join(e.dir, DISJOINT_FILE), std.bytes.of_str("${head.hex()}\n"), std.os.SyncMode.Stable)? }
     e.at = to
     Exported { from: start, to, objects: wants.len(), bytes }
 }
@@ -139,7 +142,7 @@ priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64, earlier: [StoredPa
         let trees: Vec<(bloodline.git.Oid, Option<bloodline.git.Oid>)> = []
         m.walk_trees(old, m.tree(pos)?, mut seen, mut trees)?
         for (t, was) in trees {
-            if held(earlier, t)? { continue }
+            if packs_hold(earlier, t)? { continue }
             let base: Option<u64> = if was is .Some(w) { places.lookup(w) } else { .None }
             places.insert(t, out.len())
             out.push(.Stored { id: t, base })
@@ -149,7 +152,7 @@ priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64, earlier: [StoredPa
             if ch.blob.is_empty() || ch.kind is .Some(.Gitlink { .. }) { continue }
             if !is_id(ch.blob) { fail Broken { kind: .CorruptLog, detail: "a main changeset names blob ${ch.blob}" } }
             if r.redacted(ch.blob)? || !blobs.insert(ch.blob.clone()) { continue }
-            if !earlier.is_empty() && m.blob_at(pos, ch.path)? is .Some(id) && held(earlier, id)? { continue }
+            if !earlier.is_empty() && m.blob_at(pos, ch.path)? is .Some(id) && packs_hold(earlier, id)? { continue }
             let base = paths.lookup(ch.path)
             paths.insert(ch.path.clone(), out.len())
             out.push(.Blob { id: ch.blob.clone(), base })
@@ -158,12 +161,6 @@ priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64, earlier: [StoredPa
         if seen.insert(c) { out.push(.Stored { id: c, base: .None }) }
     }
     out
-}
-
-/// Whether a pack of `packs` holds `id`, read from each index a few ids at a time.
-priv fn held(packs: [StoredPack], id: bloodline.git.Oid) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    for p in packs { if p.holds(id)? { return true } }
-    false
 }
 
 /// Adds to `out` tree `now` and every tree under it that `was`, the same directory a position

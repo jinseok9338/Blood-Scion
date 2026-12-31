@@ -88,3 +88,43 @@ test "an export's published packs are listed with the positions they hold, and t
         assert plan_reuse(packs, 1, 4) == [PackPart.Fresh { from: 1, to: 2 }, .Stored { p: packs[1].clone() }].to_vec()
     }
 }
+
+test "an export names its head as the end of disjoint packs, and a missing, foreign or damaged name counts only the first pack" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        for i in 0..2u64 { land_step(r, i)? }
+        let _ = r.export_git(mut m, "/x")?
+        assert std.sys.Fs.read_text("/x/$DISJOINT_FILE")? == "${STEP_COMMITS[1]}\n"
+        for i in 2..4u64 { land_step(r, i)? }
+        let _ = r.export_git(mut m, "/x")?
+        assert std.sys.Fs.read_text("/x/$DISJOINT_FILE")? == "${STEP_COMMITS[3]}\n"
+        let packs = m.stored_packs("/x")?
+        let cases: Vec<(str, u64)> = [("${STEP_COMMITS[3]}\n", 4), ("${STEP_COMMITS[0]}\n", 2), ("0123456789abcdef0123456789abcdef01234567\n", 2), ("not a commit\n", 2), ("", 2)]
+        for (line, through) in cases {
+            std.sys.Fs.write("/x/$DISJOINT_FILE", std.bytes.of_str(line))?
+            assert m.disjoint_through("/x", packs)? == through
+        }
+        std.sys.Fs.remove("/x/$DISJOINT_FILE")?
+        assert m.disjoint_through("/x", packs)? == 2 && m.disjoint_through("/x", [])? == 0
+    }
+}
+
+test "an index overlaps the packs that hold one of its objects, and never none" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        for i in 0..2u64 { land_step(r, i)? }
+        let _ = r.export_git(mut m, "/x")?
+        for i in 2..4u64 { land_step(r, i)? }
+        let _ = r.export_git(mut m, "/x")?
+        let packs = m.stored_packs("/x")?
+        let idx = ["/x/objects/pack/pack-${STEP_COMMITS[1]}.idx", "/x/objects/pack/pack-${STEP_COMMITS[3]}.idx"]
+        let cases: Vec<(u64, Vec<u64>, bool)> = [(1, [0], false), (0, [1], false), (0, [0], true), (1, [0, 1], true), (0, [], false)]
+        for (i, against, overlaps) in cases { assert idx_overlaps(idx[i], [packs[j].clone() for j in against])? == overlaps }
+    }
+}
