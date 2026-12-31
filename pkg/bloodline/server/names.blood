@@ -3,7 +3,7 @@ namespace bloodline.server
 
 /// The standing tags with their git ids, failures answered as route `op`.
 priv fn tag_lines(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>, op: str, tags: Vec<bloodline.Tagged>) -> Vec<bloodline.TagLine> needs { std.sys.Fs, bloodline.BlobStore, Audit } fails { http.Answered } {
-    try { git.with { mut m => [repo.tag_line(mut m, t)? for t in tags] } } catch {
+    try { caught_up(repo, git)?; git.with { mut m => [repo.tag_line(mut m, t)? for t in tags] } } catch {
         bloodline.Invalid { kind, paths } => fail answer(op, 400, bloodline.Invalid { kind, paths }.problem()),
         bloodline.Damaged { id: bad, at } => fail answer_damaged(op, bad, at),
         bloodline.Broken { kind, at, detail } => fail answer_broken(op, kind, at, detail),

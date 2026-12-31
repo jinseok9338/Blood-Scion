@@ -7,7 +7,7 @@ priv fn git_upload_answer(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>,
     let op = "git_upload_pack"
     let answer = try {
         fresh(repo, op)?
-        try { git.with { mut m => repo.git_upload(mut m, body, encoding)? } } catch {
+        try { caught_up(repo, git)?; git.with { mut m => repo.git_upload(mut m, body, encoding)? } } catch {
             bloodline.git.Refused { kind, what } => {
                 let e = bloodline.git.Refused { kind, what }
                 Audit.record(Event { event: "refused", route: op, status: 200, detail: e.line() })
@@ -46,4 +46,10 @@ priv fn git_pull_answer(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>, p
     Audit.record(Event { event: "failed", route: "git_upload_pack", status: 200, detail })
     bloodline.git.push_band(mut out, 3, std.bytes.of_str("the server could not read its storage\n"))
     true
+}
+
+/// Brings `git` up to every position reads see of main, [[bloodline.MIRROR_STEP]] positions per
+/// hold of its lock, so a request or export step waiting for the mirror waits for one step at most.
+priv fn caught_up(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>) needs { std.sys.Fs, bloodline.BlobStore } fails { std.sys.IoError, bloodline.Damaged, bloodline.Broken } {
+    while !(git.with { mut m => repo.mirror_toward(mut m, bloodline.MIRROR_STEP)? }) {}
 }

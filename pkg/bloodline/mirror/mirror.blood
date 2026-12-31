@@ -153,6 +153,17 @@ pub fn Repo.git_main(r: Repo, mut m: GitMirror, sha: str) -> Option<u64> needs {
     m.position(bloodline.git.Oid.parse(sha))?
 }
 
+/// [[Repo.mirror_all]] by at most `most` positions: true once the mirror holds every position
+/// reads saw when it began.
+pub fn Repo.mirror_toward(r: Repo, mut m: GitMirror, most: u64) -> bool needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } requires most >= 1 {
+    let upto = r.shown()
+    m.advance_by(r, upto, most) catch {
+        Missing { name, .. } => fail Damaged { id: name.clone(), at: "a blob main holds is in no store" },
+        _ => ?,
+    }
+    m.len() >= upto.upto().main
+}
+
 /// Brings the mirror up to every position reads see of main. A blob a landed changeset names
 /// that no store holds is damage.
 pub fn Repo.mirror_all(r: Repo, mut m: GitMirror) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
