@@ -84,6 +84,13 @@ pub fn Oid.spells(o: Oid, s: str) -> bool {
 
 priv fn digit(n: u64) -> u64 { if n < 10 { 48 + n } else { 87 + n } }
 
+/// The id whose 20 bytes `b` holds, as [[Oid.push_raw]] writes them.
+pub fn Oid.from_raw(b: [u8]) -> Oid requires b.len() == 20 {
+    let raw: [u8; 20] = [0; 20]
+    for i in 0..20u64 { raw[i] = b[i] }
+    Oid { raw }
+}
+
 /// Appends the id's 20 bytes, as a tree entry holds them.
 pub fn Oid.push_raw(o: Oid, mut out: std.bytes.Bytes) { out.push_bytes(o.raw) }
 

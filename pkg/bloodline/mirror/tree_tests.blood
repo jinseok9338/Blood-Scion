@@ -1,0 +1,63 @@
+namespace bloodline
+
+priv fn git_put(path: str, mode: bloodline.git.Mode, text: str) -> GitPut { GitPut { path: path.clone(), entry: .Some((mode, text_oid(text))) } }
+
+priv fn put_gone(path: str) -> GitPut { GitPut { path: path.clone(), entry: .None } }
+
+priv const EMPTY_TREE: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+test "trees grown one change set at a time match what git write-tree prints after each" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let g = GitStore.open(writable("/r")?, 0)?
+        defer GitStore.close(move g)
+        let steps: Vec<(Vec<GitPut>, str)> = [
+            ([], EMPTY_TREE),
+            ([git_put("README", .File, "hello\n"), git_put("link", .Symlink, "README"), git_put("src/a.txt", .File, "a\n"), git_put("src/lib/b.txt", .Exec, "b\n")], "d570d4530375011fab09766014e5d3d229b45927"),
+            ([put_gone("README"), git_put("docs/x", .File, "x\n"), git_put("src/lib/b.txt", .Exec, "b2\n")], "e5d1d23554c5afc887c1bd9c6f68e220b28c09a4"),
+            ([put_gone("src/lib/b.txt")], "85bc7bfdfca8f4893d2376834a9a686d2f5c8cd7"),
+            ([put_gone("docs/x"), put_gone("link"), put_gone("src/a.txt")], EMPTY_TREE),
+        ]
+        let top: Option<bloodline.git.Oid> = .None
+        for (puts, want) in steps {
+            let t = g.grow(top, puts)?
+            assert t.hex() == want
+            top = .Some(t)
+        }
+    }
+}
+
+/// The bytes the store holds for the tree `id`, its record head included.
+priv fn record_size(g: GitStore, id: bloodline.git.Oid) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let .Some((_, body)) = g.get(id)? else { return 0 }
+    GIT_RECORD + body.len()
+}
+
+test "a change writes only the trees on the way to its path, and every other subtree keeps its id" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let g = GitStore.open(writable("/r")?, 0)?
+        defer GitStore.close(move g)
+        let first = g.grow(.None, [git_put("a/f", .File, "1"), git_put("b/deep/f", .File, "1"), git_put("b/g", .File, "1"), git_put("c/x", .File, "1")])?
+        let end = g.end()
+        let next = g.grow(.Some(first), [git_put("b/deep/f", .File, "2")])?
+        let was = g.tree_of(first)?
+        let now = g.tree_of(next)?
+        assert [e.name.clone() for e in now] == ["a", "b", "c"]
+        assert now[0] == was[0] && now[2] == was[2] && now[1].id != was[1].id
+        let b = now[1].id
+        let deep = g.tree_of(b)?[0].id
+        assert g.end() == end + record_size(g, next)? + record_size(g, b)? + record_size(g, deep)?
+        assert g.grow(.Some(next), [git_put("b/deep/f", .File, "1")])? == first
+        assert g.end() == end + record_size(g, next)? + record_size(g, b)? + record_size(g, deep)?
+    }
+}
+
+test "puts are in order only when their paths rise strictly" {
+    let cases: Vec<(Vec<str>, bool)> = [
+        ([], true),
+        (["a"], true),
+        (["a", "a.b", "a/c", "b"], true),
+        (["b", "a"], false),
+        (["a", "a"], false),
+    ]
+    for (paths, want) in cases { assert puts_in_order([put_gone(p) for p in paths]) == want }
+}

@@ -87,3 +87,30 @@ test "random trees sort by name with a slash after directories and encode the sa
     for e in order { size = size + e.mode.octal().len() + e.name.len() + 22 }
     assert body.len() == size
 }
+
+test "entries reads back what tree writes, in git's order" {
+    let id = blob("")
+    let cases: Vec<Vec<Entry>> = [
+        [],
+        [Entry { mode: .File, name: "x", id }],
+        [Entry { mode: .Dir, name: "a", id }, Entry { mode: .File, name: "a.b", id }, Entry { mode: .Exec, name: "a0", id }, Entry { mode: .Symlink, name: "l", id }, Entry { mode: .Gitlink, name: "m", id }],
+    ]
+    for es in cases { assert entries(tree(es)?) == .Some(sorted(es)?) }
+}
+
+test "entries refuses a body tree never writes" {
+    let id = blob("")
+    let good = tree([Entry { mode: .File, name: "a", id }, Entry { mode: .File, name: "b", id }])?
+    let swapped = tree([Entry { mode: .File, name: "b", id }])?
+    swapped.append_move(tree([Entry { mode: .File, name: "a", id }])?)
+    let cases: Vec<Vec<u8>> = [
+        good[0..good.len() - 1].to_vec(),
+        std.bytes.of_str("100600 a\u{0}"),
+        swapped,
+        tree([Entry { mode: .File, name: "a", id }])?.view_of().to_vec(),
+    ]
+    let dup = cases[3].clone()
+    dup.append_move(cases[3].clone())
+    cases[3] = dup
+    for b in cases { assert entries(b).is_none() }
+}

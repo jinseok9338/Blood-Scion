@@ -72,3 +72,31 @@ pub fn tree(entries: [Entry]) -> Vec<u8> fails { bloodline.Invalid } {
     }
     out.into_vec()
 }
+
+priv fn Mode.from_octal(s: [u8]) -> Option<Mode> {
+    for m in [Mode.File, Mode.Exec, Mode.Symlink, Mode.Gitlink, Mode.Dir] {
+        if s == std.bytes.of_str(m.octal()).view_of() { return .Some(m) }
+    }
+    .None
+}
+
+/// The entries of the tree object whose body is `body`, in its order, or `.None` when it is not a
+/// body [[tree]] writes: a mode it does not write, a bad name, or entries out of git's order.
+pub fn entries(body: [u8]) -> Option<Vec<Entry>> {
+    let out: Vec<Entry> = []
+    let at: u64 = 0
+    while at < body.len() {
+        let sp = at
+        while sp < body.len() && body[sp] != ' ' { sp += 1 }
+        let nul = sp
+        while nul < body.len() && body[nul] != 0 { nul += 1 }
+        if nul + 21 > body.len() { return .None }
+        let mode = Mode.from_octal(body[at..sp])?
+        let name: Option<str> = try std.bytes.Bytes.from_vec(body[sp + 1..nul].to_vec()).to_str()
+        let e = Entry { mode, name: name?, id: Oid.from_raw(body[nul + 1..nul + 21]) }
+        if !is_name(e.name) || (!out.is_empty() && !out[out.len() - 1].before(e)) { return .None }
+        out.push(e)
+        at = nul + 21
+    }
+    .Some(out)
+}
