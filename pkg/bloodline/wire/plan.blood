@@ -45,28 +45,29 @@ priv fn least(xs: [u64]) -> u64 {
 pub fn plan_sound(p: FetchPlan, wants: [u64]) -> bool {
     let first = p.first()
     if p.to != most(wants) || first == 0 || first > p.to + 1 { return false }
-    if p.shallow != 0 && (p.shallow < 2 || p.shallow > p.to) { return false }
+    if p.shallow != 0 && (p.shallow < first || p.shallow > p.to) { return false }
     for u in p.unshallow { if u < first || u > p.to { return false } }
     true
 }
 
 /// The plan for a fetch wanting the main positions `wants`, whose highest `have` on main is
-/// `have` (0 for none), shallow at the main positions `shallows`, asking `deepen`.
+/// `have` (0 for none), shallow at the main positions `shallows`, asking `deepen`. As git does,
+/// a depth that ends exactly at position 1 tells git it is shallow there; a deeper one does not.
 pub fn plan_fetch(wants: [u64], have: u64, shallows: [u64], deepen: bloodline.git.Deepen) -> FetchPlan requires !wants.is_empty() && least(wants) >= 1 ensures { p => plan_sound(p, wants) } {
     let to = most(wants)
     let common = std.num.min(have, to)
     let info = !shallows.is_empty() || deepen != .All
-    let end: u64 = match deepen {
-        .All => 0,
-        .Tips { n } => if n >= least(wants) { 1 } else { least(wants) - n + 1 },
-        .Relative { n } => if shallows.is_empty() { 0 } else if n >= least(shallows) { 1 } else { least(shallows) - n },
+    let (end, exact): (u64, bool) = match deepen {
+        .All => (0, false),
+        .Tips { n } => if n > least(wants) { (1, false) } else { (least(wants) - n + 1, true) },
+        .Relative { n } => if shallows.is_empty() { (0, false) } else if n >= least(shallows) { (1, false) } else { (least(shallows) - n, true) },
     }
     let kept: Sends = if shallows.is_empty() { .Since { from: common } } else { .Diffs { from: common } }
     if end == 0 { return FetchPlan { to, sends: kept, info } }
-    let unshallow = [s for s in shallows if s > end && s <= to]
+    let unshallow = [s for s in shallows if (s > end || (s == end && !exact)) && s <= to]
     let whole: Sends = if end == 1 { .Since { from: 0 } } else { .Snapshot { at: end } }
     let sends: Sends = if common == 0 || !unshallow.is_empty() { whole } else { kept }
-    let told = end > 1
+    let told = exact
     for s in shallows { if s == end { told = false } }
     let p = FetchPlan { to, sends, shallow: if told { end } else { 0 }, unshallow, info }
     if p.shallow != 0 && p.shallow < p.first() { p.shallow = 0 }
