@@ -49,3 +49,65 @@ test "a power cut at any disk operation while mirroring leaves a mirror that der
         assert s.passed()
     }
 }
+
+/// Lands 30 files in one directory, then changes one of them in each of `n` positions, so the
+/// mirror stores that directory's later trees as deltas.
+priv fn land_dir(r: Repo, n: u64) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken } {
+    for pos in 1..n + 2 {
+        let files: Vec<(str, str)> = if pos == 1 { [("d/f${i}", "0\n") for i in 0..30u64] } else { [("d/f${pos}", "$pos\n")] }
+        let changes = [Change { path: p.clone(), blob: r.put_blob(std.bytes.of_str(t), "")? } for (p, t) in files]
+        let _ = r.land(r.commit(Changeset { parent: r.head(), author: "Ann <ann@example.com>", message: "dir $pos\n", time: 1700000000 + pos, changes })?)?
+    }
+}
+
+/// Lands [[land_dir]] and mirrors each position with a checkpoint after each; a reboot must find a
+/// mirror that holds a prefix of `want`, the commits derived without a cut, and derives the rest.
+priv layer DeltaSweep(want: Vec<str>): std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
+    fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/r")? }
+    fn run() fails { std.sys.IoError } {
+        try {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            land_dir(r, 5)?
+            let m = GitMirror.open(r, 1)?
+            defer GitMirror.close(move m)
+            m.advance(r, r.shown())?
+        } catch {
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            _ => ?,
+        }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        try {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let m = GitMirror.open(r, 1)?
+            defer GitMirror.close(move m)
+            let n = r.shown().upto().main
+            if m.len() > n || mirrored(m)? != want[0..m.len()].to_vec() { return false }
+            m.advance(r, r.shown())?
+            mirrored(m)? == want[0..n].to_vec()
+        } catch {
+            Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => false,
+            _ => ?,
+        }
+    }
+}
+
+test "a power cut at any disk operation while mirroring trees stored as deltas leaves a mirror that derives the same commit for every position on main" {
+    let want = provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_dir(r, 5)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        m.advance(r, r.shown())?
+        mirrored(m)?
+    }
+    assert want.len() == 6
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, DeltaSweep(want) } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.edges > 10
+        assert s.passed()
+    }
+}

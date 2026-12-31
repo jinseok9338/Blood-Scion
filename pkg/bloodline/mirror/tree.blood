@@ -51,7 +51,8 @@ priv fn git_tree_fits(entries: [bloodline.git.Entry]) -> bool {
 /// The tree `puts`, all under the directory their first `from` bytes name, make of the tree `at`
 /// of that directory; `.None` when it is left empty, as git keeps no empty directory.
 priv fn GitStore.grow_dir(mut g: GitStore, at: Option<bloodline.git.Oid>, puts: [GitPut], from: u64) -> Option<bloodline.git.Oid> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let kept: Vec<bloodline.git.Entry> = if at is .Some(id) { g.tree_of(id)? } else { [] }
+    let base: Option<GitBase> = if at is .Some(id) { .Some(g.base(id)?) } else { .None }
+    let kept: Vec<bloodline.git.Entry> = if base is .Some(b) { bloodline.git.entries(b.links[b.links.len() - 1].body) ?? fail Broken { kind: .CorruptDerived, detail: "a git tree of the mirror" } } else { [] }
     let out: Vec<bloodline.git.Entry> = []
     let touched: Set<str> = Set.new()
     let i: u64 = 0
@@ -75,5 +76,5 @@ priv fn GitStore.grow_dir(mut g: GitStore, at: Option<bloodline.git.Oid>, puts: 
     if out.is_empty() { return .None }
     out.sort_by { a, b => if a.before(b) { .Less } else if b.before(a) { .Greater } else { .Equal } }
     if !git_tree_fits(out) { fail Broken { kind: .CorruptLog, detail: "main holds what no git tree can under ${puts[0].path}" } }
-    .Some(g.put(.Tree, bloodline.git.tree_in_order(out), 0)?)
+    .Some(g.put_tree(bloodline.git.tree_in_order(out), base)?)
 }

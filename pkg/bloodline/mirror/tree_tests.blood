@@ -28,8 +28,8 @@ test "trees grown one change set at a time match what git write-tree prints afte
 
 /// The bytes the store holds for the tree `id`, its record head included.
 priv fn record_size(g: GitStore, id: bloodline.git.Oid) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let .Some((_, body)) = g.get(id)? else { return 0 }
-    GIT_RECORD + body.len()
+    let .Some((at, _)) = g.find(id)? else { return 0 }
+    (g.end_of(id)? ?? at) - at
 }
 
 test "a change writes only the trees on the way to its path, and every other subtree keeps its id" {
