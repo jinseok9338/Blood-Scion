@@ -8,7 +8,7 @@ pub struct Invalid {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha, BadName, NoReason, BadTime }
+pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha, BadName, NoReason, BadTime, BadGitMode }
 
 /// The revision or file named does not exist. Answers 404.
 pub struct Missing {
@@ -99,6 +99,7 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
         .BadGitSha => "a git commit id is 40 lowercase hex digits",
         .BadName => "a name is 1 to $MAX_NAME bytes, one git ref name part: no /, .., @{, control characters, space, ~ ^ : ? * [ \\, no leading . or -, no trailing . or .lock, and not @",
         .NoReason => "say why, in 1 to $MAX_MESSAGE bytes",
+        .BadGitMode => "git_mode is a regular file mode git reads other than 100644 and 100755, such as 100664, on a file whose exec is its owner's execute bit",
         .BadTime => "signed_time is only for a time before 1970: negative, with time 0",
         .BadGitOrigin => "git origin needs 40-hex SHAs, at most $MAX_DROPPED dropped parents, and headers git does not write itself, at most $MAX_HEADERS bytes, and raw_message in even lowercase hex",
     }

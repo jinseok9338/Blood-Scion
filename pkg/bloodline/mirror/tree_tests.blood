@@ -61,3 +61,15 @@ test "puts are in order only when their paths rise strictly" {
     ]
     for (paths, want) in cases { assert puts_in_order([put_gone(p) for p in paths]) == want }
 }
+
+test "a file put with the mode its git tree was written in keeps that mode in the tree, as git mktree writes it" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let g = GitStore.open(writable("/r")?, 0)?
+        defer GitStore.close(move g)
+        let t = g.grow(.None, [GitPut { path: "d/f", entry: .Some((.File, text_oid("x\n"))), raw: 0o100664 }, GitPut { path: "run", entry: .Some((.Exec, text_oid("hello\n"))), raw: 0o100775 }])?
+        assert t.hex() == "1af9dcf3cf5f037c0c8f6fb5b797993d64840487"
+        let later = g.grow(.Some(t), [git_put("other", .File, "o\n")])?
+        let kept = g.tree_of(later)?
+        assert kept.len() == 3 && kept[2].raw == 0o100775
+    }
+}

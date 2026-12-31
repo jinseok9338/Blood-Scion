@@ -123,27 +123,32 @@ test "an import into a main that holds other history, or of a revision the repos
     }
 }
 
-/// Two commits on a tree written with the old mode `100664`, as early git wrote it. Prints its folder.
+/// Three commits on trees written in old modes, as early git wrote them: `100664` and `100775`,
+/// then the same file turned `100644` with nothing else changed. Prints its folder.
 priv const OLD_MODE: str = r#"set -e
 d=$(mktemp -d); git init -q "$d/r"; cd "$d/r"
-x=$(printf 'x\n' | git hash-object -w --stdin); t=$(printf '100664 blob %s\tf\n' $x | git mktree); p='A <a@example.com> 1 +0000'
+x=$(printf 'x\n' | git hash-object -w --stdin); p='A <a@example.com> 1 +0000'
+t=$(printf '100664 blob %s\tf\n100775 blob %s\trun\n' $x $x | git mktree); t3=$(printf '100644 blob %s\tf\n100775 blob %s\trun\n' $x $x | git mktree)
 c1=$(printf 'tree %s\nauthor %s\ncommitter %s\n\none\n' $t "$p" "$p" | git hash-object -t commit -w --stdin)
 c2=$(printf 'tree %s\nparent %s\nauthor %s\ncommitter %s\n\ntwo\n' $t $c1 "$p" "$p" | git hash-object -t commit -w --stdin)
-git update-ref refs/heads/main $c2; git symbolic-ref HEAD refs/heads/main
+c3=$(printf 'tree %s\nparent %s\nauthor %s\ncommitter %s\n\nthree\n' $t3 $c2 "$p" "$p" | git hash-object -t commit -w --stdin)
+git update-ref refs/heads/main $c3; git symbolic-ref HEAD refs/heads/main
 printf '%s' "$d/r""#
 
-test "a tree in an old file mode gets a new id from the first commit on, which the import names, and a later run knows it" {
+test "trees in old file modes keep their git ids, a change of mode alone included, and the files read as git reads them" {
     provide { std.sys.Host } {
         let (made, repo) = sh(OLD_MODE, [])?
         assert made
         defer { let _ = try sh(r#"rm -rf "$(dirname "$1")""#, [repo.clone()]) }
         provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
+            let done = import(api, repo, "HEAD", 5)?
+            assert done.commits == 3 && done.same
             let shas = line_of(repo)?
-            let first = import(api, repo, "HEAD", 1)?
-            assert !first.same && first.diverged == shas[0] && first.why.contains("old file mode")
-            let rest = import(api, repo, "HEAD", 5)?
-            assert rest.commits == 1 && !rest.same && rest.diverged.is_empty()
+            for i in 0..shas.len() { assert api.git_sha(i + 1)? == shas[i] }
+            let log = api.log(.None, .Some(3))?
+            assert log[2].changes.len() == 2 && log[0].changes.len() == 1 && log[0].changes[0].git_mode.is_empty() && !log[0].changes[0].exec
+            assert api.file("main", "run")?.exec && !api.file("main", "f")?.exec
         }
     }
 }

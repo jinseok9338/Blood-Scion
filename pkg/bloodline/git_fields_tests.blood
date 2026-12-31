@@ -84,6 +84,9 @@ test "every git field, kind and value gives a different id" {
         with_change(base, Change { path: "a", blob: blob.clone(), kind: .Some(.Symlink) }),
         with_change(base, Change { path: "a", kind: .Some(.Gitlink { commit: one.clone() }) }),
         with_change(base, Change { path: "a", kind: .Some(.Gitlink { commit: two.clone() }) }),
+        with_change(base, Change { path: "a", blob: blob.clone(), git_mode: "100664" }),
+        with_change(base, Change { path: "a", blob: blob.clone(), git_mode: "100600" }),
+        with_change(base, Change { path: "a", blob: blob.clone(), exec: true, git_mode: "100775" }),
         Changeset { author_tz: "+0900", ..base.clone() },
         Changeset { author_tz: "-0900", ..base.clone() },
         Changeset { author_tz: "-0000", ..base.clone() },
@@ -119,6 +122,17 @@ test "kinds, zones, committers and git origins are checked when a changeset come
         (with_change(base, Change { path: "a", exec: true, kind: .Some(.Gitlink { commit: sha.clone() }) }), .Some(.BadKind)),
         (with_change(base, Change { path: "a", kind: .Some(.Gitlink { commit: sha.upper() }) }), .Some(.BadKind)),
         (with_change(base, Change { path: "a", kind: .Some(.Gitlink { commit: blob.clone() }) }), .Some(.BadKind)),
+        (with_change(base, Change { path: "a", blob: blob.clone(), git_mode: "100664" }), .None),
+        (with_change(base, Change { path: "a", blob: blob.clone(), exec: true, git_mode: "100775" }), .None),
+        (with_change(base, Change { path: "a", blob: blob.clone(), git_mode: "100775" }), .Some(.BadGitMode)),
+        (with_change(base, Change { path: "a", blob: blob.clone(), exec: true, git_mode: "100664" }), .Some(.BadGitMode)),
+        (with_change(base, Change { path: "a", blob: blob.clone(), git_mode: "100644" }), .Some(.BadGitMode)),
+        (with_change(base, Change { path: "a", blob: blob.clone(), exec: true, git_mode: "100755" }), .Some(.BadGitMode)),
+        (with_change(base, Change { path: "a", blob: blob.clone(), git_mode: "120000" }), .Some(.BadGitMode)),
+        (with_change(base, Change { path: "a", blob: blob.clone(), git_mode: "10066" }), .Some(.BadGitMode)),
+        (with_change(base, Change { path: "a", blob: blob.clone(), git_mode: "100668" }), .Some(.BadGitMode)),
+        (with_change(base, Change { path: "a", git_mode: "100664" }), .Some(.BadGitMode)),
+        (with_change(base, Change { path: "a", blob: blob.clone(), kind: .Some(.Symlink), git_mode: "100664" }), .Some(.BadGitMode)),
         (Changeset { author_tz: "-0000", ..base.clone() }, .None),
         (Changeset { author_tz: "+9959", ..base.clone() }, .None),
         (Changeset { author_tz: "+0000", ..base.clone() }, .Some(.BadZone)),
@@ -170,4 +184,12 @@ test "git fields land, read back in the log, and read the same after a restart" 
         assert lines[0].changes[0].kind == .Some(.Symlink) && lines[0].changes[1].kind == .Some(.Gitlink { commit: two })
         assert lines[1].git == .None && lines[1].changes[0].kind == .None
     }
+}
+
+test "a file's git mode follows its exec flag in the encoding, and a changeset without one encodes as before" {
+    let blob = std.text.repeat("b", 64)
+    let c = Changeset { parent: "", author: "ada", message: "m", time: 5, changes: [Change { path: "a", blob: blob.clone(), git_mode: "100664" }] }
+    assert c.canonical().contains("1:a\n64:$blob\n2:m0\n6:100664\n")
+    assert Changeset { changes: [Change { path: "a", blob: blob.clone() }], ..c.clone() }.canonical().contains("1:a\n64:$blob\n1:0\n")
+    assert std.json.encode(Change { path: "a", blob: blob.clone() }) == "{\"path\":\"a\",\"blob\":\"$blob\",\"exec\":false}"
 }

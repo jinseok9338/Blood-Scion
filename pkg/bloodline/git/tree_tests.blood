@@ -114,3 +114,22 @@ test "entries refuses a body tree never writes" {
     cases[3] = dup
     for b in cases { assert entries(b).is_none() }
 }
+
+test "a regular file written in another mode, such as 100664, reads as git reads it and writes back byte for byte" {
+    let x = blob("x\n")
+    let hello = blob("hello\n")
+    let body = tree([Entry { mode: .File, name: "f", id: x, raw: 0o100664 }, Entry { mode: .Exec, name: "g", id: hello }])?
+    assert Oid.of(.Tree, body).hex() == "57880ef6afae25247ddf6307395a3dab525a929a"
+    let back = entries(body) ?? []
+    assert back.len() == 2 && back[0] == Entry { mode: .File, name: "f", id: x, raw: 0o100664 } && back[1].raw == 0
+    assert tree_in_order(back) == body
+    assert (entries(tree([Entry { mode: .Exec, name: "run", id: x, raw: 0o100775 }])?) ?? [])[0].mode == .Exec
+    for bad in ["100668 f", "10066 f", "1006644 f", "200644 f", "100 f"] {
+        let b = std.bytes.Bytes.new()
+        b.push_str(bad)
+        b.push_byte(0)
+        x.push_raw(mut b)
+        assert entries(b.view_of()).is_none()
+    }
+    assert file_mode_bits(std.bytes.of_str("100600")) == 0o100600 && mode_text(0o100600) == "100600" && file_mode_bits(std.bytes.of_str("100644")) == 0o100644
+}
