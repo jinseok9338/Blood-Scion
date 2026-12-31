@@ -17,7 +17,7 @@ pub struct Missing {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Missing.Kind { Revision, File, Blob, Upload, Redacted, Tag }
+pub enum Missing.Kind { Revision, File, Blob, Upload, Redacted, Tag, Pointer }
 
 /// Main moved these paths since the stack's base, or they clash as file and directory or by case. Answers 409.
 pub struct Conflict {
@@ -25,19 +25,21 @@ pub struct Conflict {
 }
 
 /// A tag or pointer name may not go where it was asked: the tag stands at another position or
-/// with another note, or an admin deleted it and its name is not given again. Answers 409.
+/// with another note, an admin deleted it and its name is not given again, or the pointer would
+/// move back to a position it never held. Answers 409.
 pub struct NameConflict {
     pub kind: NameConflict.Kind
     pub name: str
 }
 
 @derive(Copy, Eq, Show)
-pub enum NameConflict.Kind { TagExists, TagDeleted }
+pub enum NameConflict.Kind { TagExists, TagDeleted, NotHeld }
 
 pub fn NameConflict.problem(e: NameConflict) -> Problem {
     let why = match e.kind {
         .TagExists => "this tag already names another position or note, and a tag never moves",
         .TagDeleted => "an admin deleted this tag, and its name is not given again",
+        .NotHeld => "a pointer moves only forward along main or back to a position it held before",
     }
     Problem { error: "conflict", why, paths: [e.name.clone()] }
 }
@@ -102,7 +104,7 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
 }
 
 pub fn Missing.problem(e: Missing) -> Problem {
-    let why = match e.kind { .Revision => "no such revision", .File => "no such file", .Blob => "no such blob", .Upload => "no such upload, start it again", .Redacted => "this blob was redacted", .Tag => "no such tag" }
+    let why = match e.kind { .Revision => "no such revision", .File => "no such file", .Blob => "no such blob", .Upload => "no such upload, start it again", .Redacted => "this blob was redacted", .Tag => "no such tag", .Pointer => "no such pointer" }
     Problem { error: "missing", why, paths: [e.name.clone()] }
 }
 

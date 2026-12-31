@@ -1,7 +1,8 @@
-/// Tags: names on main positions, kept as log records and folded in with the rest of the log. No IO.
+/// Tags and environment pointers: names on main positions, kept as log records and folded in with
+/// the rest of the log. No IO.
 namespace bloodline
 
-/// The longest tag name, in bytes.
+/// The longest tag or pointer name, in bytes.
 pub const MAX_NAME: u64 = 255
 
 /// What an annotated tag says besides where it points: who tagged it, when and in which zone, as
@@ -14,10 +15,12 @@ pub struct TagNote {
 
 /// A record's change to the names; who wrote it is the record's `by`. `Tag` names main position
 /// `pos` for good. `Untag` is an admin's deletion: the name stays taken and is never given again.
+/// `Move` points environment pointer `name` at `pos`, for `why`, and makes it on its first move.
 @derive(std.Json, Eq, Show)
 pub enum Naming {
     Tag { name: str, pos: u64, note: Option<TagNote> },
     Untag { name: str, why: str },
+    Move { name: str, pos: u64, why: str },
 }
 
 /// A tag as the log made it: where it points, its note, who made it and the log offset of that
@@ -40,14 +43,15 @@ pub struct Untagged {
     pub at: u64
 }
 
-/// The names the log holds so far, keyed with a per-process secret like the index's drafts, and
-/// the offsets of the records that made them, oldest first.
+/// The names the log holds so far, keyed with a per-process secret like the index's drafts: tags,
+/// each pointer's moves oldest first, and the offsets of the records that made them, oldest first.
 pub struct Names {
     priv tags: std.SecureMap<str, Tagged>
+    priv pointers: std.SecureMap<str, Vec<Moved>>
     priv records: Vec<u64>
 }
 
-pub fn Names.new(key: std.crypto.SipKey) -> Names { Names { tags: std.SecureMap.with_key(key), records: [] } }
+pub fn Names.new(key: std.crypto.SipKey) -> Names { Names { tags: std.SecureMap.with_key(key), pointers: std.SecureMap.with_key(key), records: [] } }
 
 /// Offsets of the log records that changed the names, oldest first: what a restart point keeps
 /// so a restart reads them again.
@@ -69,16 +73,17 @@ pub fn Names.tags(x: Names, end: u64) -> Vec<Tagged> {
 }
 
 /// Whether `n` is in effect already, so writing it again changes nothing: the same tag at the
-/// same position with the same note, or a deletion of a deleted tag.
+/// same position with the same note, a deletion of a deleted tag, or a pointer's move to where it points.
 pub fn Names.holds(x: Names, n: Naming) -> bool {
     match n {
         Naming.Tag { name, pos, note } => x.tags.get_cloned(name) is .Some(t) && t.gone is .None && t.pos == pos && t.note == note,
         Naming.Untag { name, .. } => x.tags.get_cloned(name) is .Some(t) && t.gone is .Some(_),
+        Naming.Move { name, pos, .. } => pos >= 1 && pointer_at(x, name) == pos,
     }
 }
 
-/// Whether `n` is well formed while main holds `main` positions: a valid name, a tag on a
-/// position main has, a deletion of a tag that stands, for a reason.
+/// Whether `n` is well formed while main holds `main` positions: a valid name, a tag or move to a
+/// position main has, a deletion of a tag that stands, a deletion or move for a reason.
 pub fn Names.check(x: Names, n: Naming, main: u64) fails { Invalid, Missing } {
     match n {
         Naming.Tag { name, pos, note } => {
@@ -94,14 +99,25 @@ pub fn Names.check(x: Names, n: Naming, main: u64) fails { Invalid, Missing } {
             let .Some(t) = x.tags.get_cloned(name) else { fail Missing { kind: .Tag, name: name.clone() } }
             if t.gone is .Some(_) { fail Missing { kind: .Tag, name: name.clone() } }
         },
+        Naming.Move { name, pos, why } => {
+            check_name(name)?
+            check_why(why)?
+            if pos == 0 || pos > main { fail Missing { kind: .Revision, name: "main@$pos" } }
+        },
     }
 }
 
-/// Why `n` may not take its name: a tag on a name taken before. Only a tag is refused so.
-pub fn Names.conflict(x: Names, n: Naming) -> Option<NameConflict> ensures { c => c is .None || n is Naming.Tag { .. } } {
-    let Naming.Tag { name, .. } = n else { return .None }
-    let .Some(t) = x.tags.get_cloned(name) else { return .None }
-    .Some(NameConflict { kind: if t.gone is .Some(_) { .TagDeleted } else { .TagExists }, name: name.clone() })
+/// Why `n` may not take its name: a tag on a name taken before, or a pointer's move back to a
+/// position it never held. A deletion is never refused so.
+pub fn Names.conflict(x: Names, n: Naming) -> Option<NameConflict> ensures { c => c is .None || !(n is Naming.Untag { .. }) } {
+    match n {
+        Naming.Tag { name, .. } => {
+            let .Some(t) = x.tags.get_cloned(name) else { return .None }
+            .Some(NameConflict { kind: if t.gone is .Some(_) { .TagDeleted } else { .TagExists }, name: name.clone() })
+        },
+        Naming.Move { name, pos, .. } => if may_move(x, name, pos) { .None } else { .Some(NameConflict { kind: .NotHeld, name: name.clone() }) },
+        Naming.Untag { .. } => .None,
+    }
 }
 
 /// Folds in `n`, which [[Names.check]] takes and nothing [[Names.conflict]]s with, written by `by` in the record at log offset `at`.
@@ -119,6 +135,11 @@ priv fn Names.apply_from(mut x: Names, n: Naming, by: Option<Provenance>, at: u6
         Naming.Untag { name, why } => {
             let .Some(t) = x.tags.get_cloned(name) else { return }
             x.tags.insert(name.clone(), Tagged { gone: .Some(Untagged { by: by.clone(), why: why.clone(), at }), ..t })
+        },
+        Naming.Move { name, pos, why } => {
+            let moves = x.pointers.get_cloned(name) ?? []
+            moves.push(Moved { pos, from: pointer_at(x, name), by: by.clone(), why: why.clone(), at })
+            x.pointers.insert(name.clone(), moves)
         },
     }
     x.records.push(at)

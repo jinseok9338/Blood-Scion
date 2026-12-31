@@ -1,4 +1,4 @@
-/// Tags on a repository: made and deleted through its log, read as reads see main.
+/// Tags and environment pointers on a repository: changed through its log, read as reads see main.
 namespace bloodline
 
 /// Tags the main position `rev` names (`main`, `main@N` or a changeset id on main) as `name`,
@@ -26,6 +26,33 @@ pub fn Repo.tag_named(r: Repo, name: str) -> Tagged fails { Invalid, Missing } {
 
 /// The tags standing as reads see the log, by name: what a git mirror shows as `refs/tags/*`.
 pub fn Repo.tags(r: Repo) -> Vec<Tagged> { r.state.with { mut s => s.index.names.tags(s.shown.upto().end) } }
+
+/// Moves environment pointer `name` to the main position `rev` names, for `why`, written by `by`,
+/// and answers where it points. Its first move makes it; after that it moves only forward along
+/// main or back to a position it held before. A move to where it points writes nothing.
+pub fn Repo.move_pointer(r: Repo, name: str, rev: str, why: str, by: Option<Provenance>) -> Pointer needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, NameConflict, Broken } {
+    check_name(name)?
+    let pos = r.state.with { mut s => position(s, rev)? }
+    if name_record(r, Naming.Move { name: name.clone(), pos, why: why.clone() }, by)? is .Some(c) { fail c }
+    r.pointer(name)?
+}
+
+/// Where pointer `name` points as reads see the log.
+pub fn Repo.pointer(r: Repo, name: str) -> Pointer fails { Invalid, Missing } {
+    let moves = r.pointer_moves(name)?
+    Pointer { name: name.clone(), pos: moves[moves.len() - 1].pos }
+}
+
+/// Every move of pointer `name` as reads see the log, oldest first: where to, from where, who and why.
+pub fn Repo.pointer_moves(r: Repo, name: str) -> Vec<Moved> fails { Invalid, Missing } ensures { m => !m.is_empty() } {
+    check_name(name)?
+    let moves = r.state.with { mut s => s.index.names.moves(name, s.shown.upto().end) }
+    if moves.is_empty() { fail Missing { kind: .Pointer, name: name.clone() } }
+    moves
+}
+
+/// The pointers as reads see the log, by name: what a git mirror shows as `env/<name>` branches.
+pub fn Repo.pointers(r: Repo) -> Vec<Pointer> { r.state.with { mut s => s.index.names.pointers(s.shown.upto().end) } }
 
 /// The main position `rev` names as reads see main: `main`, `main@N` or a changeset id on main.
 priv fn position(s: State, rev: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
