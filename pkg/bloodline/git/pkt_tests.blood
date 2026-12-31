@@ -1,0 +1,63 @@
+namespace bloodline.git
+
+priv fn text_of(b: std.bytes.Bytes) -> str { b.to_str() ?? "" }
+
+test "a pkt-line's length is four lowercase hex digits that count themselves" {
+    let cases: Vec<(str, str)> = [("", "0004"), ("a\n", "0006a\n"), ("command=ls-refs\n", "0014command=ls-refs\n")]
+    for (data, want) in cases { assert pkt(std.bytes.of_str(data)) == std.bytes.of_str(want) }
+    let big = pkt([7u8 for _ in 0..PKT_DATA])
+    assert big[0..4] == std.bytes.of_str("fff0")[..] && big.len() == 65520
+}
+
+test "a text line ends with a newline and flush and delimiter carry no data" {
+    let b = std.bytes.Bytes.new()
+    push_line(mut b, "version 2")
+    push_delim(mut b)
+    push_line(mut b, "")
+    push_flush(mut b)
+    assert text_of(b) == "000eversion 2\n00010005\n0000"
+}
+
+test "sideband data is cut into pkt-lines of at most 65515 bytes after the band byte" {
+    let cases: Vec<(u64, Vec<u64>)> = [(0, []), (1, [6]), (BAND_DATA, [65520]), (BAND_DATA + 1, [65520, 6]), (3 * BAND_DATA, [65520, 65520, 65520])]
+    for (n, lens) in cases {
+        let b = std.bytes.Bytes.new()
+        push_band(mut b, 2, [9u8 for _ in 0..n])
+        assert b.len() == band_size(n)
+        let pkts = read_pkts(b.view_of())?
+        assert pkts.len() == lens.len()
+        for i in 0..lens.len() {
+            let .Data(d) = pkts[i] else { assert false; continue }
+            assert d.len() + 4 == lens[i] && d[0] == 2
+        }
+    }
+}
+
+test "special packets and data read back as they were written" {
+    let b = std.bytes.Bytes.new()
+    push_line(mut b, "want x")
+    push_delim(mut b)
+    b.push_str("0002")
+    push_flush(mut b)
+    assert read_pkts(b.view_of())? == [.Data(std.bytes.of_str("want x\n")), .Delim, .End, .Flush]
+    assert read_pkts(std.bytes.of_str("000AabcdeF"))? == [.Data(std.bytes.of_str("abcdeF"))]
+}
+
+test "a length that is not hex, is 3, or runs past the end is refused as framing" {
+    let cases: Vec<str> = ["0", "000", "0003", "00g4", "0009abc", "0000000", "zzzz"]
+    for c in cases {
+        let got = try { let _ = read_pkts(std.bytes.of_str(c))?; false } catch { Refused { kind, .. } => kind == .Framing }
+        assert got
+    }
+}
+
+test "a refusal's line names what was wrong and the line at fault" {
+    let cases: Vec<(Refused.Kind, str, str)> = [
+        (.Framing, "", "malformed pkt-line"),
+        (.Command, "push", "unknown command: push"),
+        (.Argument, "nope", "unexpected line: nope"),
+        (.Unsupported, "filter blob:none", "not supported by this server: filter blob:none"),
+        (.NotOurs, "aa", "not our ref: aa"),
+    ]
+    for (kind, what, want) in cases { assert Refused { kind, what: what.clone() }.line() == want }
+}
