@@ -39,6 +39,8 @@ test "a tag goes once on a position main has, and an admin deletion keeps its na
         ([], Naming.Tag { name: "v1", pos: 1, note: .Some(TagNote { tagger: Committer { name: "", time: 1 }, message: "" }) }, "invalid Kind.BadCommitter"),
         ([], Naming.Tag { name: "v1", pos: 1, note: .Some(TagNote { tagger: Committer { name: "a", time: 1, tz: "+0000" }, message: "" }) }, "invalid Kind.BadCommitter"),
         ([], Naming.Tag { name: "v1", pos: 1, note: .Some(TagNote { tagger: note.tagger.clone(), message: "m".repeat(MAX_MESSAGE + 1) }) }, "invalid Kind.LongMessage"),
+        ([], Naming.Tag { name: "v1", pos: 1, note: .Some(TagNote { tagger: Committer { name: "a", time: 0, signed_time: .Some(-5) }, message: "" }) }, "ok"),
+        ([], Naming.Tag { name: "v1", pos: 1, note: .Some(TagNote { tagger: Committer { name: "a", time: 1, signed_time: .Some(-5) }, message: "" }) }, "invalid Kind.BadCommitter"),
         ([tag("v1", 1)], tag("v1", 1), "conflict Kind.TagExists"),
         ([tag("v1", 1)], tag("v1", 2), "conflict Kind.TagExists"),
         ([tag("v1", 1)], tag("v2", 1), "ok"),

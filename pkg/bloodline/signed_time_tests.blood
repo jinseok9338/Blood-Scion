@@ -1,0 +1,83 @@
+namespace bloodline
+
+/// Changesets with git fields and the ids they had before signed times, taken from main then.
+priv fn pinned_git_sets() -> Vec<(Changeset, str)> {
+    let blob = std.text.repeat("b", 64)
+    let (one, two) = (std.text.repeat("1", 40), std.text.repeat("2", 40))
+    let base = Changeset { parent: "", author: "Ann <ann@example.com>", message: "m\n", time: 1700000000, changes: [Change { path: "a", blob: blob.clone() }] }
+    let origin = GitOrigin { sha: one.clone(), dropped: [two.clone()], headers: [GitHeader { name: "gpgsig", value: "-----BEGIN\n x" }], raw_message: "e9" }
+    [
+        (Changeset { author_tz: "+0530", ..base.clone() }, "57fc7a07e93d9da0835839b3e811ff66beaf7550b6f7319f8a248947746baa08"),
+        (Changeset { committer: .Some(Committer { name: "Bob <bob@example.com>", time: 1700000100, tz: "-0000" }), ..base.clone() }, "b1fbe7b6857d7a94a2944bb801556a0b42549ffac1bad12330500adb77fac323"),
+        (Changeset { author_tz: "-0700", committer: .Some(Committer { name: "Bob", time: 5 }), git: .Some(origin), ..base.clone() }, "9a84dab61b3321bbe22f29ab242e15431b43a6d19ab372314c5f3272f00f2ebd"),
+    ]
+}
+
+test "changesets with git fields and no time before 1970 keep the ids they had before signed times" {
+    for (c, id) in pinned_git_sets() { assert c.id() == id }
+}
+
+test "a time before 1970, the author's or the committer's, gives an id of its own" {
+    let base = Changeset { parent: "", author: "ann", message: "m", time: 0, changes: [Change { path: "a", blob: std.text.repeat("b", 64) }] }
+    let at = Committer { name: "ann", time: 0 }
+    let sets = [
+        base.clone(),
+        Changeset { signed_time: .Some(-1), ..base.clone() },
+        Changeset { signed_time: .Some(-2), ..base.clone() },
+        Changeset { committer: .Some(at.clone()), ..base.clone() },
+        Changeset { committer: .Some(Committer { signed_time: .Some(-1), ..at.clone() }), ..base.clone() },
+        Changeset { committer: .Some(Committer { signed_time: .Some(-1), ..at.clone() }), signed_time: .Some(-1), ..base.clone() },
+    ]
+    let ids = [c.id() for c in sets]
+    for i in 0..ids.len() {
+        for j in i + 1..ids.len() { assert ids[i] != ids[j] }
+    }
+}
+
+test "a signed time is taken only before 1970 and with time left 0" {
+    let base = Changeset { parent: "", author: "ann", message: "m", time: 0, changes: [Change { path: "a", blob: std.text.repeat("b", 64) }] }
+    let at = Committer { name: "ann", time: 0 }
+    let cases: Vec<(Changeset, Option<Invalid.Kind>)> = [
+        (Changeset { signed_time: .Some(-1), ..base.clone() }, .None),
+        (Changeset { signed_time: .Some(std.i64.MIN), ..base.clone() }, .None),
+        (Changeset { signed_time: .Some(0), ..base.clone() }, .Some(.BadTime)),
+        (Changeset { signed_time: .Some(5), ..base.clone() }, .Some(.BadTime)),
+        (Changeset { signed_time: .Some(-1), time: 1, ..base.clone() }, .Some(.BadTime)),
+        (Changeset { committer: .Some(Committer { signed_time: .Some(-3), ..at.clone() }), ..base.clone() }, .None),
+        (Changeset { committer: .Some(Committer { signed_time: .Some(3), ..at.clone() }), ..base.clone() }, .Some(.BadTime)),
+        (Changeset { committer: .Some(Committer { time: 9, signed_time: .Some(-3), ..at.clone() }), ..base.clone() }, .Some(.BadTime)),
+    ]
+    for (c, want) in cases {
+        let got: Option<Invalid.Kind> = try { c.check()?; .None } catch { Invalid { kind, .. } => .Some(kind) }
+        assert got == want
+    }
+}
+
+test "a commit from before 1970 mirrors with the negative seconds git writes, and reads back in the log after a restart" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let committer = Committer { name: "Bob <bob@example.com>", time: 0, tz: "-0000", signed_time: .Some(-100) }
+        {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let blob = r.put_blob(std.bytes.of_str("x\n"), "")?
+            let c = Changeset { parent: "", author: "Ann <ann@example.com>", message: "old\n", time: 0, changes: [Change { path: "f", blob }], author_tz: "+0100", committer: .Some(committer.clone()), signed_time: .Some(-86_400) }
+            let _ = r.land(r.commit(c)?)?
+        }
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let line = r.log("", 1)?[0].clone()
+        assert line.signed_time == .Some(-86_400) && line.committer == .Some(committer)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        m.advance(r, r.shown())?
+        assert m.commit(1)?.hex() == "56a821eb4561dc9c215a37abdb4c6e64f8d96811"
+    }
+}
+
+test "a tagger from before 1970 is written into the tag object with the negative seconds git keeps" {
+    let commit = std.text.repeat("a", 40)
+    let note = TagNote { tagger: Committer { name: "Ann <ann@example.com>", time: 0, signed_time: .Some(-5) }, message: "m\n" }
+    let t = Tagged { name: "v1", pos: 1, note: .Some(note), at: 0 }
+    let body = std.bytes.of_str("object $commit\ntype commit\ntag v1\ntagger Ann <ann@example.com> -5 +0000\n\nm\n")
+    assert git_tag_oid(t, git.Oid.parse(commit))? == git.Oid.of(.Tag, body)
+}

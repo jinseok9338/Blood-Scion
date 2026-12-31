@@ -68,7 +68,7 @@ pub fn Moved.line(m: Moved) -> MoveLine { MoveLine { pos: m.pos, from: m.from, b
 /// `Invalid` only for a tag [[Names.check]] refuses.
 pub fn git_tag_oid(t: Tagged, commit: bloodline.git.Oid) -> bloodline.git.Oid fails { Invalid } {
     let .Some(n) = t.note else { return commit }
-    let tag = bloodline.git.Tag { object: commit, kind: .Commit, name: t.name.clone(), tagger: git_person(n.tagger.name, n.tagger.time, n.tagger.tz), message: n.message.clone() }
+    let tag = bloodline.git.Tag { object: commit, kind: .Commit, name: t.name.clone(), tagger: git_person(n.tagger.name, git_secs(n.tagger.time, n.tagger.signed_time), n.tagger.tz), message: n.message.clone() }
     bloodline.git.Oid.of(.Tag, tag.body()?)
 }
 
