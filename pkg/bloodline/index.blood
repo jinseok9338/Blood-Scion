@@ -3,11 +3,25 @@
 /// written down, in a table the log derives too. What main's files are at any position is in the derived trees.
 namespace bloodline
 
+/// A path main or a draft holds. A gitlink, a git submodule, names its commit in `gitlink` and has
+/// no blob.
 @derive(std.Json, Eq, Show)
 pub struct File {
     pub path: str
     pub blob: str
     pub exec: bool = false
+    @std.Json(omit_empty) pub gitlink: str = ""
+}
+
+/// Whether the change leaves something at its path: a file, a symlink or a gitlink. A change that
+/// does not deletes the path.
+pub fn Change.keeps(ch: Change) -> bool { !ch.blob.is_empty() || ch.kind is .Some(.Gitlink { .. }) }
+
+/// What the change leaves at its path as a listing shows it, `.None` when it deletes the path.
+pub fn Change.file(ch: Change) -> Option<File> ensures { r => r.is_some() == ch.keeps() } {
+    if !ch.keeps() { return .None }
+    let link = if ch.kind is .Some(.Gitlink { commit }) { commit.clone() } else { "" }
+    .Some(File { path: ch.path.clone(), blob: ch.blob.clone(), exec: ch.exec, gitlink: link })
 }
 
 @derive(std.Json)

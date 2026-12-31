@@ -12,7 +12,8 @@ pub fn clone(api: bloodline.Api.Http.Client, dir: str) needs { http.Call, std.sy
 }
 
 /// The files of revision `rev`, refused when the server names a path that could leave the
-/// working copy or a blob that is not an id: what the server says is checked here, once.
+/// working copy or a blob that is not an id: what the server says is checked here, once. A
+/// gitlink is left out, as git leaves a submodule it was not asked to fetch.
 pub fn listed(api: bloodline.Api.Http.Client, rev: str) -> Vec<bloodline.File> needs { http.Call } fails { http.ClientError, Refused } {
     listed_by(api, rev, bloodline.LIST_PAGE)?
 }
@@ -32,7 +33,7 @@ pub fn listed_by(api: bloodline.Api.Http.Client, rev: str, per_page: u64) -> Vec
         for f in page {
             if f.path <= last { fail Refused { kind: .BadListing, name: f.path.clone() } }
             last = f.path.clone()
-            files.push(f.clone())
+            if f.gitlink.is_empty() { files.push(f.clone()) }
         }
         if page.len() < per_page { break }
     }
@@ -43,7 +44,8 @@ pub fn listed_by(api: bloodline.Api.Http.Client, rev: str, per_page: u64) -> Vec
 pub fn check_listed(files: [bloodline.File]) fails { Refused } {
     for f in files {
         if !bloodline.is_safe_path(f.path) { fail Refused { kind: .UnsafePath, name: f.path.clone() } }
-        if !bloodline.is_id(f.blob) { fail Refused { kind: .CorruptBlob, name: f.path.clone() } }
+        let fits = if f.gitlink.is_empty() { bloodline.is_id(f.blob) } else { f.blob.is_empty() && bloodline.is_git_sha(f.gitlink) }
+        if !fits { fail Refused { kind: .CorruptBlob, name: f.path.clone() } }
     }
 }
 

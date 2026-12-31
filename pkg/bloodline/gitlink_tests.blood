@@ -1,0 +1,73 @@
+namespace bloodline
+
+priv fn link_to(path: str, c: str) -> Change { Change { path: path.clone(), kind: .Some(.Gitlink { commit: std.text.repeat(c, 40) }) } }
+
+priv fn file_change(path: str, blob: str) -> Change { Change { path: path.clone(), blob: blob.clone() } }
+
+/// Lands `changes` on main's head and answers no paths, or the paths a refused land names.
+priv fn land_or_clash(r: Repo, changes: Vec<Change>) -> Vec<str> needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+    try {
+        let _ = r.land(r.commit(Changeset { parent: r.head(), author: "a", message: "m", time: 1, changes: changes.clone() })?)?
+        []
+    } catch {
+        Conflict { paths } => paths,
+        _ => ?,
+    }
+}
+
+test "a gitlink occupies its path on main, so what lands under, over or beside it is what a file there allows" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open_with("/r", 2)?
+        defer Repo.close(move r)
+        let blob = r.put_blob(std.bytes.of_str("x"), "")?
+        let cases: Vec<(Vec<Change>, Vec<str>)> = [
+            ([link_to("sub", "a")], []),
+            ([file_change("sub/x", blob)], ["sub/x"]),
+            ([file_change("SUB", blob)], ["SUB"]),
+            ([link_to("sub", "b")], []),
+            ([Change { path: "sub" }], []),
+            ([Change { path: "sub" }], ["sub"]),
+            ([link_to("dir/sub", "c")], []),
+            ([link_to("dir", "d")], ["dir"]),
+            ([file_change("dir/sub", blob)], []),
+            ([link_to("dir/sub", "e")], []),
+        ]
+        for (changes, clash) in cases { assert land_or_clash(r, changes)? == clash }
+    }
+}
+
+test "a gitlink reads back with its commit and no blob from main, a draft, past a root and after a restart" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let link = File { path: "sub", blob: "", gitlink: std.text.repeat("a", 40) }
+        let draft = ""
+        {
+            let r = Repo.open_with("/r", 2)?
+            defer Repo.close(move r)
+            let blob = r.put_blob(std.bytes.of_str("x"), "")?
+            assert land_or_clash(r, [link_to("sub", "a")])?.is_empty()
+            assert r.file_at("main", "sub")? == link
+            for i in 0..3u64 { assert land_or_clash(r, [file_change("f$i", blob)])?.is_empty() }
+            draft = r.commit(Changeset { parent: r.head(), author: "a", message: "m", time: 1, changes: [link_to("d", "b")] })?
+        }
+        let r = Repo.open_with("/r", 2)?
+        defer Repo.close(move r)
+        assert r.file_at("main", "sub")? == link
+        assert [f.path.clone() for f in r.list("main", "")?] == ["f0", "f1", "f2", "sub"]
+        assert r.list("main", "sub")? == [link.clone()]
+        assert r.file_at(draft, "d")? == File { path: "d", blob: "", gitlink: std.text.repeat("b", 40) }
+        assert r.list(draft, "")?.len() == 5
+    }
+}
+
+test "the mirror writes a gitlink as git does, a 160000 entry naming its commit" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let blob = r.put_blob(std.bytes.of_str("x\n"), "")?
+        let _ = r.land(r.commit(Changeset { parent: "", author: "Ann <ann@example.com>", message: "link\n", time: 1700000000, changes: [file_change("f", blob), link_to("sub", "a")] })?)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        m.advance(r, r.shown())?
+        assert m.commit(1)?.hex() == "51e321ee9f03f39925edfecb184fb7f16f60e397"
+    }
+}

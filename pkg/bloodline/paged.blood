@@ -68,10 +68,7 @@ priv fn main_file(mut s: State, base: u64, path: str) -> Option<File> needs { st
     let pos = base
     while pos > last {
         for ch in s.head.sets[pos - last - 1] {
-            if ch.path == path {
-                if ch.blob.is_empty() { return .None }
-                return .Some(File { path: path.clone(), blob: ch.blob.clone(), exec: ch.exec })
-            }
+            if ch.path == path { return ch.file() }
         }
         pos -= 1
     }
@@ -90,8 +87,7 @@ pub fn Repo.file_at(r: Repo, rev: str, path: str) -> File needs { std.sys.Fs } f
             for ch in layers[i] { if ch.path == path { found = .Some(ch.clone()) } }
         }
         if found is .Some(ch) {
-            if ch.blob.is_empty() { fail Missing { kind: .File, name: path.clone() } }
-            return File { path: path.clone(), blob: ch.blob.clone(), exec: ch.exec }
+            return ch.file() ?? fail Missing { kind: .File, name: path.clone() }
         }
         main_file(mut s, c.base, path)? ?? fail Missing { kind: .File, name: path.clone() }
     }
@@ -117,7 +113,7 @@ pub fn Repo.list_page(r: Repo, rev: str, prefix: str, after: str, limit: u64) ->
         for f in move s.tree.list(top, prefix, after, want)? { if !over.contains(f.path) { out.push(f) } }
         for path in over.keys_view() {
             if over.get_view(path) is .Some(ch) {
-                if !ch.blob.is_empty() { out.push(File { path: path.clone(), blob: ch.blob.clone(), exec: ch.exec }) }
+                if ch.file() is .Some(f) { out.push(f) }
             }
         }
         out.sort_by { a, b => a.path.cmp(b.path) }
