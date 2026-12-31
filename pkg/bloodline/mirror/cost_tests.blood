@@ -3,9 +3,10 @@ namespace bloodline
 /// The most bytes mirroring one main position may allocate on average, counted by
 /// `std.perf.heap_bytes`, in the repository [[land_window]] builds: [[COST_PATHS]] paths in 50
 /// directories, three changed per landing, so each position rewrites three directories of about
-/// 40 files, `src` and the root. Measured at 213,753 and 213,789 once every path exists, and at
-/// 149,201 at 512 positions, while the directories still fill.
-priv const MIRROR_HEAP_PER_POSITION: u64 = 267_000
+/// 40 files, `src` and the root. Measured at 290,489 and 290,507 once every path exists, with each
+/// directory's trees stored as deltas: rebuilding a directory's tree goes through up to
+/// [[GIT_CHAIN]] deltas and writing the next one computes a delta (213,753 and 213,789 whole).
+priv const MIRROR_HEAP_PER_POSITION: u64 = 363_000
 
 /// Lands `n` changesets from number `from` on as [[land_window]] does, then mirrors them, and
 /// answers how many bytes the mirror allocated per position.
