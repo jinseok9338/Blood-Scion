@@ -1,5 +1,5 @@
-/// `scn rebase`: after a refused land, carry your changes over to main's head.
-namespace scn
+/// `bl rebase`: after a refused land, carry your changes over to main's head.
+namespace bl
 
 @derive(Eq, Show)
 pub struct Rebased {
@@ -9,7 +9,7 @@ pub struct Rebased {
     pub conflicts: Vec<str>
 }
 
-/// Where rebase leaves main's side of each conflict, inside `.scn` so it is never committed.
+/// Where rebase leaves main's side of each conflict, inside `.bl` so it is never committed.
 pub fn theirs_dir(dir: str) -> str { std.path.join(std.path.join(dir, STATE_DIR), "theirs") }
 
 priv fn by_path(files: Vec<scion.File>) -> Map<str, scion.File> {

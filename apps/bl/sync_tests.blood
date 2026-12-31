@@ -1,4 +1,4 @@
-namespace scn
+namespace bl
 
 test "two working copies edit different files and both land without a rebase" {
     provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {

@@ -53,7 +53,7 @@ test "llms.txt explains the server and lists every endpoint it serves" {
         let res = http.call(.Get, "/llms.txt")
         assert res.status == 200
         let text = std.bytes.to_str(res.body.as_bytes())?
-        assert text.starts_with("# Blood Scion")
+        assert text.starts_with("# Bloodline")
         assert text.contains("Server version $VERSION serves")
         assert text.contains("`GET /log?path&limit`")
         for ep in scion.Api.Http.contract().endpoints {

@@ -1,10 +1,10 @@
-namespace scn
+namespace bl
 
-/// The command-line client for a Blood Scion server.
+/// The command-line client for a Bloodline server.
 @derive(cli.Command)
-@cli.Command(name: "scn")
+@cli.Command(name: "bl")
 pub enum Command {
-    /// Serves the repository in `dir`, so scn can clone from it. Creates `dir` if needed.
+    /// Serves the repository in `dir`, so bl can clone from it. Creates `dir` if needed.
     Serve {
         @cli.Command(positional: true, help: "Folder that holds the repository")
         dir: str,
@@ -28,7 +28,7 @@ pub enum Command {
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
     },
-    /// Records what changed as a draft on the server. Main does not move until `scn land`.
+    /// Records what changed as a draft on the server. Main does not move until `bl land`.
     Commit {
         @cli.Command(short: "m", help: "What the change does")
         message: str,
@@ -50,7 +50,7 @@ pub enum Command {
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
     },
-    /// Makes a token for the server's SCION_TOKENS_FILE. Prints the token once; the server keeps only its hash.
+    /// Makes a token for the server's BLOODLINE_TOKENS_FILE. Prints the token once; the server keeps only its hash.
     Token {
         @cli.Command(positional: true, help: "Who or what will use it, such as ci or alice")
         name: str,
@@ -80,7 +80,7 @@ pub fn run(cmd: Command)
     match cmd {
         .Serve { dir, port } => {
             std.sys.Fs.make_dir_all(dir)?
-            std.sys.Stdio.eprintln("scn ${scion.server.VERSION}: serving $dir on http://localhost:$port (clone it with scn clone http://localhost:$port <dir>)")
+            std.sys.Stdio.eprintln("bl ${scion.server.VERSION}: serving $dir on http://localhost:$port (clone it with bl clone http://localhost:$port <dir>)")
             let vars = scion.server.with_secret_files(std.sys.Env.vars())?
             scion.server.serve(dir, port, scion.server.s3_from_env(vars)?, scion.server.pg_from_env(vars)?, scion.server.access_from_env(vars)?)?
         },
@@ -90,7 +90,7 @@ pub fn run(cmd: Command)
             let expires = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + days * 86_400
             let line = scion.server.token_line(token, if read_only { scion.server.Role.Read } else { scion.server.Role.Write }, name, expires)
             std.sys.Stdio.write_out(std.bytes.of_str("$token\n"))?
-            std.sys.Stdio.eprintln("Give the token above to its user as SCN_TOKEN; it is not shown again. Add this line to the server's SCION_TOKENS_FILE and restart it:\n$line")
+            std.sys.Stdio.eprintln("Give the token above to its user as BL_TOKEN; it is not shown again. Add this line to the server's BLOODLINE_TOKENS_FILE and restart it:\n$line")
         },
         .Repack { dir } => {
             let done = provide { scion.BlobStore.None, scion.LogStore.None } { scion.repack(dir)? }
@@ -120,7 +120,7 @@ pub fn run(cmd: Command)
             let r = rebase(find_root(dir)?)?
             for p in r.updated { std.sys.Stdio.write_out(std.bytes.of_str("U $p\n"))? }
             for p in r.deleted { std.sys.Stdio.write_out(std.bytes.of_str("D $p\n"))? }
-            for p in r.conflicts { std.sys.Stdio.write_out(std.bytes.of_str("C $p    (main's version: .scn/theirs/$p)\n"))? }
+            for p in r.conflicts { std.sys.Stdio.write_out(std.bytes.of_str("C $p    (main's version: .bl/theirs/$p)\n"))? }
             let next = if r.conflicts.is_empty() { "commit and land again" } else { "fix the C files, then commit and land again" }
             std.sys.Stdio.write_out(std.bytes.of_str("now on main ${short(r.onto)}; your changes are uncommitted: $next\n"))?
         },
@@ -137,7 +137,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     try {
         let cmd = cli.parse<Command>(std.os.args())?
         let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-        let token = std.sys.Env.var_non_empty("SCN_TOKEN") ?? ""
+        let token = std.sys.Env.var_non_empty("BL_TOKEN") ?? ""
         provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch), std.sys.Threads.Live, scion.Squeeze.Lane } {
             if token.is_empty() {
                 provide { http.Call.FromClient } { run(cmd)? }
@@ -147,27 +147,27 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         }
         0
     } catch {
-        Refused { kind, name } => { std.sys.Stdio.eprintln("scn: ${Refused { kind, name }.why()}"); 1 },
-        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("scn: $path: $kind"); 1 },
-        std.Malformed { .. } | std.json.Bad { .. } => { std.sys.Stdio.eprintln("scn: .scn/state.json is damaged"); 1 },
-        http.ClientError.Response { status, body, .. } => { std.sys.Stdio.eprintln("scn: ${server_said(status, body)}"); 1 },
+        Refused { kind, name } => { std.sys.Stdio.eprintln("bl: ${Refused { kind, name }.why()}"); 1 },
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("bl: $path: $kind"); 1 },
+        std.Malformed { .. } | std.json.Bad { .. } => { std.sys.Stdio.eprintln("bl: .bl/state.json is damaged"); 1 },
+        http.ClientError.Response { status, body, .. } => { std.sys.Stdio.eprintln("bl: ${server_said(status, body)}"); 1 },
         http.ClientError.Request { url, .. } => {
-            std.sys.Stdio.eprintln("scn: cannot reach $url: is the server running? Start one with scn serve <repo dir>")
+            std.sys.Stdio.eprintln("bl: cannot reach $url: is the server running? Start one with bl serve <repo dir>")
             1
         },
-        scion.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("scn: ${scion.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"); 1 },
-        scion.Damaged { id, at } => { std.sys.Stdio.eprintln("scn: blob $id is damaged ($at); nothing was rewritten"); 1 },
-        scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("scn: $dir is already served by another process"); 1 },
-        scion.Unsupported { found, supported } => { std.sys.Stdio.eprintln("scn: ${scion.Unsupported { found, supported }.why()}"); 1 },
-        std.os.Errno { .. } => { std.sys.Stdio.eprintln("scn: the system gave no random bytes"); 1 },
-        scion.server.BadTokens { line } => { std.sys.Stdio.eprintln("scn: SCION_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name> <expires, unix seconds>`"); 1 },
-        scion.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("scn: $setting $why"); 1 },
-        scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("scn: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
-        http.WorkerLimitExceeded { requested, limit } => { std.sys.Stdio.eprintln("scn: $requested worker threads asked, this machine allows $limit"); 1 },
+        scion.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("bl: ${scion.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"); 1 },
+        scion.Damaged { id, at } => { std.sys.Stdio.eprintln("bl: blob $id is damaged ($at); nothing was rewritten"); 1 },
+        scion.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("bl: $dir is already served by another process"); 1 },
+        scion.Unsupported { found, supported } => { std.sys.Stdio.eprintln("bl: ${scion.Unsupported { found, supported }.why()}"); 1 },
+        std.os.Errno { .. } => { std.sys.Stdio.eprintln("bl: the system gave no random bytes"); 1 },
+        scion.server.BadTokens { line } => { std.sys.Stdio.eprintln("bl: BLOODLINE_TOKENS_FILE line $line is not `<sha256 hex> <read|write> <name> <expires, unix seconds>`"); 1 },
+        scion.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("bl: $setting $why"); 1 },
+        scion.server.BadConfig { missing } => { std.sys.Stdio.eprintln("bl: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
+        http.WorkerLimitExceeded { requested, limit } => { std.sys.Stdio.eprintln("bl: $requested worker threads asked, this machine allows $limit"); 1 },
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
             | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. }
             | http.RouteConflict.BacktrackLimitExceeded { .. } => {
-            std.sys.Stdio.eprintln("scn: the server's routes clash, this is a bug in scn")
+            std.sys.Stdio.eprintln("bl: the server's routes clash, this is a bug in bl")
             1
         },
         u => cli.report(u),
@@ -178,7 +178,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
 pub fn server_said(status: u16, body: [u8]) -> str {
     let p = std.json.decode_bytes<scion.Problem>(body) ?? scion.Problem { error: "", why: "the server answered $status" }
     let said = if p.paths.is_empty() { p.why } else { "${p.why}: ${std.text.join(p.paths, ", ")}" }
-    if status == 409 { "$said (run scn rebase, fix them, then commit and land)" } else { said }
+    if status == 409 { "$said (run bl rebase, fix them, then commit and land)" } else { said }
 }
 
 priv fn show_pulled(p: Pulled) needs { std.sys.Stdio } fails { std.sys.IoError } {

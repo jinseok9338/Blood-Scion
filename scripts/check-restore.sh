@@ -1,15 +1,15 @@
 #!/bin/sh
-# Restore rehearsal for the backup order in the README. Lands a history through scn, copies the
+# Restore rehearsal for the backup order in the README. Lands a history through bl, copies the
 # repository (format, then log, then blobs.pack) while a writer keeps landing, starts a second
 # server on the copy and fails unless it serves a main the first server had, no older than the one
 # it had when the copy began, with every file on it reading back byte for byte. Then it copies in
 # the wrong order (blobs.pack before log) and fails unless the same check catches that copy.
-# Usage: scripts/check-restore.sh  (SCION_RESTORE_COMMITS, SCION_RESTORE_PORT change the defaults;
+# Usage: scripts/check-restore.sh  (BLOODLINE_RESTORE_COMMITS, BLOODLINE_RESTORE_PORT change the defaults;
 # the script uses that port and the next two)
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-commits=${SCION_RESTORE_COMMITS:-200}
-port=${SCION_RESTORE_PORT:-18996}
+commits=${BLOODLINE_RESTORE_COMMITS:-200}
+port=${BLOODLINE_RESTORE_PORT:-18996}
 tmp=$(mktemp -d)
 pids=""
 cleanup() { touch "$tmp/stop"; for p in $pids; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; rm -rf "$tmp"; }
@@ -19,11 +19,11 @@ sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 
 began=$(date +%s)
 
 cd "$root"
-blood build scion_server.main --release -o "$tmp/scion" >/dev/null
-blood build scn.main --release -o "$tmp/scn" >/dev/null
+blood build bloodline_server.main --release -o "$tmp/bloodline-server" >/dev/null
+blood build bl.main --release -o "$tmp/bl" >/dev/null
 
 serve() {
-  "$tmp/scion" "$1" "$2" 2>>"$tmp/server.err" &
+  "$tmp/bloodline-server" "$1" "$2" 2>>"$tmp/server.err" &
   pids="$pids $!"
   for _ in $(seq 1 200); do curl -s -o /dev/null "http://127.0.0.1:$2/health" && return; sleep 0.05; done
   cat "$tmp/server.err"; fail "the server on $1 did not start"
@@ -36,7 +36,7 @@ land_forever() {
     mkdir -p "src/d$((n % 7))"
     awk -v n="$n" 'BEGIN { for (i = 0; i < 200; i++) printf "commit %d line %d\n", n, i }' > "src/d$((n % 7))/f$((n % 40)).txt"
     [ $((n % 9)) -eq 0 ] && rm -f "src/d$(((n + 3) % 7))/f$(((n + 11) % 40)).txt"
-    if ! "$tmp/scn" commit -m "change $n" >/dev/null || ! "$tmp/scn" land >/dev/null; then touch "$tmp/writer.failed"; return 1; fi
+    if ! "$tmp/bl" commit -m "change $n" >/dev/null || ! "$tmp/bl" land >/dev/null; then touch "$tmp/writer.failed"; return 1; fi
     printf '%s\n' "$(curl -fsS "http://127.0.0.1:$port/head")" >> "$tmp/heads"
     n=$((n + 1))
   done
@@ -67,11 +67,11 @@ check() {
   curl -fsS "$url/list/main" > "$tmp/$2.list" || return 1
   curl -fsS "http://127.0.0.1:$port/list/$head" > "$tmp/$2.want-list" || return 1
   cmp -s "$tmp/$2.list" "$tmp/$2.want-list" || { echo "$2: the files on main differ from the first server's at $head"; return 1; }
-  "$tmp/scn" clone "$url" "$tmp/$2.clone" >/dev/null || { echo "$2: scn clone failed"; return 1; }
+  "$tmp/bl" clone "$url" "$tmp/$2.clone" >/dev/null || { echo "$2: bl clone failed"; return 1; }
   jq -r '.[] | "\(.blob)  \(.path)"' "$tmp/$2.list" > "$tmp/$2.sums"
   (cd "$tmp/$2.clone" && sha -c --quiet "$tmp/$2.sums") || { echo "$2: a cloned file does not match its blob id"; return 1; }
   files=$(jq length "$tmp/$2.list")
-  got=$(cd "$tmp/$2.clone" && find . -type f ! -path './.scn/*' | wc -l | tr -d ' ')
+  got=$(cd "$tmp/$2.clone" && find . -type f ! -path './.bl/*' | wc -l | tr -d ' ')
   [ "$got" -eq "$files" ] || { echo "$2: the clone has $got files, main lists $files"; return 1; }
   echo "$2: main is landing $at of $(landings) (landing $from when the copy began); $files files read back"
 }
@@ -79,7 +79,7 @@ check() {
 mkdir -p "$tmp/repo" "$tmp/good" "$tmp/bad"
 serve "$tmp/repo" "$port"
 export USER=ci
-"$tmp/scn" clone "http://127.0.0.1:$port" "$tmp/work" >/dev/null
+"$tmp/bl" clone "http://127.0.0.1:$port" "$tmp/work" >/dev/null
 : > "$tmp/heads"
 land_forever > "$tmp/writer.log" 2>&1 &
 writer=$!

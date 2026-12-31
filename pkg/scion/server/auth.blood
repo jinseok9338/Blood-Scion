@@ -36,7 +36,7 @@ pub enum Access {
 }
 
 /// Parses the tokens file: one `<sha256 hex> <read|write> <name> <expires, unix seconds>` per
-/// line, as `scn token` prints them; blank lines and lines starting with `#` are skipped.
+/// line, as `bl token` prints them; blank lines and lines starting with `#` are skipped.
 pub fn Tokens.parse(text: str) -> Tokens fails { BadTokens } {
     let by_hash: Map<str, Grant> = Map.new()
     let n: u64 = 0
@@ -70,9 +70,9 @@ pub fn token_line(token: str, role: Role, name: str, expires: u64) -> str {
     "${token_hash(token)} ${if role == Role.Read { "read" } else { "write" }} $name $expires"
 }
 
-/// A new token: `scn_` and 32 random bytes, base64url.
-pub fn new_token() -> str needs { std.sys.Random } fails { std.os.Errno } ensures { r => r.len() == 47 } {
-    "scn_${std.enc.base64_str(std.sys.Random.bytes(32)?, std.enc.Base64.UrlNoPad)}"
+/// A new token: `bl_` and 32 random bytes, base64url.
+pub fn new_token() -> str needs { std.sys.Random } fails { std.os.Errno } ensures { r => r.len() == 46 } {
+    "bl_${std.enc.base64_str(std.sys.Random.bytes(32)?, std.enc.Base64.UrlNoPad)}"
 }
 
 /// `/health` is open to anyone; reading needs a `read` or `write` token; anything else needs
@@ -89,7 +89,7 @@ pub fn access(t: Tokens, method: http.Method, pattern: str, authorization: Optio
     Access.Allowed { name: g.name.clone() }
 }
 
-/// Requests per second each token may make when `SCION_RATE` is not set.
+/// Requests per second each token may make when `BLOODLINE_RATE` is not set.
 pub const DEFAULT_RATE: u64 = 50
 
 /// A token bucket: up to `10 * rate` requests at once, refilled at `rate` per second.
@@ -158,11 +158,11 @@ pub struct AccessConfig {
     pub rate: u64
 }
 
-/// The tokens in the file `SCION_TOKENS_FILE` names and the rate in `SCION_RATE`, or `.None`
-/// when `SCION_TOKENS_FILE` is unset: then the server listens on 127.0.0.1 only.
+/// The tokens in the file `BLOODLINE_TOKENS_FILE` names and the rate in `BLOODLINE_RATE`, or `.None`
+/// when `BLOODLINE_TOKENS_FILE` is unset: then the server listens on 127.0.0.1 only.
 pub fn access_from_env(vars: Vec<(str, str)>) -> Option<AccessConfig> needs { std.sys.Fs } fails { std.sys.IoError, BadTokens, BadConfig } {
     for (k, v) in vars {
-        if k == "SCION_TOKENS_FILE" && !v.is_empty() {
+        if k == "BLOODLINE_TOKENS_FILE" && !v.is_empty() {
             let text = std.bytes.to_str(std.sys.Fs.read(v)?) ?? fail BadTokens { line: 0 }
             return .Some(AccessConfig { tokens: Tokens.parse(text)?, rate: rate_from_env(vars)? })
         }
@@ -204,13 +204,13 @@ pub fn bearer_name(t: Tokens, authorization: Option<str>) -> Option<str> {
     .Some(g.name.clone())
 }
 
-/// Requests per second per token, from `SCION_RATE`, or [[DEFAULT_RATE]] when it is not set. A
+/// Requests per second per token, from `BLOODLINE_RATE`, or [[DEFAULT_RATE]] when it is not set. A
 /// value that is not a whole number above 0 is refused at start, not replaced by the default.
 pub fn rate_from_env(vars: Vec<(str, str)>) -> u64 fails { BadConfig } {
     for (k, v) in vars {
-        if k == "SCION_RATE" && !v.is_empty() {
+        if k == "BLOODLINE_RATE" && !v.is_empty() {
             let n = std.num.parse_u64(v) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
-            if n == 0 { fail BadConfig { missing: ["a whole number of requests a second above 0 in SCION_RATE"] } }
+            if n == 0 { fail BadConfig { missing: ["a whole number of requests a second above 0 in BLOODLINE_RATE"] } }
             return n
         }
     }

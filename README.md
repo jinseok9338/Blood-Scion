@@ -1,4 +1,4 @@
-# Blood Scion
+# Bloodline
 
 A small version control server in the spirit of Meta's [Mononoke](https://github.com/facebook/sapling/tree/main/eden/mononoke), written in [Blood](https://github.com/anomalyco/blood).
 
@@ -10,113 +10,113 @@ Clients send changes; the **server** puts them on a single `main`, rebasing on t
 
 Measured against git on the same history (a real repository's 1,452 first-parent commits replayed into both, squashed into one line), on a busy laptop:
 
-| | git | Scion |
+| | git | Bloodline |
 |---|---|---|
 | 16 writers landing different files at once | 58.5 s, 1,699 push retries, worst commit waited 50 s | **14.1 s, 0 retries**, worst 0.85 s |
 | One commit published (upload, commit, land) | 60.6 ms (`git push`) | **9.8 ms** |
-| Fetch the tree (5,135 files) | 1.66 s (`git clone`) | **1.0–1.4 s** (`scn clone`) |
+| Fetch the tree (5,135 files) | 1.66 s (`git clone`) | **1.0–1.4 s** (`bl clone`) |
 | Status, nothing changed | 0.047 s | **0.04 s** |
 | Storage | **72 MB** | 86 MB |
 
-The trade-off: conflicts are decided per **file**. Two edits to different lines of the same file are a conflict (409) that the client resolves with `scn rebase`, where git's rebase would merge them. Mononoke makes the same choice. In two real repositories, 10.2% and 5.0% of commits shared a file with one landed in the previous 10 minutes: in the first through a few core source files, in the second mostly through generated translation files.
+The trade-off: conflicts are decided per **file**. Two edits to different lines of the same file are a conflict (409) that the client resolves with `bl rebase`, where git's rebase would merge them. Mononoke makes the same choice. In two real repositories, 10.2% and 5.0% of commits shared a file with one landed in the previous 10 minutes: in the first through a few core source files, in the second mostly through generated translation files.
 
 ## Quick start
 
-Build with Blood 0.0.26, or take `scion-linux-x86_64` and `scn-linux-x86_64` from the [releases](../../releases).
+Build with Blood 0.0.26, or take `bloodline-server-linux-x86_64` and `bl-linux-x86_64` from the [releases](../../releases).
 
 ```sh
-blood build scn.main -o scn          # one binary: client and server
+blood build bl.main -o bl           # one binary: client and server
 
-scn serve myrepo -p 8080              # serve a repository (created if missing), on 127.0.0.1 without tokens
-scn clone http://localhost:8080 work  # in another terminal
+bl serve myrepo -p 8080              # serve a repository (created if missing), on 127.0.0.1 without tokens
+bl clone http://localhost:8080 work  # in another terminal
 cd work
 echo hello > hello.txt
-scn status                            # A hello.txt
-scn commit -m "add hello"             # a draft on the server; main does not move
-scn land                              # onto main, then pull
-scn log
+bl status                            # A hello.txt
+bl commit -m "add hello"             # a draft on the server; main does not move
+bl land                              # onto main, then pull
+bl log
 ```
 
-If a land is refused because main changed the same files: `scn rebase`, fix the files marked `C` (main's version is under `.scn/theirs/`), then `scn commit` and `scn land` again.
+If a land is refused because main changed the same files: `bl rebase`, fix the files marked `C` (main's version is under `.bl/theirs/`), then `bl commit` and `bl land` again.
 
-**Access.** Without `SCION_TOKENS_FILE` the server listens on 127.0.0.1 only. To serve others, make a token per user or CI job and put the printed line in that file:
+**Access.** Without `BLOODLINE_TOKENS_FILE` the server listens on 127.0.0.1 only. To serve others, make a token per user or CI job and put the printed line in that file:
 
 ```sh
-scn token alice                 # prints the token once; the file line goes to stderr
-scn token ci --read-only --days 30
-SCION_TOKENS_FILE=tokens scn serve myrepo -p 8080
-SCN_TOKEN=scn_... scn clone http://server:8080 work
+bl token alice                 # prints the token once; the file line goes to stderr
+bl token ci --read-only --days 30
+BLOODLINE_TOKENS_FILE=tokens bl serve myrepo -p 8080
+BL_TOKEN=bl_... bl clone http://server:8080 work
 ```
 
-The file holds only each token's SHA-256, its role (`read` or `write`), a name and an expiry. Remove a line and restart to revoke a token. Each token may make `SCION_RATE` requests a second (default 50, bursts of 500); more get 429. A commit's author is the token's name.
+The file holds only each token's SHA-256, its role (`read` or `write`), a name and an expiry. Remove a line and restart to revoke a token. Each token may make `BLOODLINE_RATE` requests a second (default 50, bursts of 500); more get 429. A commit's author is the token's name.
 
 **Request and audit log.** The server writes JSON lines to standard error: one `request` line per answered request (token name, method, route pattern such as `/land/{id}`, status, `took_us`), and for every refusal or failure a `refused` or `failed` line with its cause (401, 403, 429, store errors, disk errors). Tokens are never logged; clients get only generic reasons for 5xx answers. Ship standard error off the host. Put a TLS proxy in front: tokens must not cross a network in plain HTTP.
 
-A running server describes itself and its whole API at `GET /llms.txt`. `GET /list` answers at most 1,000 files at a time: ask for more in pages with `limit` and `after`, and a listing of more without `limit` is refused (400). `GET /health` answers main once the blob and log stores answer, and 503 while one does not. On SIGTERM or SIGINT the server stops accepting connections and gives requests in flight 30 s to finish. `GET /metrics` gives, in the Prometheus text format, how many requests each route answered with each status and how long they took (`scion_request_seconds`): lands are `route="/land/{id}"`, refused ones `status="409"`. It needs a token like any read, so a scraper gets its own: `scn token metrics --read-only`.
+A running server describes itself and its whole API at `GET /llms.txt`. `GET /list` answers at most 1,000 files at a time: ask for more in pages with `limit` and `after`, and a listing of more without `limit` is refused (400). `GET /health` answers main once the blob and log stores answer, and 503 while one does not. On SIGTERM or SIGINT the server stops accepting connections and gives requests in flight 30 s to finish. `GET /metrics` gives, in the Prometheus text format, how many requests each route answered with each status and how long they took (`bloodline_request_seconds`): lands are `route="/land/{id}"`, refused ones `status="409"`. It needs a token like any read, so a scraper gets its own: `bl token metrics --read-only`.
 
-To keep blobs in an S3-compatible bucket as well (S3, R2), so that a lost disk does not lose them, set all of `SCION_S3_ENDPOINT` (e.g. `https://<account>.r2.cloudflarestorage.com`), `SCION_S3_BUCKET`, `SCION_S3_ACCESS_KEY` and `SCION_S3_SECRET_KEY`, and optionally `SCION_S3_REGION` (default `us-east-1`). The endpoint must be `https://` unless it is on 127.0.0.1, ::1 or localhost.
+To keep blobs in an S3-compatible bucket as well (S3, R2), so that a lost disk does not lose them, set all of `BLOODLINE_S3_ENDPOINT` (e.g. `https://<account>.r2.cloudflarestorage.com`), `BLOODLINE_S3_BUCKET`, `BLOODLINE_S3_ACCESS_KEY` and `BLOODLINE_S3_SECRET_KEY`, and optionally `BLOODLINE_S3_REGION` (default `us-east-1`). The endpoint must be `https://` unless it is on 127.0.0.1, ::1 or localhost.
 
-To keep the log in PostgreSQL as well, set `SCION_PG_URL` (e.g. `postgres://user:pass@host/db`) and optionally `SCION_PG_REPO` (default `main`; one database can hold several repositories). Off this machine the URL must set `sslmode=require` or `sslmode=verify-full` (both check the certificate and the host name); the server refuses to start otherwise. Any `SCION_<NAME>` setting can instead come from a file named by `SCION_<NAME>_FILE` (Docker and Kubernetes secrets). The database role needs only `SELECT` and `INSERT` on `scion_log` once the table exists. With both a bucket and a database, a server started on an empty folder serves the same main, history and files; several servers on one database land in one order, and each read of main (`/head`, `/log`, `/files`, `/list`) first asks the database what the others landed, so a read on one server sees a landing on another that answered before it. That costs one database round trip per read: measured on one MacBook Pro with PostgreSQL in Docker, about 3,400 `/head` a second per server instead of about 44,000 without a database.
+To keep the log in PostgreSQL as well, set `BLOODLINE_PG_URL` (e.g. `postgres://user:pass@host/db`) and optionally `BLOODLINE_PG_REPO` (default `main`; one database can hold several repositories). Off this machine the URL must set `sslmode=require` or `sslmode=verify-full` (both check the certificate and the host name); the server refuses to start otherwise. Any `BLOODLINE_<NAME>` setting can instead come from a file named by `BLOODLINE_<NAME>_FILE` (Docker and Kubernetes secrets). The database role needs only `SELECT` and `INSERT` on `scion_log` once the table exists. With both a bucket and a database, a server started on an empty folder serves the same main, history and files; several servers on one database land in one order, and each read of main (`/head`, `/log`, `/files`, `/list`) first asks the database what the others landed, so a read on one server sees a landing on another that answered before it. That costs one database round trip per read: measured on one MacBook Pro with PostgreSQL in Docker, about 3,400 `/head` a second per server instead of about 44,000 without a database.
 
 ## How it works
 
 - **Changesets** list only the files that changed, like Mononoke's Bonsai changesets. A changeset's id is the SHA-256 hash of a fixed encoding; a blob's id is the hash of its bytes.
 - **The log** (`log`) is append-only. Every landing appends one record and is synced before the server answers. Restarting replays it into an in-memory index of paths, blob ids and changeset ids; a changeset's author, message and changes are read back from the log when `/log` or a landed draft needs them. With a database configured, each record is first written there at the next position; a server that finds the position taken reads what it missed and plans again.
-- **Blobs** live in one append-only pack (`blobs.pack`), zstd-compressed, as a delta from the previous version of the same path when that is smaller. `scn repack <dir>`, run while the server is stopped, rewrites the pack like `git gc`: main's version of each file whole, older versions as deltas from newer ones, up to 50 deep. Measured on vuejs/core (6,699 commits): 15.1 MB to 10.9 MB in 4.5 s, clone of main 0.11-0.13 s to 0.10-0.11 s, reading old versions about twice as slow (pnpm-lock.yaml median 1.2 ms to 2.8 ms). With a bucket configured, each record is also put there before the upload is answered, and a blob missing from the pack is read back from the bucket.
+- **Blobs** live in one append-only pack (`blobs.pack`), zstd-compressed, as a delta from the previous version of the same path when that is smaller. `bl repack <dir>`, run while the server is stopped, rewrites the pack like `git gc`: main's version of each file whole, older versions as deltas from newer ones, up to 50 deep. Measured on vuejs/core (6,699 commits): 15.1 MB to 10.9 MB in 4.5 s, clone of main 0.11-0.13 s to 0.10-0.11 s, reading old versions about twice as slow (pnpm-lock.yaml median 1.2 ms to 2.8 ms). With a bucket configured, each record is also put there before the upload is answered, and a blob missing from the pack is read back from the bucket.
 - **Format:** the file `format` in the repository directory names the format its log and pack are written in (now 1), and with a database each format a server used is a row at position minus that number. A server refuses a repository in a newer format before changing anything in it, so going back to an older release after a format change fails at start instead of cutting off records it cannot read. A repository from before this file existed is format 1 and gets the file on its next start. Releases before v0.31 do not check it.
 - **Durability** is tested by cutting power at every disk operation of a landing and checking what a restart serves (912 cuts over HTTP), plus every sequence of commits, landings and restarts of three drafts on two files (7,995 states) checked against a model of pushrebase, on the index and on disk.
 - **Specification:** what is reproduced from Mononoke and what is not is in [issue #11](../../issues/11).
 
 ## Deploying
 
-The server speaks plain HTTP. Put a TLS reverse proxy with an audited TLS stack in front of it (Caddy below) and keep the server itself on loopback or a private network. Behind a proxy, always set `SCION_TOKENS_FILE`: the proxy makes even a 127.0.0.1 server reachable from the network. With tokens the server listens on every address, so the container network, the unit's address filter or a firewall must keep its port private.
+The server speaks plain HTTP. Put a TLS reverse proxy with an audited TLS stack in front of it (Caddy below) and keep the server itself on loopback or a private network. Behind a proxy, always set `BLOODLINE_TOKENS_FILE`: the proxy makes even a 127.0.0.1 server reachable from the network. With tokens the server listens on every address, so the container network, the unit's address filter or a firewall must keep its port private.
 
-`scion <repo dir> [port]` (default 8080) reads `SCION_TOKENS_FILE`, `SCION_RATE`, `SCION_S3_ENDPOINT`, `SCION_S3_BUCKET`, `SCION_S3_ACCESS_KEY`, `SCION_S3_SECRET_KEY`, `SCION_S3_REGION`, `SCION_PG_URL`, `SCION_PG_REPO`, and `SCION_<NAME>_FILE` for each of them except the tokens file, all described above. It logs to standard error and stops on SIGTERM. It holds at most the open-file limit less 64 connections and closes one past that at once, so a flood of connections cannot leave a write without a file to open. It reads the limit from `/proc/self/limits` on Linux and assumes 256 elsewhere; raise it with `ulimit -n` or systemd's `LimitNOFILE=` for more connections. Reads are answered on one thread, writes and uploads on 2 worker threads, and blobs are compressed on one thread of its own, so the encoders' memory is held once and not once per worker; after each write the freed heap is handed back to the system. A read never waits for a disk sync or a pack write, and writers waiting for a sync share one. A read sees a commit or a landing only once it is on disk, the same moment the client that wrote it hears back, so nothing a read saw can vanish in a power cut. When 64 writes are running or waiting, the next one gets 503 with `Retry-After: 1`.
+`bloodline-server <repo dir> [port]` (default 8080) reads `BLOODLINE_TOKENS_FILE`, `BLOODLINE_RATE`, `BLOODLINE_S3_ENDPOINT`, `BLOODLINE_S3_BUCKET`, `BLOODLINE_S3_ACCESS_KEY`, `BLOODLINE_S3_SECRET_KEY`, `BLOODLINE_S3_REGION`, `BLOODLINE_PG_URL`, `BLOODLINE_PG_REPO`, and `BLOODLINE_<NAME>_FILE` for each of them except the tokens file, all described above. It logs to standard error and stops on SIGTERM. It holds at most the open-file limit less 64 connections and closes one past that at once, so a flood of connections cannot leave a write without a file to open. It reads the limit from `/proc/self/limits` on Linux and assumes 256 elsewhere; raise it with `ulimit -n` or systemd's `LimitNOFILE=` for more connections. Reads are answered on one thread, writes and uploads on 2 worker threads, and blobs are compressed on one thread of its own, so the encoders' memory is held once and not once per worker; after each write the freed heap is handed back to the system. A read never waits for a disk sync or a pack write, and writers waiting for a sync share one. A read sees a commit or a landing only once it is on disk, the same moment the client that wrote it hears back, so nothing a read saw can vanish in a power cut. When 64 writes are running or waiting, the next one gets 503 with `Retry-After: 1`.
 
 **Container.** The [`Dockerfile`](Dockerfile) builds the server from this checkout and runs it as user 10001 on the volume `/data`, port 8080. It is linux/amd64 on every host because Blood ships only an x86_64 Linux toolchain. With Caddy on the same Compose network, only Caddy publishes a port:
 
 ```yaml
 # compose.yaml
 services:
-  scion:
+  bloodline:
     build: .
-    environment: { SCION_TOKENS_FILE: /run/secrets/scion_tokens }
-    secrets: [scion_tokens]
-    volumes: [scion-data:/data]
+    environment: { BLOODLINE_TOKENS_FILE: /run/secrets/bloodline_tokens }
+    secrets: [bloodline_tokens]
+    volumes: [bloodline-data:/data]
     restart: unless-stopped
   caddy:
     image: caddy:2
     ports: ["80:80", "443:443"]
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy-data:/data]
     restart: unless-stopped
-secrets: { scion_tokens: { file: ./tokens } }
-volumes: { scion-data: {}, caddy-data: {} }
+secrets: { bloodline_tokens: { file: ./tokens } }
+volumes: { bloodline-data: {}, caddy-data: {} }
 ```
 
 ```
 # Caddyfile: Caddy gets and renews the certificate itself
-scion.example.com {
-	reverse_proxy scion:8080
+bloodline.example.com {
+	reverse_proxy bloodline:8080
 }
 ```
 
-The `tokens` file must be readable by user 10001 in the container. Keep S3 and database secrets out of `compose.yaml`: add them as secrets and point `SCION_S3_SECRET_KEY_FILE` or `SCION_PG_URL_FILE` at `/run/secrets/<name>`.
+The `tokens` file must be readable by user 10001 in the container. Keep S3 and database secrets out of `compose.yaml`: add them as secrets and point `BLOODLINE_S3_SECRET_KEY_FILE` or `BLOODLINE_PG_URL_FILE` at `/run/secrets/<name>`.
 
 **systemd.** On a host without containers, with Caddy on the same host (`reverse_proxy 127.0.0.1:8080`):
 
 ```ini
-# /etc/systemd/system/scion.service
+# /etc/systemd/system/bloodline.service
 [Unit]
-Description=Blood Scion server
+Description=Bloodline server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/scion /var/lib/scion 8080
-LoadCredential=tokens:/etc/scion/tokens
-Environment=SCION_TOKENS_FILE=%d/tokens
+ExecStart=/usr/local/bin/bloodline-server /var/lib/bloodline 8080
+LoadCredential=tokens:/etc/bloodline/tokens
+Environment=BLOODLINE_TOKENS_FILE=%d/tokens
 DynamicUser=yes
-StateDirectory=scion
+StateDirectory=bloodline
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -130,7 +130,7 @@ TimeoutStopSec=40
 WantedBy=multi-user.target
 ```
 
-`IPAddressDeny`/`IPAddressAllow` drop every packet to or from an address other than this host, so the port stays private even though the server listens on every address. They block the server's own connections too: with a bucket or a remote database, allow those addresses as well, or drop the two lines and close port 8080 in the firewall. Further secrets go in the same way: `LoadCredential=s3_secret:/etc/scion/s3_secret` and `Environment=SCION_S3_SECRET_KEY_FILE=%d/s3_secret`. `TimeoutStopSec` is above the 30 s the server gives requests in flight.
+`IPAddressDeny`/`IPAddressAllow` drop every packet to or from an address other than this host, so the port stays private even though the server listens on every address. They block the server's own connections too: with a bucket or a remote database, allow those addresses as well, or drop the two lines and close port 8080 in the firewall. Further secrets go in the same way: `LoadCredential=s3_secret:/etc/bloodline/s3_secret` and `Environment=BLOODLINE_S3_SECRET_KEY_FILE=%d/s3_secret`. `TimeoutStopSec` is above the 30 s the server gives requests in flight.
 
 ## Backup and restore
 
@@ -142,11 +142,11 @@ cp repo/log backup/
 cp repo/blobs.pack backup/
 ```
 
-Every blob the copied log names is then in the copied pack, and the copy serves main as it was when the log copy began or later. Copied the other way round, a commit landed between the two copies names blobs the pack copy lacks. A file copied in the middle of a write ends in part of a record: the server started on the copy moves that tail to `log.torn.<offset>` or `blobs.pack.torn.<offset>` and serves the whole records before it. `rsync` works the same as `cp`; an atomic snapshot of the volume (ZFS, LVM) needs no order. Do not copy while `scn repack` runs, since it replaces the pack. From a container, copy out of the volume the same way: `docker run --rm -v scion-data:/data:ro -v "$PWD/backup":/backup ubuntu:24.04 sh -c 'cp /data/format /data/log /data/blobs.pack /backup/'` (`cp` copies the files in the order given).
+Every blob the copied log names is then in the copied pack, and the copy serves main as it was when the log copy began or later. Copied the other way round, a commit landed between the two copies names blobs the pack copy lacks. A file copied in the middle of a write ends in part of a record: the server started on the copy moves that tail to `log.torn.<offset>` or `blobs.pack.torn.<offset>` and serves the whole records before it. `rsync` works the same as `cp`; an atomic snapshot of the volume (ZFS, LVM) needs no order. Do not copy while `bl repack` runs, since it replaces the pack. From a container, copy out of the volume the same way: `docker run --rm -v bloodline-data:/data:ro -v "$PWD/backup":/backup ubuntu:24.04 sh -c 'cp /data/format /data/log /data/blobs.pack /backup/'` (`cp` copies the files in the order given).
 
-To restore, put the files in an empty directory and start the server on it. [`scripts/check-restore.sh`](scripts/check-restore.sh) rehearses this in CI: it lands a history through `scn`, copies the repository in this order while landings continue, starts a second server on the copy, and fails unless that server's main is one the first server had, no older than at the start of the copy, with the same history and every file reading back byte for byte. It also copies in the wrong order and fails unless that copy is caught.
+To restore, put the files in an empty directory and start the server on it. [`scripts/check-restore.sh`](scripts/check-restore.sh) rehearses this in CI: it lands a history through `bl`, copies the repository in this order while landings continue, starts a second server on the copy, and fails unless that server's main is one the first server had, no older than at the start of the copy, with the same history and every file reading back byte for byte. It also copies in the wrong order and fails unless that copy is caught.
 
-With a bucket configured, a blob the pack lacks is read from the bucket, so a restored directory needs the same `SCION_S3_*` settings and a bucket that still holds what it held. The server never deletes an object; turn on versioning or replication in the bucket so an operator mistake can be undone. With a database configured, the database is the log of record: back it up with `pg_dump --table=scion_log` first and copy the bucket after it (a blob reaches the bucket before the record that names it reaches the database). Restore the table before starting a server: a server does not copy its local log into an empty table, and its writes fail until the records before them are there.
+With a bucket configured, a blob the pack lacks is read from the bucket, so a restored directory needs the same `BLOODLINE_S3_*` settings and a bucket that still holds what it held. The server never deletes an object; turn on versioning or replication in the bucket so an operator mistake can be undone. With a database configured, the database is the log of record: back it up with `pg_dump --table=scion_log` first and copy the bucket after it (a blob reaches the bucket before the record that names it reaches the database). Restore the table before starting a server: a server does not copy its local log into an empty table, and its writes fail until the records before them are there.
 
 ## Development
 

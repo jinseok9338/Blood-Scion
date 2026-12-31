@@ -1,7 +1,7 @@
 namespace scion.server
 
 test "each request is one line with who, route and status; refusals add why; the token never shows" {
-    let token = "scn_audit-reader"
+    let token = "bl_audit-reader"
     let t = Tokens.parse(token_line(token, Role.Read, "ci", 9_999_999_999))?
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
@@ -9,7 +9,7 @@ test "each request is one line with who, route and status; refusals add why; the
         provide { std.sys.Threads.Live, scion.Squeeze.Lane, Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 50), Hardened(counts) } {
             assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer $token")).status == 200
             assert http.call_exchange(http.TestReq.get("/head")).status == 401
-            assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer scn_nope")).status == 401
+            assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer bl_nope")).status == 401
             assert http.call_exchange(http.TestReq.post("/land/x").header("authorization", "Bearer $token")).status == 403
         }
         let got = Audit.recorded()
@@ -23,7 +23,7 @@ test "each request is one line with who, route and status; refusals add why; the
             "refused ci POST /land/{id} 403 read token writing",
             "request ci POST /land/{id} 403 ",
         ]
-        for e in got { assert !std.json.encode(e).contains(token) && !std.json.encode(e).contains("scn_nope") }
+        for e in got { assert !std.json.encode(e).contains(token) && !std.json.encode(e).contains("bl_nope") }
     }
 }
 

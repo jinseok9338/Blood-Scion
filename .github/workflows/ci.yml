@@ -76,16 +76,16 @@ jobs:
           VERSION: ${{ steps.version.outputs.next }}
         run: |
           printf 'namespace scion.server\n\npub const VERSION: str = "%s"\n' "$VERSION" > pkg/scion/server/version.blood
-          blood build scion_server.main -o scion-linux-x86_64
-          blood build scn.main -o scn-linux-x86_64
+          blood build bloodline_server.main -o bloodline-server-linux-x86_64
+          blood build bl.main -o bl-linux-x86_64
           ./scripts/sbom.sh "$VERSION" > sbom.cdx.json
       - if: steps.version.outputs.next != ''
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            scion-linux-x86_64
-            scn-linux-x86_64
+            bloodline-server-linux-x86_64
+            bl-linux-x86_64
             sbom.cdx.json
       - if: steps.version.outputs.next != ''
         env:
@@ -94,4 +94,4 @@ jobs:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
           cp "$BUNDLE" provenance.sigstore.json
-          gh release create "v$VERSION" scion-linux-x86_64 scn-linux-x86_64 sbom.cdx.json provenance.sigstore.json --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+          gh release create "v$VERSION" bloodline-server-linux-x86_64 bl-linux-x86_64 sbom.cdx.json provenance.sigstore.json --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes

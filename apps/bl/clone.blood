@@ -1,5 +1,5 @@
-/// `scn clone`: a new working copy of main.
-namespace scn
+/// `bl clone`: a new working copy of main.
+namespace bl
 
 pub fn clone(api: scion.Api.Http.Client, dir: str) needs { http.Call, std.sys.Fs } fails { http.ClientError, std.sys.IoError, Refused } {
     if std.sys.Fs.exists(std.path.join(dir, STATE_DIR))? { fail Refused { kind: .AlreadyAWorkingCopy, name: dir.clone() } }

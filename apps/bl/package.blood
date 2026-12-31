@@ -1,6 +1,6 @@
 Package {
-    name: "scn"
-    entry: "scn.main"
+    name: "bl"
+    entry: "bl.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "scion", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

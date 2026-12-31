@@ -26,7 +26,7 @@ for block in re.findall(r"LockedDep \{(.*?)\n    \}", text, re.S):
     })
 print(json.dumps({
     "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
-    "metadata": {"component": {"type": "application", "name": "blood-scion", "version": version,
+    "metadata": {"component": {"type": "application", "name": "bloodline", "version": version,
                                "purl": f"pkg:github/jinseok9338/Blood-Scion@v{version}"}},
     "components": components,
 }, indent=2))

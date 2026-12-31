@@ -1,5 +1,5 @@
-/// `scn status` and `scn commit`: what changed since the last sync, and recording it as a draft.
-namespace scn
+/// `bl status` and `bl commit`: what changed since the last sync, and recording it as a draft.
+namespace bl
 
 @derive(Copy, Eq, Show)
 pub enum Diff.Kind { Added, Modified, Deleted }
@@ -10,7 +10,7 @@ pub struct Diff {
     pub path: str
 }
 
-/// Every file under `dir`, relative and sorted. Names the server would refuse, `.scn` and `.git` among them, are skipped.
+/// Every file under `dir`, relative and sorted. Names the server would refuse, `.bl` and `.git` among them, are skipped.
 pub fn walk(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<str> = []
     let pending: Vec<str> = [""]
@@ -54,7 +54,7 @@ pub fn diff(dir: str, mut s: State) -> Vec<Diff> needs { std.sys.Fs } fails { st
     out
 }
 
-/// `scn status`: the changes, saving any stamps refreshed along the way, as git status refreshes its index.
+/// `bl status`: the changes, saving any stamps refreshed along the way, as git status refreshes its index.
 pub fn status(dir: str) -> Vec<Diff> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Refused } {
     let s = load_state(dir)?
     let before = s.stamps.clone()

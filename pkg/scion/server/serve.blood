@@ -63,7 +63,7 @@ priv fn open_to(dir: str, port: u16, access: Option<AccessConfig>)
         std.sys.Stdio.eprintln("auth: ${a.tokens.len()} token(s) accepted, ${a.rate} requests a second each; listening on every address")
         provide { Identity.FromTokens(a.tokens), Live(dir), scion.Api.Http.App, Gate(a.tokens, a.rate) } { run(http.ANY_ADDR, port)? }
     } else {
-        std.sys.Stdio.eprintln("auth: off (no SCION_TOKENS_FILE), so only this machine may connect: listening on 127.0.0.1")
+        std.sys.Stdio.eprintln("auth: off (no BLOODLINE_TOKENS_FILE), so only this machine may connect: listening on 127.0.0.1")
         provide { Identity.Anyone, Live(dir), scion.Api.Http.App, Open } { run(http.LOOPBACK, port)? }
     }
 }

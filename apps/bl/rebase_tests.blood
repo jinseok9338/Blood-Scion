@@ -1,4 +1,4 @@
-namespace scn
+namespace bl
 
 test "after a refused land, rebase keeps your edit as a conflict and the next land succeeds" {
     provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
@@ -16,11 +16,11 @@ test "after a refused land, rebase keeps your edit as a conflict and the next la
         let r = rebase("/b")?
         assert r == Rebased { onto: api.head()?, updated: [], deleted: [], conflicts: ["f"] }
         assert std.sys.Fs.read_text("/b/f")? == "theirs"
-        assert std.sys.Fs.read_text("/b/.scn/theirs/f")? == "mine"
+        assert std.sys.Fs.read_text("/b/.bl/theirs/f")? == "mine"
         assert load_state("/b")?.drafts.is_empty()
         write("/b/f", "both")?
         let _ = commit("/b", "resolve", "bo", 3)?
-        assert !std.sys.Fs.exists("/b/.scn/theirs")?
+        assert !std.sys.Fs.exists("/b/.bl/theirs")?
         let _ = land("/b")?
         assert api.get_blob(api.file("main", "f")?.blob)? == std.bytes.of_str("both")
     }

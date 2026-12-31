@@ -48,17 +48,17 @@ priv fn Tally.observe(mut t: Tally, took_ns: u64) {
     for i in 0..BUCKETS.len() { if took_ns <= BUCKETS[i].0 { t.within[i] += 1 } }
 }
 
-/// The counts in the Prometheus text format: `scion_request_seconds_count` is how many requests a
+/// The counts in the Prometheus text format: `bloodline_request_seconds_count` is how many requests a
 /// route answered with a status, `_sum` how long they took together, `_bucket` how many took at
 /// most `le` seconds.
 pub fn Counts.text(c: Counts) -> str {
-    let out = "# HELP scion_request_seconds Time the server took to answer, by route and status.\n# TYPE scion_request_seconds histogram\n"
+    let out = "# HELP bloodline_request_seconds Time the server took to answer, by route and status.\n# TYPE bloodline_request_seconds histogram\n"
     for t in c.tallies {
         let labels = "route=\"${t.route}\",status=\"${t.status}\""
-        for i in 0..BUCKETS.len() { out.push("scion_request_seconds_bucket{$labels,le=\"${BUCKETS[i].1}\"} ${t.within[i]}\n") }
-        out.push("scion_request_seconds_bucket{$labels,le=\"+Inf\"} ${t.count}\n")
-        out.push("scion_request_seconds_sum{$labels} ${seconds(t.sum_ns)}\n")
-        out.push("scion_request_seconds_count{$labels} ${t.count}\n")
+        for i in 0..BUCKETS.len() { out.push("bloodline_request_seconds_bucket{$labels,le=\"${BUCKETS[i].1}\"} ${t.within[i]}\n") }
+        out.push("bloodline_request_seconds_bucket{$labels,le=\"+Inf\"} ${t.count}\n")
+        out.push("bloodline_request_seconds_sum{$labels} ${seconds(t.sum_ns)}\n")
+        out.push("bloodline_request_seconds_count{$labels} ${t.count}\n")
     }
     out
 }
