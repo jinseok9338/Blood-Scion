@@ -172,9 +172,10 @@ pub const WORKERS: u64 = 2
 
 /// Serves until SIGTERM or SIGINT, then gives requests in flight [[DRAIN_MS]] to finish. Reads are
 /// answered on this thread; writes and uploads on a pool of worker threads, so no read waits
-/// behind a large blob.
+/// behind a large blob. A task of its own keeps the git export within [[EXPORT_EVERY]] positions
+/// of main and stops, after the step it is taking, when the server does.
 priv fn run(addr: u32, port: u16)
-    needs { std.sys.Fs, bloodline.Api, GitRead, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Fs, bloodline.Api, GitRead, Exporter, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
     let counts = std.sync.Shared.new_mutex(Counts.empty())
@@ -187,6 +188,8 @@ priv fn run(addr: u32, port: u16)
             let workers = fork { pool.run() }
             defer std.tasks.Task.join_ok(move workers)
             defer pool.close()
+            let exporter = fork { keep_exporting(EXPORT_EVERY) }
+            defer std.tasks.Task.cancel(move exporter)
             provide { Hardened(counts), http.Ticker.None, http.WorkerLane.FromPool(pool), http.PipeLane.None } { run_exchange(addr, port, files)? }
         }
     }

@@ -1,0 +1,47 @@
+/// The export a running server keeps on its own, one bounded step at a time: a step holds the
+/// mirror for at most [[MIRROR_STEP]] derived positions or [[EXPORT_STEP]] objects of a pack, so a
+/// long catch-up never holds it for long, and holds at most one pack's objects in memory.
+namespace bloodline
+
+/// Positions the mirror derives in one step.
+pub const MIRROR_STEP: u64 = 256
+/// Objects one step gathers or writes of the pack being built.
+pub const EXPORT_STEP: u64 = 1_024
+
+/// What one [[Repo.export_step]] did: nothing, derived the mirror through position `to`, took a
+/// slice of the pack being built, or added the pack `x`.
+@derive(Copy, Eq, Show)
+pub enum ExportStep { Idle, Mirrored { to: u64 }, Writing, Packed { x: Exported } }
+
+/// One step toward an export in `dir` that stands fewer than `lag` positions behind what reads
+/// see, carrying the pack being built in `run` from step to step. With a pack in `run`, its next
+/// slice of `step` objects. Else nothing while the export is close enough; else, while the mirror
+/// lacks positions, derives up to `mirrored` more; else starts a pack of about `most` objects.
+pub fn Repo.export_step(r: Repo, mut m: GitMirror, mut run: Option<PackRun>, dir: str, lag: u64, most: u64 = EXPORT_OBJECTS, mirrored: u64 = MIRROR_STEP, step: u64 = EXPORT_STEP) -> ExportStep needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken, NotExported } requires lag >= 1 && most >= 1 && mirrored >= 1 && step >= 1 {
+    try {
+        if run.take() is .Some(p) {
+            let next = p
+            if r.pack_step(m, mut next, step)? is .Some(x) { return .Packed { x } }
+            run = .Some(next)
+            return .Writing
+        }
+        let upto = r.shown()
+        let main = upto.upto().main
+        let opened: Option<GitExport> = try { .Some(GitExport.open(dir, m)?) } catch { NotExported { .. } => .None, _ => ? }
+        if opened is .Some(e) && main < e.at() + lag { return .Idle }
+        if m.len() < main {
+            m.advance_by(r, upto, mirrored)?
+            return .Mirrored { to: m.len() }
+        }
+        let e = match opened {
+            .Some(e) => e,
+            .None => GitExport.open(dir, m)?,
+        }
+        if main < e.at() + lag { return .Idle }
+        run = .Some(PackRun.start(m, e, most)?)
+        .Writing
+    } catch {
+        Missing { name, .. } => fail Damaged { id: name.clone(), at: "a blob main holds is in no store" },
+        _ => ?,
+    }
+}

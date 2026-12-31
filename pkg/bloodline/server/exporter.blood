@@ -1,0 +1,63 @@
+/// The git export the server keeps on its own, so a full `git clone` sends stored packs without
+/// anyone running `bl export` with the server stopped.
+namespace bloodline.server
+
+/// Main positions the export may stand behind before the server adds to it. Fetches build the
+/// positions after the export fresh, so this bounds that work too.
+pub const EXPORT_EVERY: u64 = 1_024
+/// How long the exporter waits after a step that did work, so a request waiting for the mirror
+/// gets it before the next step does.
+pub const EXPORT_PAUSE_MS: i64 = 10
+/// How long the exporter waits after a step found nothing to do.
+pub const EXPORT_IDLE_MS: i64 = 2_000
+/// How long the exporter waits after a step failed.
+pub const EXPORT_RETRY_MS: i64 = 60_000
+
+/// What the exporter does after a step: the next one at once, or wait.
+@derive(Copy, Eq, Show)
+pub enum ExportTurn { Again, Idle, Failed }
+
+/// The repository's git export, kept a step at a time.
+pub shareable service Exporter {
+    /// One bounded step toward an export that stands fewer than `lag` positions behind main.
+    fn export_step(lag: u64) -> ExportTurn
+}
+
+/// Takes export steps until its task is cancelled: the next [[EXPORT_PAUSE_MS]] after one that did
+/// work, [[EXPORT_IDLE_MS]] after one that found nothing, [[EXPORT_RETRY_MS]] after a failure.
+pub fn keep_exporting(lag: u64) needs { Exporter, std.tasks.Tasks } requires lag >= 1 {
+    loop {
+        let wait = match Exporter.export_step(lag) {
+            .Again => EXPORT_PAUSE_MS,
+            .Idle => EXPORT_IDLE_MS,
+            .Failed => EXPORT_RETRY_MS,
+        }
+        std.tasks.sleep(std.time.millis(wait)) catch { std.tasks.Cancelled { .. } => return }
+    }
+}
+
+/// One step of `repo`'s export into [[bloodline.Repo.git_packs]] under the mirror's lock, with the
+/// pack being built kept in `exporting` between steps. A pack added and a failure each go to the
+/// [[Audit]] log; after a failure the next step starts the pack again.
+priv fn export_turn(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>, exporting: Mutex<Option<bloodline.PackRun>>, lag: u64) -> ExportTurn needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } requires lag >= 1 {
+    let detail = try {
+        repo.refresh()?
+        let step = exporting.with { mut run => git.with { mut m => repo.export_step(mut m, mut run, repo.git_packs(), lag)? } }
+        let _ = std.mem.trim_heap()
+        match step {
+            .Idle => return .Idle,
+            .Mirrored { .. } | .Writing => return .Again,
+            .Packed { x } => {
+                Audit.record(Event { event: "exported", route: "git_export", detail: "main@${x.from}..${x.to}: ${x.objects} objects, ${x.bytes} bytes" })
+                return .Again
+            },
+        }
+    } catch {
+        bloodline.Damaged { id, at } => "damaged blob $id: $at",
+        bloodline.Broken { detail, .. } => detail.clone(),
+        bloodline.NotExported { sha } => "the export names commit $sha, which this repository's mirror does not hold",
+        std.sys.IoError { kind, path } => "${std.text.show(kind)} $path",
+    }
+    Audit.record(Event { event: "failed", route: "git_export", detail })
+    .Failed
+}
