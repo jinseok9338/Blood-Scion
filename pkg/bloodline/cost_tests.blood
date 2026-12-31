@@ -1,0 +1,64 @@
+namespace bloodline
+
+/// The most bytes one landing may allocate on average, counted by `std.perf.heap_bytes`, in a
+/// repository of [[COST_PATHS]] paths, three changed per landing. Measured at 54,559 early and
+/// 57,854 late with main's ids, landed drafts and blobs in tables on disk.
+priv const HEAP_PER_LANDING: u64 = 60_000
+/// The most bytes one landing may add to `derived.pack` on average, in the same repository.
+/// Measured at 242 to 304: a root every [[ROOT_EVERY]] landings writes each touched node once.
+priv const PACK_PER_LANDING: u64 = 450
+/// The most bytes reopening a repository may allocate per main position, its derived trees saved,
+/// in a repository of [[OPEN_POSITIONS]] landings of three changes. The count is exact on MemFs:
+/// measured 12,312, of which 736 read back main's ids, places and slots from their tables on
+/// disk; with them in memory it was 11,576, and with the index's per-path history 13,531.
+priv const OPEN_PER_POSITION: u64 = 12_600
+/// How many landings the reopen cost test makes.
+priv const OPEN_POSITIONS: u64 = 2048
+/// How many paths the cost test spreads its landings over.
+priv const COST_PATHS: u64 = 2000
+
+/// Lands `n` changesets from number `from` on, each changing three paths, and answers how many
+/// bytes they allocated and added to `derived.pack`.
+priv fn land_window(r: Repo, from: u64, n: u64) -> (u64, u64) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken, Conflict } {
+    let blob = r.put_blob(std.bytes.of_str("x").view_of(), "")?
+    let pack = std.sys.Fs.read("/r/derived.pack")?.len()
+    let heap = std.perf.heap_bytes()
+    for i in from..from + n {
+        let changes = [Change { path: "src/m${(i * 7 + k) % 50}/f${(i * 7919 + k * 104729) % COST_PATHS}.ts", blob: blob.clone() } for k in 0u64..3]
+        let d = r.commit(Changeset { parent: r.head(), author: "t", message: "m$i", time: 1, changes })?
+        let _ = r.land(d)?
+    }
+    let spent = std.perf.heap_bytes() - heap
+    (spent / n, (std.sys.Fs.read("/r/derived.pack")?.len() - pack) / n)
+}
+
+test "a landing allocates and writes at most a stated amount, and no more as main grows" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let _ = land_window(r, 0, 512)?
+        let (heap_early, pack_early) = land_window(r, 512, 512)?
+        let _ = land_window(r, 1024, 1024)?
+        let (heap_late, pack_late) = land_window(r, 2048, 512)?
+        assert heap_early <= HEAP_PER_LANDING && heap_late <= HEAP_PER_LANDING && heap_late <= heap_early + heap_early / 4
+        assert pack_early <= PACK_PER_LANDING && pack_late <= PACK_PER_LANDING
+    }
+}
+
+/// A repository at `/r` with `n` landings, closed again.
+priv fn fill(n: u64) needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, Conflict, AlreadyOpen, Unsupported } {
+    let r = Repo.open("/r")?
+    defer Repo.close(move r)
+    let _ = land_window(r, 0, n)?
+}
+
+test "reopening allocates at most a stated amount per main position" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        fill(OPEN_POSITIONS)?
+        let heap = std.perf.heap_bytes()
+        let again = Repo.open("/r")?
+        defer Repo.close(move again)
+        let spent = (std.perf.heap_bytes() - heap) / OPEN_POSITIONS
+        assert spent <= OPEN_PER_POSITION
+    }
+}

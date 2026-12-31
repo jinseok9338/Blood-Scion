@@ -1,0 +1,118 @@
+namespace bloodline
+
+/// The value `t` holds for key `k`, a damaged table reported as an `Invalid` disk error.
+priv fn bulk_get(t: bloodline.table.IdTable, k: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { t.get(k)? } catch {
+        bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" },
+        _ => ?,
+    }
+}
+
+/// Puts `v` for `k` in `t`, a damaged table reported as an `Invalid` disk error.
+priv fn bulk_put(mut t: bloodline.table.IdTable, k: [u8], v: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { t.put(k, tval(v))? } catch {
+        bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" },
+        _ => ?,
+    }
+}
+
+/// Settles `t`, a damaged table reported as an `Invalid` disk error.
+priv fn bulk_settle(mut t: bloodline.table.IdTable) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { t.settle()? } catch {
+        bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" },
+        _ => ?,
+    }
+}
+
+test "an id table in bulk reads its puts back before and after it settles, as one put at a time does" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let zeros: Vec<u8> = [0u8 for _ in 0..32]
+        let one = open_ids("/one")?
+        defer bloodline.table.IdTable.close(move one)
+        let bulk = open_ids("/bulk")?
+        defer bloodline.table.IdTable.close(move bulk)
+        for k in 0u64..100 {
+            bulk_put(mut one, tkey(k), k)?
+            bulk_put(mut bulk, tkey(k), k)?
+        }
+        bulk.bulk()
+        assert bulk.in_bulk()
+        for k in 50u64..3000 {
+            bulk_put(mut one, tkey(k), k + 1)?
+            bulk_put(mut bulk, tkey(k), k + 1)?
+        }
+        bulk_put(mut one, zeros, 9)?
+        bulk_put(mut bulk, zeros, 9)?
+        assert bulk_get(bulk, tkey(60))? == .Some(tval(61)) && bulk_get(bulk, tkey(10))? == .Some(tval(10))
+        bulk_settle(mut bulk)?
+        assert !bulk.in_bulk() && bulk.len() == one.len() && bulk.len() == 3001
+        for k in 0u64..3000 { assert bulk_get(bulk, tkey(k))? == bulk_get(one, tkey(k))? }
+        assert bulk_get(bulk, zeros)? == .Some(tval(9))
+        for k in 3000u64..3200 { assert bulk_get(bulk, tkey(k))?.is_none() }
+        let again = open_ids("/bulk")?
+        defer bloodline.table.IdTable.close(move again)
+        assert again.len() == 3001 && bulk_get(again, tkey(2999))? == .Some(tval(3000))
+    }
+}
+
+/// Puts seven keys, then in bulk twenty more and new values for the first four, and settles.
+/// After a cut the table opens and holds no value it was not given.
+priv layer BulkSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random } {
+    fn setup() fails { std.sys.IoError } {
+        let ids = open_ids("/t")?
+        defer bloodline.table.IdTable.close(move ids)
+        for k in 0u64..7 { bulk_put(mut ids, tkey(k), k + 100)? }
+        let _ = bloodline.table.spent(ids.order()?)
+    }
+    fn run() fails { std.sys.IoError } {
+        let ids = open_ids("/t")?
+        defer bloodline.table.IdTable.close(move ids)
+        ids.bulk()
+        for k in 7u64..90 { bulk_put(mut ids, tkey(k), k + 100)? }
+        for k in 0u64..4 { bulk_put(mut ids, tkey(k), k + 200)? }
+        bulk_settle(mut ids)?
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let ids = open_ids("/t")?
+        defer bloodline.table.IdTable.close(move ids)
+        for k in 0u64..90 {
+            let got = bulk_get(ids, tkey(k))?
+            if got.is_some() && got != .Some(tval(k + 100)) && got != .Some(tval(k + 200)) { return false }
+        }
+        true
+    }
+}
+
+test "a power cut at any disk operation while an id table settles leaves no value it was not given" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BulkSweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.edges > 10
+        assert s.passed()
+    }
+}
+
+test "an id table settled at half its slots keeps every key, also those that run past a piece or the table's end" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        for t in 0u64..8 {
+            let ids = open_ids("/half$t")?
+            defer bloodline.table.IdTable.close(move ids)
+            ids.bulk()
+            for k in t * 4096..(t + 1) * 4096 { bulk_put(mut ids, tkey(k), k)? }
+            bulk_settle(mut ids)?
+            assert ids.len() == 4096
+            for k in t * 4096..(t + 1) * 4096 { assert bulk_get(ids, tkey(k))? == .Some(tval(k)) }
+        }
+    }
+}
+
+test "an id table in bulk keeps 131,072 keys in memory at most: the next put merges them into its file" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let ids = open_ids("/many")?
+        defer bloodline.table.IdTable.close(move ids)
+        ids.bulk()
+        for k in 0u64..131073 { bulk_put(mut ids, tkey(k), k)? }
+        let file = open_ids("/many")?
+        defer bloodline.table.IdTable.close(move file)
+        assert file.len() == 131072 && bulk_get(file, tkey(131071))? == .Some(tval(131071))
+    }
+}

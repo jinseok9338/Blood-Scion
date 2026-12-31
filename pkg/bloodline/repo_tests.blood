@@ -1,0 +1,299 @@
+namespace bloodline
+
+priv fn put_text(r: Repo, text: str) -> str needs { Squeeze, std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
+    r.put_blob(std.bytes.of_str(text), "")?
+}
+
+priv fn edit(r: Repo, parent: str, path: str, text: str) -> str
+    needs { Squeeze, std.sys.Fs, BlobStore, LogStore }
+    fails { std.sys.IoError, Invalid, Missing, Damaged, Broken }
+{
+    let blob = put_text(r, text)?
+    r.commit(Changeset {
+        parent: parent.clone(),
+        author: "t",
+        message: "edit $path",
+        time: 1,
+        changes: [Change { path: path.clone(), blob }],
+    })?
+}
+
+priv fn text_at(r: Repo, rev: str, path: str) -> str
+    needs { std.sys.Fs, BlobStore }
+    fails { std.sys.IoError, Invalid, Missing, Damaged, Broken, std.Malformed }
+{
+    let f = r.file_at(rev, path)?
+    std.bytes.to_str(r.get_blob(f.blob)?)?
+}
+
+test "a landing whose log sync or derived save fails leaves every later write refused" {
+    let k: u64 = 0
+    let refused: u64 = 0
+    let past = false
+    while !past {
+        k += 1
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            std.sys.Fs.make_dir_all("/r")?
+            let r = Repo.open_with("/r", 1)?
+            defer Repo.close(move r)
+            let first = edit(r, "", "a", "1")?
+            let second = edit(r, "", "b", "2")?
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 0 })
+            let landed: Option<str> = try r.land(first)
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            if landed.is_none() {
+                refused += 1
+                assert try { let _ = r.land(second)?; false } catch { Broken { kind, .. } => kind == .WriteFailed, std.sys.IoError { .. } | Invalid { .. } | Missing { .. } | Conflict { .. } => false }
+            }
+            past = landed.is_some() && refused > 0
+        }
+    }
+}
+
+test "a landed change is readable on main" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let d = edit(r, "", "src/a.txt", "one")?
+        let m = r.land(d)?
+        assert r.head() == m
+        assert text_at(r, "main", "src/a.txt")? == "one"
+    }
+}
+
+test "changes to different files land without a rebase by the client" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let a = edit(r, "", "a", "A")?
+        let b = edit(r, "", "b", "B")?
+        let _ = r.land(a)?
+        let _ = r.land(b)?
+        assert text_at(r, "main", "a")? == "A"
+        assert text_at(r, "main", "b")? == "B"
+    }
+}
+
+priv fn refusal(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError } {
+    try { r.land(id)? } catch {
+        Conflict { paths } => "conflict:${std.text.join(paths, ",")}",
+        Invalid { kind, paths } => "invalid:${Invalid { kind, paths }.problem().why}",
+        Missing { name, .. } => "missing:$name",
+        Broken { .. } => "broken",
+        _ => ?,
+    }
+}
+
+test "a second edit of the same file from the same base is a conflict and changes nothing" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let a = edit(r, "", "f", "A")?
+        let b = edit(r, "", "f", "B")?
+        let head = r.land(a)?
+        assert refusal(r, b)? == "conflict:f"
+        assert r.head() == head
+        assert text_at(r, "main", "f")? == "A"
+    }
+}
+
+test "landing the same draft twice returns the first result" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let a = edit(r, "", "f", "A")?
+        let first = r.land(a)?
+        assert r.land(a)? == first
+        assert r.log("", 10)?.len() == 1
+    }
+}
+
+test "a stack lands in order and a later child still sees foreign edits as conflicts" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let base = r.land(edit(r, "", "f", "0")?)?
+        let one = edit(r, base, "f", "1")?
+        let two = edit(r, one, "f", "2")?
+        let three = edit(r, two, "g", "3")?
+        let _ = r.land(two)?
+        assert text_at(r, "main", "f")? == "2"
+        assert r.log("f", 10)?.len() == 3
+        let _ = r.land(edit(r, base, "g", "theirs")?)?
+        assert refusal(r, three)? == "conflict:g"
+    }
+}
+
+test "a path cannot be both a file and a directory" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let file = edit(r, "", "x", "file")?
+        let under = edit(r, "", "x/y", "under")?
+        let _ = r.land(file)?
+        assert refusal(r, under)? == "conflict:x/y"
+        let dir = edit(r, "", "d/e", "under")?
+        let same = edit(r, "", "d", "file")?
+        let _ = r.land(dir)?
+        assert refusal(r, same)? == "conflict:d"
+    }
+}
+
+test "old revisions, drafts and deletions read correctly" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let v1 = r.land(edit(r, "", "f", "1")?)?
+        let v2 = r.land(edit(r, v1, "f", "2")?)?
+        let draft = r.commit(Changeset {
+            parent: v2.clone(), author: "t", message: "rm", time: 1,
+            changes: [Change { path: "f", blob: "" }],
+        })?
+        assert text_at(r, v1, "f")? == "1"
+        assert text_at(r, v2, "f")? == "2"
+        assert r.list(draft, "")?.len() == 0
+        assert r.list("main", "")?.len() == 1
+        let _ = r.land(draft)?
+        assert r.list("main", "")?.len() == 0
+        assert r.list(v1, "")?.len() == 1
+    }
+}
+
+test "unsafe paths and unknown blobs are refused" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let blob = put_text(r, "x")?
+        for bad in ["", "/a", "a/", "a//b", "../a", "a/../b", "./a", ".bl/state", ".scn/state", "a/.git/x", "a\nb"] {
+            let got: Option<str> = try r.commit(Changeset {
+                parent: "", author: "t", message: "m", time: 1,
+                changes: [Change { path: bad.clone(), blob: blob.clone() }],
+            })
+            assert got.is_none()
+        }
+        for bad in ["nope", "../../etc/passwd", std.text.repeat("0", 64)] {
+            let got: Option<str> = try r.commit(Changeset {
+                parent: "", author: "t", message: "m", time: 1,
+                changes: [Change { path: "ok", blob: bad.clone() }],
+            })
+            assert got.is_none()
+        }
+    }
+}
+
+test "reopening rebuilds the same main from the log, dropping a torn tail" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let head = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let v1 = r.land(edit(r, "", "f", "1")?)?
+            r.land(edit(r, v1, "f", "2")?)?
+        }
+        let log = std.sys.Fs.read("/r/log")?
+        let whole = log.len()
+        log.push(200)
+        log.push(1)
+        std.sys.Fs.write("/r/log", log)?
+        assert torn_tails("/r")?.is_empty()
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert torn_tails("/r")?.len() == 1
+        assert std.sys.Fs.read(torn_tails("/r")?[0])? == [200, 1]
+        assert std.sys.Fs.read("/r/log")?.len() == whole
+        assert r.head() == head
+        assert text_at(r, "main", "f")? == "2"
+        assert r.log("f", 10)?.len() == 2
+        let _ = r.land(edit(r, head, "f", "3")?)?
+        assert text_at(r, "main", "f")? == "3"
+    }
+}
+
+test "a repository open in one place is refused in another" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let why = try {
+            Repo.close(move Repo.open("/r")?)
+            ""
+        } catch {
+            AlreadyOpen { dir } => dir,
+            _ => ?,
+        }
+        assert why == "/r"
+    }
+}
+
+priv fn edits(r: Repo, parent: str, changes: Vec<(str, str)>) -> str needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
+    let list: Vec<Change> = []
+    for (path, text) in changes {
+        let blob = if text.is_empty() { "" } else { put_text(r, text)? }
+        list.push(Change { path: path.clone(), blob })
+    }
+    r.commit(Changeset { parent: parent.clone(), author: "t", message: "edits", time: 1, changes: list })?
+}
+
+test "paths that differ only in case conflict, for files and for directories" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let base = r.land(edits(r, "", [("readme.md", "x"), ("src/a", "a")])?)?
+        for (path, want) in [
+            ("README.md", "conflict:README.md"),
+            ("Src/b", "conflict:Src/b"),
+            ("readme.md/x", "conflict:readme.md/x"),
+        ] {
+            assert refusal(r, edits(r, base, [(path.clone(), "y")])?)? == want
+        }
+        assert refusal(r, edits(r, base, [("x/Y", "1"), ("x/y", "2")])?)? == "conflict:x/y"
+    }
+}
+
+test "a case-only rename lands, and a name freed by deletion can be reused in another case" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let base = r.land(edits(r, "", [("A.txt", "1"), ("gone", "1")])?)?
+        let renamed = r.land(edits(r, base, [("A.txt", ""), ("a.txt", "1")])?)?
+        assert text_at(r, "main", "a.txt")? == "1"
+        let freed = r.land(edits(r, renamed, [("gone", "")])?)?
+        let _ = r.land(edits(r, freed, [("GONE", "2")])?)?
+        assert text_at(r, "main", "GONE")? == "2"
+    }
+}
+
+test "a directory becomes a file of the same name in one changeset" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let base = r.land(edits(r, "", [("d/x", "1")])?)?
+        let _ = r.land(edits(r, base, [("d/x", ""), ("d", "2")])?)?
+        assert text_at(r, "main", "d")? == "2"
+    }
+}
+
+test "after a failed blob write health answers Broken, though nothing is left to sync" {
+    let hit: u64 = 0
+    let k: u64 = 0
+    let past = false
+    while !past {
+        k += 1
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            std.sys.Fs.make_dir_all("/r")?
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 1 << 40 })
+            let stored: Option<str> = try r.put_blob(std.bytes.of_str("x"), "")
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
+            let refused = try { let _ = r.put_blob(std.bytes.of_str("y"), "")?; false } catch {
+                Broken { .. } => true,
+                std.sys.IoError { .. } | Invalid { .. } | Damaged { .. } => false,
+            }
+            if stored.is_none() && refused {
+                hit += 1
+                assert try { let _ = r.health()?; false } catch { Broken { .. } => true, std.sys.IoError { .. } => false }
+            }
+            past = stored.is_some() && hit > 0
+        }
+    }
+    assert hit > 0
+}

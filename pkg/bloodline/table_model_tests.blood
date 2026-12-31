@@ -1,0 +1,90 @@
+namespace bloodline
+
+/// An id table as the model sees it: for each of three keys, 0 when absent or its value plus one.
+@derive(Eq, Hash, Show)
+priv struct TState {
+    vals: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+priv enum TAct {
+    Put { k: u8, v: u8 },
+    Reopen,
+}
+
+/// Puts on three keys, each of two values, and reopening, which changes nothing.
+@derive(Copy)
+priv struct TableModel {}
+
+impl verify.Model<TState, TAct> for TableModel {
+    fn init(_m: Self, mut out: Vec<TState>) { out.push(TState { vals: [0u8, 0, 0] }) }
+    fn actions(_m: Self, _s: TState, mut out: Vec<TAct>) {
+        out.push(TAct.Reopen)
+        for k in 0u8..3 { for v in 0u8..2 { out.push(TAct.Put { k, v }) } }
+    }
+    fn step(_m: Self, s: TState, a: TAct) -> Option<TState> {
+        let next = s.clone()
+        if a is TAct.Put { k, v } { next.vals[k.to_u64()] = v + 1 }
+        .Some(next)
+    }
+}
+
+impl verify.Named<TAct> for TableModel {
+    fn action_name(_m: Self, a: TAct) -> str { "$a" }
+}
+
+/// An id table on a fresh in-memory disk driven through every accepted action at each step.
+priv struct TableSut {
+    acts: Vec<TAct>
+    seen: TState
+}
+
+/// What the table answers after `acts`; a state no model reaches when it fails.
+priv fn table_after(acts: [TAct]) -> TState {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let got: Option<TState> = try { table_sessions(acts)? }
+        got ?? TState { vals: [] }
+    }
+}
+
+priv fn table_sessions(acts: [TAct]) -> TState needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let at: u64 = 0
+    loop {
+        let ids = open_ids("/t")?
+        defer bloodline.table.IdTable.close(move ids)
+        while at < acts.len() && acts[at] is TAct.Put { k, v } {
+            put_kv(mut ids, k.to_u64(), v.to_u64())?
+            at += 1
+        }
+        if at >= acts.len() {
+            let vals: Vec<u8> = []
+            for k in 0u64..3 {
+                let got = get_or_none(ids, k)?
+                vals.push(if got == .Some(tval(0)) { 1 } else if got == .Some(tval(1)) { 2 } else if got.is_none() { 0 } else { 9 })
+            }
+            if ids.len() != [v for v in vals if (v != 0)].len() { return TState { vals: [] } }
+            return TState { vals }
+        }
+        at += 1
+    }
+}
+
+impl verify.Sut<TState, TAct> for TableSut {
+    fn reset(mut sut: Self) {
+        sut.acts = []
+        sut.seen = table_after([])
+    }
+    fn apply(mut sut: Self, a: TAct) fails { verify.Refused } {
+        sut.acts.push(a)
+        sut.seen = table_after(sut.acts)
+    }
+    fn observe(sut: Self) -> TState { sut.seen.clone() }
+}
+
+test "an id table puts, overwrites and reopens as the model does, every reachable step" {
+    let sp = verify.spec<TableModel, TState, TAct>(TableModel {})
+    let space = sp.explore(.{ name: "table" })
+    let sut = TableSut { acts: [], seen: table_after([]) }
+    sp.conform(space, mut sut, .{ name: "table" })
+    assert space.states_len() == 27
+}

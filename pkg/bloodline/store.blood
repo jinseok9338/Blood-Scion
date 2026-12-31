@@ -1,0 +1,34 @@
+/// Where blobs live when the local disk is lost: every pack record is written here before anyone
+/// hears about the blob, and a blob missing from the local pack is read back from here.
+namespace bloodline
+
+/// Keeps pack records by blob id. A record, once put, never changes, so a put of an id already
+/// kept may be skipped.
+pub shareable service BlobStore default BlobStore.None {
+    fn has(id: str) -> bool fails { Broken }
+    /// Keeps the first `len` bytes of `rec`, a whole pack record, as the record of `id`.
+    fn put(id: str, rec: std.os.Fd, len: u64) fails { Broken, std.sys.IoError }
+    fn get(id: str) -> Option<Vec<u8>> fails { Broken }
+    /// Whether records are kept anywhere: `false` lets uploads skip building them in memory.
+    fn enabled() -> bool
+}
+
+/// No store beyond the local disk: a lost disk loses the blobs.
+pub layer BlobStore.None: BlobStore {
+    fn has(_id: str) -> bool fails { Broken } { false }
+    fn put(_id: str, _rec: std.os.Fd, _len: u64) fails { Broken, std.sys.IoError } {}
+    fn get(_id: str) -> Option<Vec<u8>> fails { Broken } { .None }
+    fn enabled() -> bool { false }
+}
+
+/// Records kept in memory, for tests that throw the local disk away.
+pub layer BlobStore.Mem: BlobStore needs { std.sys.Fs } {
+    let kept: Mutex<Map<str, Vec<u8>>> = Mutex.new(Map.new())
+    fn has(id: str) -> bool fails { Broken } { kept.with { mut m => m.contains(id) } }
+    fn put(id: str, rec: std.os.Fd, len: u64) fails { Broken, std.sys.IoError } {
+        let bytes = std.sys.Fs.read_exact_at(rec, 0, len)?
+        kept.with { mut m => m.insert(id.clone(), move bytes) }
+    }
+    fn get(id: str) -> Option<Vec<u8>> fails { Broken } { kept.with { mut m => m.get_cloned(id) } }
+    fn enabled() -> bool { true }
+}

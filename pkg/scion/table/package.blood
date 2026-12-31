@@ -1,7 +1,0 @@
-Package {
-    name: "scion.table"
-    caps: [.Fs, .Random]
-    deps: [
-        Dep { name: "scion.held", caps: [.Fs] }
-    ]
-}

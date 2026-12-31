@@ -1,0 +1,17 @@
+namespace bloodline.server
+
+test "every read of main on one server includes what another server sharing the stores landed" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem, Live("/b"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let a = bloodline.Repo.open("/a")?
+        defer bloodline.Repo.close(move a)
+        let b = bloodline.Api.Http.Client { base: "http://local" }
+        let first = landed_edit(a, "", "x.txt", "from a")?
+        assert b.head()? == first
+        let blob = b.file("main", "x.txt")?.blob
+        assert std.bytes.to_str(b.get_blob(blob)?)? == "from a"
+        let second = landed_edit(a, first, "y.txt", "again")?
+        assert [f.path.clone() for f in b.list("main", .None, .None, .None)?] == ["x.txt", "y.txt"]
+        let lines = b.log(.None, .None)?
+        assert lines.len() == 2 && lines[0].id == second
+    }
+}

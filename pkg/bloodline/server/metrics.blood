@@ -1,0 +1,72 @@
+/// What `GET /metrics` reports: how many requests the server answered and how long it took over
+/// them, by route and status, as a Prometheus histogram.
+namespace bloodline.server
+
+/// The handling-time buckets: each upper bound in nanoseconds, with the seconds it is labelled with.
+pub const BUCKETS: [(u64, str); 6] = [
+    (1_000_000, "0.001"),
+    (5_000_000, "0.005"),
+    (25_000_000, "0.025"),
+    (100_000_000, "0.1"),
+    (500_000_000, "0.5"),
+    (2_500_000_000, "2.5"),
+]
+
+/// The requests one route answered with one status.
+priv struct Tally {
+    priv route: str
+    priv status: u16
+    priv count: u64
+    priv sum_ns: u64
+    /// How many took at most each bound of [[BUCKETS]], in its order.
+    priv within: Vec<u64>
+}
+
+/// Every request a server answered since it started, by route pattern and status.
+pub struct Counts {
+    priv tallies: Vec<Tally>
+}
+
+pub fn Counts.empty() -> Counts { Counts { tallies: [] } }
+
+/// Counts one request to `route` answered with `status` after `took_ns`.
+pub fn Counts.add(mut c: Counts, route: str, status: u16, took_ns: u64) {
+    for t in mut c.tallies {
+        if t.route == route && t.status == status {
+            t.observe(took_ns)
+            return
+        }
+    }
+    let t = Tally { route: route.clone(), status, count: 0, sum_ns: 0, within: [0u64 for _ in BUCKETS] }
+    t.observe(took_ns)
+    c.tallies.push(move t)
+}
+
+priv fn Tally.observe(mut t: Tally, took_ns: u64) {
+    t.count += 1
+    t.sum_ns += took_ns
+    for i in 0..BUCKETS.len() { if took_ns <= BUCKETS[i].0 { t.within[i] += 1 } }
+}
+
+/// The counts in the Prometheus text format: `bloodline_request_seconds_count` is how many requests a
+/// route answered with a status, `_sum` how long they took together, `_bucket` how many took at
+/// most `le` seconds.
+pub fn Counts.text(c: Counts) -> str {
+    let out = "# HELP bloodline_request_seconds Time the server took to answer, by route and status.\n# TYPE bloodline_request_seconds histogram\n"
+    for t in c.tallies {
+        let labels = "route=\"${t.route}\",status=\"${t.status}\""
+        for i in 0..BUCKETS.len() { out.push("bloodline_request_seconds_bucket{$labels,le=\"${BUCKETS[i].1}\"} ${t.within[i]}\n") }
+        out.push("bloodline_request_seconds_bucket{$labels,le=\"+Inf\"} ${t.count}\n")
+        out.push("bloodline_request_seconds_sum{$labels} ${seconds(t.sum_ns)}\n")
+        out.push("bloodline_request_seconds_count{$labels} ${t.count}\n")
+    }
+    out
+}
+
+/// `ns` as decimal seconds with nine places.
+priv fn seconds(ns: u64) -> str {
+    let frac = "${ns % 1_000_000_000}"
+    let pad = ""
+    for _ in frac.len()..9 { pad.push("0") }
+    "${ns / 1_000_000_000}.$pad$frac"
+}

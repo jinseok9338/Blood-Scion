@@ -1,0 +1,66 @@
+/// A SHA-256 id kept as its 32 bytes instead of 64 hex digits in a heap string, for the ids the
+/// index holds per changeset and per changed file.
+namespace bloodline
+
+/// The id's bytes, eight to a word, little-endian.
+@derive(Copy, Eq, Show)
+pub struct Id {
+    priv w0: u64
+    priv w1: u64
+    priv w2: u64
+    priv w3: u64
+}
+
+/// The id the 64 hex digits of `s` spell.
+pub fn Id.parse(s: str) -> Id requires is_id(s) ensures { r => r.spells(s) } {
+    let raw = std.bytes.Bytes.with_capacity(32)
+    push_raw_id(mut raw, s)
+    Id.from_raw(raw.view_of())
+}
+
+/// The id whose 32 bytes `b` holds.
+pub fn Id.from_raw(b: [u8]) -> Id requires b.len() == 32 {
+    Id { w0: std.bytes.load_u64_le(b, 0), w1: std.bytes.load_u64_le(b, 8), w2: std.bytes.load_u64_le(b, 16), w3: std.bytes.load_u64_le(b, 24) }
+}
+
+/// Appends the id's 32 bytes, as [[Id.from_raw]] reads them.
+pub fn Id.push_raw(x: Id, mut out: std.bytes.Bytes) {
+    out.push_u64_le(x.w0)
+    out.push_u64_le(x.w1)
+    out.push_u64_le(x.w2)
+    out.push_u64_le(x.w3)
+}
+
+/// Whether `s` is the 64 lowercase hex digits of `x`, as [[Id.hex]] writes them.
+pub fn Id.spells(x: Id, s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..32u64 {
+        let w = if i < 8 { x.w0 } else if i < 16 { x.w1 } else if i < 24 { x.w2 } else { x.w3 }
+        let b = (w >> (8 * (i % 8))) & 255
+        if s.byte(2 * i).to_u64() != hex_digit(b >> 4) || s.byte(2 * i + 1).to_u64() != hex_digit(b & 15) { return false }
+    }
+    true
+}
+
+priv fn hex_digit(n: u64) -> u64 { if n < 10 { 48 + n } else { 87 + n } }
+
+/// The id's first 8 bytes: enough to tell ids apart where a collision costs only a rebuild.
+pub fn Id.tag(x: Id) -> u64 { x.w0 }
+
+/// The 64 lowercase hex digits, as [[Id.parse]] read them.
+pub fn Id.hex(x: Id) -> str ensures { r => is_id(r) } {
+    let raw = std.bytes.Bytes.with_capacity(32)
+    x.push_raw(mut raw)
+    let out = ""
+    std.enc.push_hex(mut out, raw.view_of(), 32)
+    out
+}
+
+/// SipHash of all four words under `key`, chained so that each word passes through the keyed hash.
+pub fn Id.hash(x: Id, key: std.crypto.SipKey) -> u64 {
+    key.hash13_le(x.w0 ^ key.hash13_le(x.w1 ^ key.hash13_le(x.w2 ^ key.hash13_le(x.w3, 8), 8), 8), 8)
+}
+
+/// The id of no blob, for a deletion. Never the parse of a real id's digits in practice, and
+/// never compared as one: a [[Version]] says deletion with its own flag.
+pub fn Id.none() -> Id { Id { w0: 0, w1: 0, w2: 0, w3: 0 } }

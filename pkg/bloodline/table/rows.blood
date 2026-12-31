@@ -1,0 +1,91 @@
+namespace bloodline.table
+
+priv const ROWS_MAGIC: str = "SCNROWS1"
+priv const ROWS_HEAD: u64 = 16
+/// Bytes of rows kept in memory before they are written to the file in one write.
+priv const ROWS_BUFFER: u64 = 65536
+
+/// A file of rows of `width` bytes, row `i` at `ROWS_HEAD + i * width`, added at the end only.
+/// Rows past `flushed` are in `pending` until [[Rows.order]], or until they fill [[ROWS_BUFFER]].
+pub linear struct Rows {
+    priv held: bloodline.held.Writable
+    priv fd: std.os.Fd
+    priv name: str
+    priv width: u64
+    priv len: u64
+    priv flushed: u64
+    priv pending: Vec<u8>
+}
+
+/// Opens or makes the rows file `name` in the held repository. A row cut short by a power cut
+/// is not counted, and the next row written goes over it: it was never part of a saved root.
+/// A head a cut left short or unwritten starts the file over: such a file holds no row.
+pub fn Rows.open(held: bloodline.held.Writable, name: str, width: u64) -> Rows needs { std.sys.Fs } fails { std.sys.IoError, Corrupt } requires width >= 1 ensures { r => r.width() == width } {
+    let fd = std.sys.Fs.open(std.path.join(held.dir(), name), std.sys.OpenHow.ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let head = head_bytes(ROWS_MAGIC, [width], [])
+    if size < ROWS_HEAD || (std.sys.Fs.read_exact_at(fd, 0, ROWS_HEAD)?.all { b => b == 0 }) {
+        held.cut(fd, 0)?
+        put_at(fd, 0, head.view_of())?
+        return Rows { held: held.again(), fd: move fd, name: name.clone(), width, len: 0, flushed: 0, pending: [] }
+    }
+    if std.sys.Fs.read_exact_at(fd, 0, ROWS_HEAD)? != head.view_of().to_vec() { fail Corrupt { name: name.clone(), at: 0 } }
+    let len = (size - ROWS_HEAD) / width
+    Rows { held: held.again(), fd: move fd, name: name.clone(), width, len, flushed: len, pending: [] }
+}
+
+/// How many rows the file holds.
+pub fn Rows.len(r: Rows) -> u64 { r.len }
+
+/// How many bytes each row holds.
+pub fn Rows.width(r: Rows) -> u64 { r.width }
+
+/// Row `i`, counting from 0.
+pub fn Rows.get(r: Rows, i: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } requires i < r.len() ensures { v => v.len() == r.width() } {
+    if i >= r.flushed {
+        let at = (i - r.flushed) * r.width
+        return r.pending[at..at + r.width].to_vec()
+    }
+    std.sys.Fs.read_exact_at(r.fd, ROWS_HEAD + i * r.width, r.width)?
+}
+
+/// Adds `row` after the last row.
+pub fn Rows.push(mut r: Rows, row: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } requires row.len() == r.width() {
+    r.pending.push_bytes(row)
+    r.len += 1
+    if r.pending.len() >= ROWS_BUFFER { r.flush()? }
+}
+
+/// Writes the rows kept in memory to the file, after the rows it holds.
+priv fn Rows.flush(mut r: Rows) needs { std.sys.Fs } fails { std.sys.IoError } ensures { _ => r.flushed == r.len() } {
+    if !r.pending.is_empty() { put_at(r.fd, ROWS_HEAD + r.flushed * r.width, r.pending.view_of())? }
+    r.pending = []
+    r.flushed = r.len
+}
+
+/// Keeps the first `n` rows and cuts the rest off.
+pub fn Rows.keep(mut r: Rows, n: u64) needs { std.sys.Fs } fails { std.sys.IoError } requires n <= r.len() {
+    if n == r.len { return }
+    if n >= r.flushed {
+        r.pending = r.pending[0..(n - r.flushed) * r.width].to_vec()
+    } else {
+        r.pending = []
+        r.held.cut(r.fd, ROWS_HEAD + n * r.width)?
+        r.flushed = n
+    }
+    r.len = n
+}
+
+/// Orders the rows written so far before any later write.
+pub fn Rows.order(mut r: Rows) -> Ordered needs { std.sys.Fs } fails { std.sys.IoError } {
+    r.flush()?
+    ordered(r.fd, r.name, r.len)?
+}
+
+/// Closes the file. Rows not yet ordered ([[Rows.order]]) are dropped: like any write not
+/// ordered, a saved root never depends on them, and the log writes them again.
+pub fn Rows.close(move r: Rows) needs { std.sys.Fs } {
+    let Rows { held: _, fd, name: _, width: _, len: _, flushed: _, pending: _ } = move r
+    std.sys.Fs.close_quiet(move fd)
+}

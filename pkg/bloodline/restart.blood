@@ -1,0 +1,67 @@
+/// Opening the index: from the newest checkpoint when one checks against the files it names,
+/// else by folding in the whole log.
+namespace bloodline
+
+/// What opening found besides the index: where the log's whole records end, how many records it holds,
+/// and the `gen` of the checkpoint it started from (0 for none).
+@derive(Copy)
+priv struct Opened {
+    end: u64
+    count: u64
+    gen: u64
+}
+
+/// The index of the log's first `size` bytes, from the newest checkpoint in `held` when it
+/// checks, else from the start. A checkpoint whose tables or log no longer hold what it names is
+/// passed over: the log rebuilds them.
+priv fn open_index(held: bloodline.held.Writable, log: std.os.Fd, size: u64, key: std.crypto.SipKey) -> (Index, Opened) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } {
+    if read_checkpoint(held.dir())? is .Some(c) {
+        if c.log_end <= size {
+            let got: Option<(Index, Opened)> = try { .Some(from_checkpoint(held, log, size, key, c)?) } catch {
+                Broken { .. } => .None,
+                _ => ?,
+            }
+            match move got {
+                .Some(done) => return done,
+                .None => {},
+            }
+        }
+    }
+    let main_ids = MainIds.open(held)?
+    let landed = try { fresh_landed(held)? } catch {
+        e => {
+            MainIds.close(move main_ids)
+            fail e
+        },
+    }
+    let fresh = Index.new(key, move main_ids, move landed)
+    fresh.bulk()
+    let (index, end, count) = replay(log, 0, 0, size, move fresh, REPLAY_CHUNK)?
+    index.settle() catch {
+        e => {
+            Index.close(move index)
+            fail e
+        },
+    }
+    (index, Opened { end, count, gen: 0 })
+}
+
+/// The index as checkpoint `c` left it, with the log after it folded in.
+priv fn from_checkpoint(held: bloodline.held.Writable, log: std.os.Fd, size: u64, key: std.crypto.SipKey, c: Checkpoint) -> (Index, Opened) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } {
+    let main_ids = MainIds.open_at(held, c.main)?
+    let landed = try { open_landed(held, LANDED)? } catch {
+        e => {
+            MainIds.close(move main_ids)
+            fail e
+        },
+    }
+    let index = Index.reopened(key, move main_ids, move landed)
+    index.restore_drafts(held, log, c) catch {
+        e => {
+            Index.close(move index)
+            fail e
+        },
+    }
+    let (index, end, count) = replay(log, c.log_end, c.count, size, move index, REPLAY_CHUNK)?
+    (index, Opened { end, count, gen: c.gen })
+}

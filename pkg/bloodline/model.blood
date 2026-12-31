@@ -1,0 +1,147 @@
+/// What a changeset is, and which ones are well formed. No IO.
+namespace bloodline
+
+/// One file the changeset touches. An empty `blob` deletes the path.
+@derive(std.Json)
+pub struct Change {
+    pub path: str
+    pub blob: str = ""
+    pub exec: bool = false
+}
+
+/// Only the files that differ from `parent`. `parent` is "" for the empty root.
+/// `origin` is the draft a main changeset was rebased from.
+@derive(std.Json)
+pub struct Changeset {
+    pub parent: str
+    pub author: str
+    pub message: str
+    pub time: u64
+    pub changes: Vec<Change>
+    pub origin: str = ""
+}
+
+/// Who wrote a log record, for the audit trail: the token's name, the person an agent acts for,
+/// which token, and the client's address and request id. Empty where the server does not know.
+@derive(std.Json, Eq, Show)
+pub struct Provenance {
+    pub actor: str = ""
+    pub on_behalf_of: str = ""
+    pub token_id: str = ""
+    pub ip: str = ""
+    pub request_id: str = ""
+}
+
+/// One log record. `main` also moves main to the last set, so a stack lands in one append.
+/// A landing names its drafts in `lands` instead of repeating them: each lands on the main
+/// before it, which is all a landed changeset changes. Logs written before `lands` carry the
+/// landed changesets in `sets`, and replay still reads them. `by` is who wrote it, when known;
+/// logs written before it, and builds that do not read it, take a record without it.
+@derive(std.Json)
+pub struct Entry {
+    pub main: bool
+    pub sets: Vec<Changeset> = []
+    pub lands: Vec<str> = []
+    pub by: Option<Provenance> = .None
+}
+
+/// A record as written before `by`, so one without it keeps its bytes.
+@derive(std.Json)
+priv struct Unsigned {
+    pub main: bool
+    pub sets: Vec<Changeset>
+    pub lands: Vec<str>
+}
+
+/// The JSON a log record is written as: without a `by` field when no one is known.
+pub fn Entry.encode(e: Entry) -> str {
+    if e.by is .Some(_) { return std.json.encode(e) }
+    std.json.encode(Unsigned { main: e.main, sets: e.sets.clone(), lands: e.lands.clone() })
+}
+
+/// The SHA-256 of `bytes` in lowercase hex: a blob's id.
+pub fn hex_id(bytes: [u8]) -> str ensures { r => is_id(r) } {
+    let digest = std.crypto.sha256(bytes)
+    let out = ""
+    std.enc.push_hex(mut out, digest, 32)
+    out
+}
+
+/// SHA-256 of the canonical encoding, so ids never depend on how the JSON library writes.
+pub fn Changeset.id(c: Changeset) -> str { hex_id(std.bytes.of_str(c.canonical())) }
+
+/// Version tag, then length-prefixed fields in a fixed order, with changes sorted by path.
+/// Changing this changes every id: bump the tag and keep the golden test honest.
+pub fn Changeset.canonical(c: Changeset) -> str {
+    let out = "scion.changeset.v2\n"
+    push_field(mut out, c.parent)
+    push_field(mut out, c.author)
+    push_field(mut out, c.message)
+    push_field(mut out, "${c.time}")
+    push_field(mut out, c.origin)
+    push_field(mut out, "${c.changes.len()}")
+    let changes = c.changes.clone()
+    changes.sort_by { a, b => a.path.cmp(b.path) }
+    for ch in changes {
+        push_field(mut out, ch.path)
+        push_field(mut out, ch.blob)
+        push_field(mut out, if ch.exec { "1" } else { "0" })
+    }
+    out
+}
+
+priv fn push_field(mut out: str, field: str) { out.push("${field.len()}:$field\n") }
+
+pub fn is_id(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+/// Clients write these paths to disk, so nothing may point outside the workspace or into a working
+/// copy's state (`.bl`, and `.scn` from before the rename).
+pub fn is_safe_path(p: str) -> bool {
+    if p.is_empty() || p.len() > 4096 { return false }
+    for i in 0..p.len() {
+        if p.byte(i) < 32 || p.byte(i) == 127 || p.byte(i) == '\\' { return false }
+    }
+    for part in p.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+        let low = part.lower()
+        if low == ".bl" || low == ".scn" || low == ".git" { return false }
+    }
+    true
+}
+
+/// The directories above `path`, nearest last: "a/b/c" gives "a", "a/b".
+pub fn dirs_above(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { out.push(path[0..i].clone()) }
+    }
+    out
+}
+
+/// The longest `author` a changeset may carry, in bytes.
+pub const MAX_AUTHOR: u64 = 256
+/// The longest `message` a changeset may carry, in bytes.
+pub const MAX_MESSAGE: u64 = 65_536
+
+pub fn Changeset.check(c: Changeset) fails { Invalid } {
+    if c.changes.is_empty() { fail Invalid { kind: .EmptyChangeset } }
+    if c.author.is_empty() || c.author.len() > MAX_AUTHOR { fail Invalid { kind: .BadAuthor } }
+    for i in 0..c.author.len() { if c.author.byte(i) < 32 || c.author.byte(i) == 127 { fail Invalid { kind: .BadAuthor } } }
+    if c.message.len() > MAX_MESSAGE { fail Invalid { kind: .LongMessage } }
+    for ch in c.changes {
+        if !is_safe_path(ch.path) { fail Invalid { kind: .BadPath, paths: [ch.path.clone()] } }
+        if !ch.blob.is_empty() && !is_id(ch.blob) { fail Invalid { kind: .BadBlobId, paths: [ch.path.clone()] } }
+    }
+    let paths = [ch.path.clone() for ch in c.changes]
+    paths.sort()
+    for i in 1..paths.len() {
+        if paths[i] == paths[i - 1] { fail Invalid { kind: .DuplicatePath, paths: [paths[i].clone()] } }
+    }
+}

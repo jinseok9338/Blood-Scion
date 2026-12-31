@@ -1,0 +1,218 @@
+/// Who may call the server: bearer tokens checked from the request head, before any body is read.
+namespace bloodline.server
+
+/// What a token may do. `Write` includes reading.
+@derive(Copy, Eq, Show)
+pub enum Role { Read, Write }
+
+@derive(Copy)
+/// A line of the tokens file that is not `<sha256 hex> <read|write> <name> <expires>`.
+pub struct BadTokens {
+    pub line: u64
+}
+
+/// The tokens a server accepts, by the SHA-256 of each token: the file never holds a token itself.
+pub struct Tokens {
+    priv by_hash: Map<str, Grant>
+}
+
+priv struct Grant {
+    priv role: Role
+    priv name: str
+    /// Unix seconds after which the token is refused.
+    priv expires: u64
+}
+
+/// What [[access]] decided for one request.
+@derive(Eq, Show)
+pub enum Access {
+    /// A route anyone may call without a token: no rate limit, no name.
+    Public,
+    Allowed { name: str },
+    /// No token, a malformed `Authorization`, a token the server does not know, or one past its expiry: 401.
+    Unauthenticated,
+    /// A known token without the role the route needs: 403.
+    Forbidden { name: str },
+}
+
+/// Parses the tokens file: one `<sha256 hex> <read|write> <name> <expires, unix seconds>` per
+/// line, as `bl token` prints them; blank lines and lines starting with `#` are skipped.
+pub fn Tokens.parse(text: str) -> Tokens fails { BadTokens } {
+    let by_hash: Map<str, Grant> = Map.new()
+    let n: u64 = 0
+    for raw in text.split("\n") {
+        n += 1
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let parts: Vec<str> = [p.clone() for p in line.split(" ") if !p.is_empty()]
+        if parts.len() != 4 || !bloodline.is_id(parts[0]) { fail BadTokens { line: n } }
+        let role = if parts[1] == "read" { Role.Read } else if parts[1] == "write" { Role.Write } else { fail BadTokens { line: n } }
+        let expires = std.num.parse_u64(parts[3]) catch { std.Malformed { .. } | std.Overflow { .. } => fail BadTokens { line: n } }
+        if parts[2].len() > bloodline.MAX_AUTHOR { fail BadTokens { line: n } }
+        for i in 0..parts[2].len() { if parts[2].byte(i) < 33 || parts[2].byte(i) > 126 { fail BadTokens { line: n } } }
+        by_hash.insert(parts[0].clone(), Grant { role, name: parts[2].clone(), expires })
+    }
+    Tokens { by_hash }
+}
+
+/// How many tokens are accepted.
+pub fn Tokens.len(t: Tokens) -> u64 { t.by_hash.len() }
+
+/// The hex SHA-256 the tokens file keeps for `token`.
+pub fn token_hash(token: str) -> str ensures { r => bloodline.is_id(r) } {
+    let out = ""
+    std.enc.push_hex(mut out, std.crypto.sha256(std.bytes.of_str(token)), 32)
+    out
+}
+
+/// The tokens file line that accepts `token` as `name` with `role` until `expires` (unix seconds).
+pub fn token_line(token: str, role: Role, name: str, expires: u64) -> str {
+    "${token_hash(token)} ${if role == Role.Read { "read" } else { "write" }} $name $expires"
+}
+
+/// A new token: `bl_` and 32 random bytes, base64url.
+pub fn new_token() -> str needs { std.sys.Random } fails { std.os.Errno } ensures { r => r.len() == 46 } {
+    "bl_${std.enc.base64_str(std.sys.Random.bytes(32)?, std.enc.Base64.UrlNoPad)}"
+}
+
+/// `/health` is open to anyone; reading needs a `read` or `write` token; anything else needs
+/// `write`. A token is refused once `now` (unix seconds) is past its expiry.
+pub fn access(t: Tokens, method: http.Method, pattern: str, authorization: Option<str>, now: u64) -> Access {
+    if pattern == "/health" { return Access.Public }
+    let .Some(h) = authorization else { return Access.Unauthenticated }
+    let token = (h.strip_prefix("Bearer ") ?? "").trim()
+    if token.is_empty() { return Access.Unauthenticated }
+    let .Some(g) = t.by_hash.get_cloned(token_hash(token)) else { return Access.Unauthenticated }
+    if now > g.expires { return Access.Unauthenticated }
+    let reads = method == http.Method.Get || method == http.Method.Head
+    if !reads && g.role == Role.Read { return Access.Forbidden { name: g.name.clone() } }
+    Access.Allowed { name: g.name.clone() }
+}
+
+/// Requests per second each token may make when `BLOODLINE_RATE` is not set.
+pub const DEFAULT_RATE: u64 = 50
+
+/// A token bucket: up to `10 * rate` requests at once, refilled at `rate` per second.
+@derive(Copy)
+pub struct Bucket {
+    /// Requests left, in thousandths.
+    priv milli: u64
+    priv at_ms: u64
+}
+
+/// Takes one request from `b` at `now_ms`; `false` when the bucket is empty.
+pub fn Bucket.take(mut b: Bucket, now_ms: u64, rate: u64) -> bool requires rate > 0 {
+    let cap = rate * 10 * 1000
+    let refill = if now_ms > b.at_ms { (now_ms - b.at_ms) * rate } else { 0 }
+    b.milli = std.num.min(cap, b.milli + refill)
+    b.at_ms = std.num.max(b.at_ms, now_ms)
+    if b.milli < 1000 { return false }
+    b.milli -= 1000
+    true
+}
+
+/// A full bucket for a token first seen at `now_ms`.
+pub fn Bucket.full(now_ms: u64, rate: u64) -> Bucket { Bucket { milli: rate * 10 * 1000, at_ms: now_ms } }
+
+/// Refuses requests [[access]] does not allow, before their body is read, and requests over
+/// `rate` per second per token with 429.
+pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock, Audit } {
+    let buckets: Mutex<Map<str, Bucket>> = Mutex.new(Map.new())
+    fn check_head(req: http.Request) -> http.HeadVerdict {
+        let now_ns = std.sys.Clock.wall().ns.to_u64()
+        let method = http.method_name(req.method())
+        let route: str = (req.route_pattern() ?? "").to_owned()
+        match access(t, req.method(), route, req.header("authorization"), now_ns / 1_000_000_000) {
+            Access.Public => http.HeadVerdict.for_head(req.head),
+            Access.Allowed { name } => {
+                let ms = std.sys.Clock.now() / 1_000_000
+                let ok = buckets.with { mut m =>
+                    let b = m.get_cloned(name) ?? Bucket.full(ms, rate)
+                    let took = b.take(ms, rate)
+                    m.insert(name.clone(), b)
+                    took
+                }
+                if ok {
+                    http.HeadVerdict.for_head(req.head)
+                } else {
+                    Audit.record(Event { event: "refused", who: name.clone(), method: method.clone(), route: route.clone(), status: 429, detail: "rate limit" })
+                    http.HeadVerdict.Reply(http.Response.json(429, bloodline.Problem { error: "rate_limited", why: "this token sent more than $rate requests a second" }).with_header("retry-after", "1"))
+                }
+            },
+            Access.Unauthenticated => {
+                Audit.record(Event { event: "refused", method: method.clone(), route: route.clone(), status: 401, detail: if req.header("authorization") is .Some(_) { "unknown or expired token" } else { "no token" } })
+                http.HeadVerdict.Reply(http.Response.json(401, bloodline.Problem { error: "unauthenticated", why: "send Authorization: Bearer <token> with a token that has not expired" }).with_header("www-authenticate", "Bearer"))
+            },
+            Access.Forbidden { name } => {
+                Audit.record(Event { event: "refused", who: name.clone(), method: method.clone(), route: route.clone(), status: 403, detail: "read token writing" })
+                http.HeadVerdict.Reply(http.Response.json(403, bloodline.Problem { error: "forbidden", why: "this token may only read" }))
+            },
+        }
+    }
+}
+
+/// Who may call a server and how often.
+pub struct AccessConfig {
+    pub tokens: Tokens
+    /// Requests per second per token.
+    pub rate: u64
+}
+
+/// The tokens in the file `BLOODLINE_TOKENS_FILE` names and the rate in `BLOODLINE_RATE`, or `.None`
+/// when `BLOODLINE_TOKENS_FILE` is unset: then the server listens on 127.0.0.1 only.
+pub fn access_from_env(vars: Vec<(str, str)>) -> Option<AccessConfig> needs { std.sys.Fs } fails { std.sys.IoError, BadTokens, BadConfig } {
+    for (k, v) in vars {
+        if k == "BLOODLINE_TOKENS_FILE" && !v.is_empty() {
+            let text = std.bytes.to_str(std.sys.Fs.read(v)?) ?? fail BadTokens { line: 0 }
+            return .Some(AccessConfig { tokens: Tokens.parse(text)?, rate: rate_from_env(vars)? })
+        }
+    }
+    .None
+}
+
+/// Who a request came from, for the `author` a commit records.
+pub shareable service Identity {
+    /// The name of the token in `authorization`, or `.None` when the server takes no tokens and
+    /// a commit keeps the author it was sent with.
+    fn of(authorization: Option<str>) -> Option<str>
+    /// Who a record the request writes names, or `.None` when the server takes no tokens.
+    fn who(authorization: Option<str>) -> Option<bloodline.Provenance>
+}
+
+/// No tokens: authors are what clients send.
+pub layer Identity.Anyone: Identity {
+    fn of(_authorization: Option<str>) -> Option<str> { .None }
+    fn who(_authorization: Option<str>) -> Option<bloodline.Provenance> { .None }
+}
+
+/// Authors are the names of the tokens the [[Gate]] let through.
+pub layer Identity.FromTokens(t: Tokens): Identity {
+    fn of(authorization: Option<str>) -> Option<str> { bearer_name(t, authorization) }
+    fn who(authorization: Option<str>) -> Option<bloodline.Provenance> {
+        let .Some(name) = bearer_name(t, authorization) else { return .None }
+        let token = ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim()
+        .Some(bloodline.Provenance { actor: name.clone(), token_id: token_hash(token) })
+    }
+}
+
+/// The name of the token an `Authorization: Bearer` header carries, if the server knows it.
+pub fn bearer_name(t: Tokens, authorization: Option<str>) -> Option<str> {
+    let .Some(h) = authorization else { return .None }
+    let token = (h.strip_prefix("Bearer ") ?? "").trim()
+    if token.is_empty() { return .None }
+    let .Some(g) = t.by_hash.get_cloned(token_hash(token)) else { return .None }
+    .Some(g.name.clone())
+}
+
+/// Requests per second per token, from `BLOODLINE_RATE`, or [[DEFAULT_RATE]] when it is not set. A
+/// value that is not a whole number above 0 is refused at start, not replaced by the default.
+pub fn rate_from_env(vars: Vec<(str, str)>) -> u64 fails { BadConfig } {
+    for (k, v) in vars {
+        if k == "BLOODLINE_RATE" && !v.is_empty() {
+            let n = std.num.parse_u64(v) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+            if n == 0 { fail BadConfig { missing: ["a whole number of requests a second above 0 in BLOODLINE_RATE"] } }
+            return n
+        }
+    }
+    DEFAULT_RATE
+}

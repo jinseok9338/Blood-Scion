@@ -1,0 +1,45 @@
+/// The request and security log: who asked for what and what the server decided, one JSON line per
+/// event.
+namespace bloodline.server
+
+/// One audit event. `detail` holds what only operators should see, such as why a store failed;
+/// it never holds a token.
+@derive(std.Json, Eq, Show)
+pub struct Event {
+    /// UTC, RFC 3339; the layer fills it in.
+    pub time: str = ""
+    /// `request` for every answered request, `refused` or `failed` for why one was not served.
+    pub event: str
+    pub who: str = ""
+    pub method: str = ""
+    /// The route pattern, such as `/land/{id}`: never the ids or paths a request named.
+    pub route: str = ""
+    pub status: u16 = 0
+    pub detail: str = ""
+    /// For `request`, microseconds from the head being checked or the body being read to the answer.
+    pub took_us: u64 = 0
+}
+
+/// Where audit events go.
+pub shareable service Audit {
+    fn record(e: Event)
+    /// What this layer kept, for tests; a layer that writes events out keeps none.
+    fn recorded() -> Vec<Event>
+}
+
+/// One JSON line per event on standard error, for the platform to ship off the host.
+pub layer Audit.Stderr: Audit needs { std.sys.Stdio, std.sys.Clock } {
+    fn record(e: Event) {
+        let stamped = e.clone()
+        stamped.time = std.time.format_rfc3339(std.sys.Clock.wall())
+        std.sys.Stdio.eprintln(std.json.encode(stamped))
+    }
+    fn recorded() -> Vec<Event> { [] }
+}
+
+/// Events kept in memory, for tests.
+pub layer Audit.Mem: Audit {
+    let kept: Mutex<Vec<Event>> = Mutex.new([])
+    fn record(e: Event) { kept.with { mut v => v.push(e.clone()) } }
+    fn recorded() -> Vec<Event> { kept.with { mut v => v.clone() } }
+}

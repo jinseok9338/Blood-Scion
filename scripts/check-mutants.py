@@ -181,7 +181,7 @@ def copy_tree(dest):
 
 
 FOCUS = 6
-COMMON = {"self", "true", "false", "fail", "return", "catch", "with", "move", "else", "some", "none", "main", "clone", "push", "scion", "from", "that", "this", "each"}
+COMMON = {"self", "true", "false", "fail", "return", "catch", "with", "move", "else", "some", "none", "main", "clone", "push", "bloodline", "from", "that", "this", "each"}
 
 
 def words(text):

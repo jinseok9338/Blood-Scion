@@ -1,0 +1,71 @@
+namespace bloodline
+
+/// Applies `a`, any action but a restart, to `r` as a client would, keeping draft `k` in `ids[k]`.
+priv fn repo_step(r: Repo, mut ids: Vec<str>, mut made: Vec<MDraft>, a: MAct)
+    needs { Squeeze, std.sys.Fs, BlobStore, LogStore }
+    fails { std.sys.IoError, Invalid, Missing, Damaged, Broken }
+{
+    match a {
+        MAct.Commit { on, path, content } => {
+            if content > 0 { let _ = r.put_blob(model_bytes(content), "")? }
+            ids.push(r.commit(model_changeset(r.head(), ids, made.len(), on, path, content))?)
+            made.push(MDraft { on, base: 0, path, content, landed: 0 })
+        },
+        MAct.Land { k } => {
+            let _: Option<str> = try { .Some(r.land(ids[k.to_u64()])?) } catch { Conflict { .. } => .None, _ => ? }
+        },
+        MAct.Restart => {},
+    }
+}
+
+/// Drives a repository on disk through `acts`, closing and reopening it at each restart, and
+/// asserts after every action and every reopening that it reads as the model's state.
+priv fn repo_follows(m: CoreModel, acts: [MAct])
+    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported }
+{
+    let want: Vec<MState> = []
+    verify.Model.init(m, mut want)
+    let s = want[0].clone()
+    let ids: Vec<str> = []
+    let made: Vec<MDraft> = []
+    let at: u64 = 0
+    while at <= acts.len() {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert observe_repo(r, made, ids)? == s
+        while at < acts.len() && !(acts[at] is MAct.Restart) {
+            repo_step(r, mut ids, mut made, acts[at])?
+            s = verify.Model.step(m, s, acts[at]) ?? s
+            assert observe_repo(r, made, ids)? == s
+            at += 1
+        }
+        at += 1
+    }
+}
+
+test "a repository on disk reaches every state of three drafts on two files as the model does" (seed: u64) {
+    let sp = verify.spec<CoreModel, MState, MAct>(CoreModel { max_drafts: 3 })
+    let space = sp.explore(.{ name: "core" })
+    let i = seed % 8
+    while i < space.states_len() {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            repo_follows(CoreModel { max_drafts: 3 }, space.trace(verify.StateId.of(i)))?
+        }
+        i += 8
+    }
+}
+
+test "long random runs of commits, landings and restarts on disk read as the model does" (seed: u64, mut t: std.Tape) {
+    let m = CoreModel { max_drafts: 12 }
+    let s = MState { len: 0, files: [0, 0], touched: [0, 0], drafts: [] }
+    let acts: Vec<MAct> = []
+    for _ in 0..60 {
+        let options: Vec<MAct> = []
+        verify.Model.actions(m, s, mut options)
+        let a = options[t.pick(options.len())]
+        acts.push(a)
+        s = verify.Model.step(m, s, a) ?? s
+    }
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { repo_follows(m, acts)? }
+}

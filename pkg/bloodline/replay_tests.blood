@@ -1,0 +1,61 @@
+namespace bloodline
+
+/// Lands `n` changesets whose messages grow by 40 bytes each, so records span every piece size
+/// the test below tries, then appends a torn tail. Answers main's head.
+priv fn growing_log(dir: str, n: u64) -> str needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported } {
+    let head = {
+        let r = Repo.open(dir)?
+        defer Repo.close(move r)
+        let head = ""
+        for i in 0..n {
+            let blob = put_text(r, "v$i")?
+            let id = r.commit(Changeset { parent: head.clone(), author: "t", message: "m".repeat(40 * i), time: i, changes: [Change { path: "f$i", blob }] })?
+            head = r.land(id)?
+        }
+        head
+    }
+    let log = std.sys.Fs.read(std.path.join(dir, "log"))?
+    log.push(9)
+    log.push(0)
+    std.sys.Fs.write(std.path.join(dir, "log"), log)?
+    head
+}
+
+test "replay finds the same main, end and count for every piece size, records larger than a piece included" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let head = growing_log("/r", 12)?
+        let log = std.sys.Fs.open("/r/log", std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move log)
+        let size = std.sys.Fs.size(log)?
+        let (whole, end, count) = replay(log, 0, 0, size, index_in("/x")?, size)?
+        defer Index.close(move whole)
+        assert whole.head() == head
+        assert count == 24
+        assert end + 2 == size
+        for chunk in 1u64..600 {
+            let (index, e, c) = replay(log, 0, 0, size, index_in("/x")?, chunk)?
+            defer Index.close(move index)
+            assert index.head() == head && e == end && c == count
+        }
+        let (index, e, c) = replay(log, 0, 0, size, index_in("/x")?, REPLAY_CHUNK)?
+        defer Index.close(move index)
+        assert index.head() == head && e == end && c == count
+    }
+}
+
+test "a log whose last record is a whole header naming an empty body is refused as corrupt, not cut as torn" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let rec = std.bytes.Bytes.with_capacity(HEADER)
+        rec.push_u32_le(0)
+        rec.push_bytes(std.hash.blake3(std.bytes.of_str("")))
+        std.sys.Fs.make_dir_all("/r")?
+        std.sys.Fs.write("/r/log", rec.view_of().to_vec())?
+        let log = std.sys.Fs.open("/r/log", std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move log)
+        let got = try { let (index, _, _) = replay(log, 0, 0, HEADER, index_in("/i")?, REPLAY_CHUNK)?; Index.close(move index); "replayed" } catch {
+            Broken { kind, .. } => if kind == .CorruptLog { "corrupt" } else { "broken" },
+            _ => ?,
+        }
+        assert got == "corrupt"
+    }
+}

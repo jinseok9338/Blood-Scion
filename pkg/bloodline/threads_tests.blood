@@ -1,0 +1,41 @@
+namespace bloodline
+
+/// Commits and lands `n` edits of files only `writer` touches, each on main as it then is.
+priv fn land_many(r: Repo, writer: u64, n: u64) -> u64
+    needs { Squeeze, std.sys.Fs, BlobStore, LogStore }
+    fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken }
+{
+    for k in 0..n {
+        let blob = r.put_blob(std.bytes.of_str("writer $writer edit $k"), "")?
+        let draft = r.commit(Changeset { parent: r.head(), author: "t", message: "w$writer $k", time: 1, changes: [Change { path: "w$writer/f$k.txt", blob }] })?
+        let _ = r.land(draft)?
+    }
+    n
+}
+
+/// Runs `writers` threads that each land `n` edits, checks main holds every one, and returns main.
+priv fn written(writers: u64, n: u64) -> str
+    needs { Squeeze, std.tasks.Tasks, std.sys.Fs, std.sys.Random, BlobStore, LogStore }
+    fails { std.sys.IoError, std.os.Errno, Missing, Broken, AlreadyOpen, Unsupported }
+{
+    let r = Repo.open("/r")?
+    defer Repo.close(move r)
+    let landed = std.tasks.par_map([w for w in 0..writers], { w => {
+        let done: Option<u64> = try land_many(r, w, n)
+        done ?? 0
+    } })
+    assert landed == [n for _ in 0..writers]
+    assert r.log("", 1000)?.len() == writers * n
+    assert r.list("main", "")?.len() == writers * n
+    r.head()
+}
+
+test "writers on four threads all land, and a restart replays the same main" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let head = written(4, 25)?
+        let again = Repo.open("/r")?
+        defer Repo.close(move again)
+        assert again.head() == head
+        for w in 0..4u64 { for k in 0..25u64 { assert std.bytes.to_str(again.get_blob(again.file_at("main", "w$w/f$k.txt")?.blob)?)? == "writer $w edit $k" } }
+    }
+}

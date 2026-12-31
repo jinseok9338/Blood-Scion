@@ -1,8 +1,8 @@
 namespace bl
 
 test "two working copies edit different files and both land without a rebase" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-        let api = scion.Api.Http.Client { base: "http://local" }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "a.txt", "a0")?
         seed(api, "b.txt", "b0")?
         clone(api, "/a")?
@@ -23,8 +23,8 @@ test "two working copies edit different files and both land without a rebase" {
 }
 
 test "the second land of the same file is a 409 and changes nothing" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-        let api = scion.Api.Http.Client { base: "http://local" }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "f", "0")?
         clone(api, "/a")?
         clone(api, "/b")?
@@ -42,8 +42,8 @@ test "the second land of the same file is a 409 and changes nothing" {
 }
 
 test "pull refuses unlanded drafts and local edits main also changed, and applies deletions" {
-    provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.None, scion.LogStore.None, scion.server.Identity.Anyone, scion.server.Audit.Mem, scion.server.Live("/r"), scion.Api.Http.App, http.Call.Loopback } {
-        let api = scion.Api.Http.Client { base: "http://local" }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "f", "0")?
         seed(api, "g", "0")?
         clone(api, "/a")?

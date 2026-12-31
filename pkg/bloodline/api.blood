@@ -1,0 +1,92 @@
+/// The HTTP API. The derived router serves it and the derived client calls it.
+namespace bloodline
+
+/// The most files one answer of `/list` holds. Each listed file costs a read of its newest
+/// version, so this bounds the work of one request.
+pub const LIST_PAGE: u64 = 1000
+
+@derive(http.Api)
+pub shareable service Api {
+    /// The id of the newest changeset on main, or "" when main is empty. Like every read of main
+    /// here, it includes what any server sharing this repository's log store has landed.
+    @http.get(path: "/head", max_body: 0)
+    fn head() -> str fails { http.Answered }
+
+    /// Newest first. Without `path` it lists all of main.
+    @http.get(path: "/log", max_body: 0)
+    fn log(path: Option<str>, limit: Option<u64>) -> Vec<LogLine> fails { http.Answered }
+
+    /// Stores file contents, sent as the raw body, and returns their id. Equal bytes get equal ids.
+    /// `base` may name the blob these bytes grew from, such as the previous version of the same
+    /// path; the server then keeps only the difference when that is smaller. At most 8 MiB, like
+    /// an upload part: a larger blob goes up through `/uploads`, so no request is held whole.
+    @http.put(path: "/blobs", max_body: 8388608, body_plan: .Worker)
+    @http.raw_body(data)
+    @http.query_params(base: "base")
+    fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered }
+
+    /// Opens an upload for a blob larger than 8 MiB and returns its id. Send the bytes in order
+    /// with `PUT /uploads/{id}`, then store them with `POST /uploads/{id}/blob`. An upload is gone
+    /// after the server restarts (404): start it again.
+    @http.post(path: "/uploads", status: 201, max_body: 0)
+    fn start_upload() -> str fails { http.Answered }
+
+    /// Appends the raw body, at most 8 MiB, to upload `id`. `offset` must be how many bytes the
+    /// upload holds, so a part sent twice is refused (400) instead of written twice. Returns the new size.
+    @http.put(path: "/uploads/{id}", max_body: 8388608, body_plan: .Worker)
+    @http.raw_body(data)
+    @http.query_params(offset: "offset")
+    fn upload_part(id: str, data: [u8], offset: u64) -> u64 fails { http.Answered }
+
+    /// How many bytes upload `id` holds: where the next part starts.
+    @http.get(path: "/uploads/{id}", max_body: 0)
+    fn upload_size(id: str) -> u64 fails { http.Answered }
+
+    /// Stores the bytes of upload `id` as a blob, as `PUT /blobs` would, and closes the upload.
+    @http.post(path: "/uploads/{id}/blob", max_body: 0, body_plan: .Worker)
+    @http.query_params(base: "base")
+    fn finish_upload(id: str, base: Option<str>) -> str fails { http.Answered }
+
+    /// The file contents stored under `id`, as raw bytes.
+    @http.get(path: "/blobs/{id}", max_body: 0)
+    fn get_blob(id: str) -> Vec<u8> fails { http.Answered }
+
+    /// Many blobs in one answer, framed as `read_frames` reads them, in the order asked. Stops
+    /// after about 64 MiB; ask again for the ids it did not include. At most 4096 ids per request.
+    @http.post(path: "/blobs/batch", max_body: 1048576)
+    @http.body(ids)
+    fn get_blobs(ids: Vec<str>) -> http.Response fails { http.Answered }
+
+    /// Stores a draft changeset, sent as JSON, and returns its id. Nothing on main moves. A server
+    /// that takes tokens records the token's name as `author`, whatever was sent.
+    @http.post(path: "/changesets", status: 201, max_body: 67108864, body_plan: .Worker)
+    @http.body(c)
+    @http.headers(authorization: "Authorization")
+    fn commit(c: Changeset, authorization: Option<str>) -> str fails { http.Answered }
+
+    /// Puts draft `id` and its unlanded parent drafts on main, all or nothing. A server that takes
+    /// tokens records the token as who landed it.
+    @http.post(path: "/land/{id}", max_body: 0, body_plan: .Worker)
+    @http.headers(authorization: "Authorization")
+    fn land(id: str, authorization: Option<str>) -> Landed fails { http.Answered }
+
+    /// The file at `path` in revision `rev` (`main`, a main id or a draft id). Its bytes are at `/blobs/{blob}`.
+    @http.get(path: "/files/{rev}/*path", max_body: 0)
+    fn file(rev: str, path: str) -> File fails { http.Answered }
+
+    /// The files under `prefix` in revision `rev` after path `after`, by path: `limit`, at most [[LIST_PAGE]] (1000).
+    /// Paths sort byte by byte. A page as long as `limit` may not be the last: ask again with
+    /// `after` set to its last path. Asked without `after` and `limit`, a revision with more than
+    /// [[LIST_PAGE]] files there is refused (400), never cut short. No `prefix` lists the whole revision.
+    @http.get(path: "/list/{rev}", max_body: 0)
+    fn list(rev: str, prefix: Option<str>, after: Option<str>, limit: Option<u64>) -> Vec<File> fails { http.Answered }
+
+    /// This description, as plain text.
+    @http.get(path: "/llms.txt", max_body: 0)
+    fn llms() -> http.Response
+
+    /// Main as this server sees it, once its blob and log stores answer: 503 while either does
+    /// not, so a load balancer stops sending it requests.
+    @http.get(path: "/health", max_body: 0)
+    fn health() -> str fails { http.Answered }
+}

@@ -1,0 +1,72 @@
+namespace bloodline.server
+
+priv fn draft_over_http(api: bloodline.Api.Http.Client, parent: str, path: str, text: str) -> str needs { http.Call } fails { http.ClientError } {
+    let blob = api.put_blob(std.bytes.of_str(text), .None)?
+    api.commit(bloodline.Changeset { parent: parent.clone(), author: "t", message: "edit $path", time: 1, changes: [bloodline.Change { path: path.clone(), blob }] }, .None)?
+}
+
+priv fn problem_of(res: http.Response) -> bloodline.Problem fails { std.json.Bad } {
+    std.json.decode_bytes<bloodline.Problem>(res.body.as_bytes())?
+}
+
+test "a stack committed over HTTP lands in order and landing it again answers the same" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let one = draft_over_http(api, "", "f", "1")?
+        let two = draft_over_http(api, one, "g", "2")?
+        let landed = api.land(two, .None)?
+        assert [l.draft.clone() for l in landed.landed] == [one.clone(), two.clone()]
+        assert landed.head == landed.landed[1].id
+        assert api.head()? == landed.head
+        assert api.land(two, .None)? == landed
+    }
+}
+
+test "a conflicting land answers 409 with the paths and leaves main alone" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let mine = draft_over_http(api, "", "f", "mine")?
+        let theirs = draft_over_http(api, "", "f", "theirs")?
+        let head = api.land(theirs, .None)?.head
+        let res = http.call(.Post, "/land/$mine")
+        assert res.status == 409
+        assert problem_of(res)? == bloodline.Problem { error: "conflict", why: "main changed these paths", paths: ["f"] }
+        assert api.head()? == head
+    }
+}
+
+test "bad drafts, unknown revisions and landing a main id are refused with their own status" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let on_main = api.land(draft_over_http(api, "", "f", "1")?, .None)?.head
+        let blob = api.put_blob(std.bytes.of_str("x"), .None)?
+        let unknown = std.text.repeat("0", 64)
+        for (body, status, error) in [
+            (bloodline.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [bloodline.Change { path: "../x", blob: blob.clone() }] }, 400u16, "invalid"),
+            (bloodline.Changeset { parent: unknown.clone(), author: "t", message: "m", time: 1, changes: [bloodline.Change { path: "x", blob: blob.clone() }] }, 404, "missing"),
+            (bloodline.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [bloodline.Change { path: "x", blob: unknown.clone() }] }, 400, "invalid"),
+        ] {
+            let res = http.call(.Post, "/changesets", "", std.json.encode(body))
+            assert res.status == status
+            assert problem_of(res)?.error == error
+        }
+        assert http.call(.Post, "/land/$unknown").status == 404
+        assert http.call(.Post, "/land/$on_main").status == 400
+        assert http.call(.Post, "/changesets", "", "not json").status == 422
+    }
+}
+
+test "files and listings read any revision over HTTP, and unknown ones are 404" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let v1 = api.land(draft_over_http(api, "", "src/a.txt", "one")?, .None)?.head
+        let draft = draft_over_http(api, v1, "src/b.txt", "two")?
+        let f = api.file("main", "src/a.txt")?
+        assert api.get_blob(f.blob)? == std.bytes.of_str("one")
+        assert [x.path.clone() for x in api.list(draft, .Some("src"), .None, .None)?] == ["src/a.txt", "src/b.txt"]
+        assert api.list("main", .None, .None, .None)?.len() == 1
+        assert http.call(.Get, "/files/main/src/b.txt").status == 404
+        assert http.call(.Get, "/files/nope/src/a.txt").status == 404
+        assert http.call(.Get, "/list/nope").status == 404
+    }
+}

@@ -1,0 +1,134 @@
+namespace bloodline
+
+/// Main's tables as the model sees them: main, up to two of three ids, the log each position's
+/// record is in (0 pushed, 1 replayed), and for each id the position its slot names, 0 for none.
+/// A slot of an id off main is left over from an earlier run.
+@derive(Eq, Hash, Show)
+priv struct IdsState {
+    main: Vec<u8>
+    logs: Vec<u8>
+    slots: Vec<u8>
+}
+
+@derive(Eq, Show)
+priv enum IdsAct {
+    Push { k: u8 },
+    Replay { log: Vec<u8> },
+    Cut { k: u8 },
+}
+
+/// Pushes of an id not on main; reopening and replaying any log over what the last run left;
+/// and a cut that lost the slot write of an id on main, after which the same log is replayed.
+@derive(Copy)
+priv struct IdsModel {}
+
+impl verify.Model<IdsState, IdsAct> for IdsModel {
+    fn init(_m: Self, mut out: Vec<IdsState>) { out.push(IdsState { main: [], logs: [], slots: [0u8, 0, 0] }) }
+    fn actions(_m: Self, s: IdsState, mut out: Vec<IdsAct>) {
+        out.push(IdsAct.Replay { log: [] })
+        for a in 0u8..3 {
+            out.push(IdsAct.Replay { log: [a] })
+            for b in 0u8..3 { if a != b { out.push(IdsAct.Replay { log: [a, b] }) } }
+            if s.main.contains(a) { out.push(IdsAct.Cut { k: a }) } else if s.main.len() < 2 { out.push(IdsAct.Push { k: a }) }
+        }
+    }
+    fn step(_m: Self, s: IdsState, a: IdsAct) -> Option<IdsState> {
+        let log = if a is IdsAct.Replay { log } { log.clone() } else { s.main.clone() }
+        let next = IdsState { main: [], logs: if a is IdsAct.Replay { .. } { [1u8 for _ in log] } else { s.logs.clone() }, slots: s.slots.clone() }
+        if a is IdsAct.Push { k } { log.push(k); next.logs.push(0) }
+        for k in log {
+            next.main.push(k)
+            next.slots[k.to_u64()] = next.main.len().to_u8()
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<IdsAct> for IdsModel {
+    fn action_name(_m: Self, a: IdsAct) -> str { "$a" }
+}
+
+priv fn model_id(k: u8) -> str { hex_id(std.bytes.of_str("model $k")) }
+
+/// The place of id `k` at position `pos` in log `log`, so a replay of another log moves it.
+priv fn model_place(k: u8, pos: u64, log: u8) -> Place { Place { at: k.to_u64() + 10 * log.to_u64(), slot: pos } }
+
+/// The position the slot of id `k` names, 0 for none; `put` names `put` instead first.
+priv fn model_slot(mut m: MainIds, k: u8, put: Option<u8>) -> u8 needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    try {
+        if put is .Some(p) { m.slots.put(id_row(model_id(k)), [p, 0, 0, 0, 0, 0, 0, 0])? }
+        if m.slots.get(id_row(model_id(k)))? is .Some(v) { v[0] } else { 0 }
+    } catch {
+        bloodline.table.Corrupt { .. } => fail Broken { kind: .CorruptDerived },
+        _ => ?,
+    }
+}
+
+/// What main's tables answer after `acts` on a fresh disk; a state no model reaches when `find`,
+/// `id`, `place`, `last` or the ordered lengths disagree with each other.
+priv fn ids_after(acts: [IdsAct]) -> IdsState {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let got: Option<IdsState> = try { ids_sessions(acts)? }
+        got ?? IdsState { main: [9], logs: [], slots: [] }
+    }
+}
+
+priv fn ids_sessions(acts: [IdsAct]) -> IdsState needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } {
+    let main: Vec<u8> = []
+    let logs: Vec<u8> = []
+    let m = MainIds.open(writable("/m")?)?
+    defer MainIds.close(move m)
+    for a in acts {
+        if a is IdsAct.Push { k } { m.push(model_id(k), model_place(k, main.len() + 1, 0))?; main.push(k); logs.push(0); continue }
+        if a is IdsAct.Cut { k } { let _ = model_slot(mut m, k, .Some(0))? }
+        let old = std.mem.replace(mut m, MainIds.open(writable("/m")?)?)
+        MainIds.close(move old)
+        if a is IdsAct.Replay { log } { main = log.clone(); logs = [1u8 for _ in log] }
+        for i in 0..main.len() { m.push(model_id(main[i]), model_place(main[i], i + 1, logs[i]))? }
+    }
+    let seen = IdsState { main: [], logs: [], slots: [] }
+    for pos in 1..m.len() + 1 {
+        let k = [k for k in 0u8..3 if (model_id(k) == m.id(pos)?)]
+        let log = (m.place(pos)?.at / 10).to_u8()
+        if k.len() != 1 || m.place(pos)? != model_place(k[0], pos, log) { return IdsState { main: [8], logs: [], slots: [] } }
+        seen.main.push(k[0])
+        seen.logs.push(log)
+    }
+    for k in 0u8..3 {
+        let on = m.find(model_id(k))?
+        let slot = model_slot(mut m, k, .None)?
+        if on != (if seen.main.contains(k) { .Some(slot.to_u64()) } else { .None }) { return IdsState { main: [7], logs: [], slots: [] } }
+        seen.slots.push(slot)
+    }
+    if !m.is_last(if seen.main.is_empty() { "" } else { model_id(seen.main[seen.main.len() - 1]) }) { return IdsState { main: [6], logs: [], slots: [] } }
+    let orders = m.order()?
+    let rows = [o.len() for o in orders]
+    for o in move orders { let _ = bloodline.table.spent(move o) }
+    if rows[0] != m.len() || rows[1] != m.len() { return IdsState { main: [5], logs: [], slots: [] } }
+    seen
+}
+
+priv struct IdsSut {
+    acts: Vec<IdsAct>
+    seen: IdsState
+}
+
+impl verify.Sut<IdsState, IdsAct> for IdsSut {
+    fn reset(mut sut: Self) {
+        sut.acts = []
+        sut.seen = ids_after([])
+    }
+    fn apply(mut sut: Self, a: IdsAct) fails { verify.Refused } {
+        sut.acts.push(a.clone())
+        sut.seen = ids_after(sut.acts)
+    }
+    fn observe(sut: Self) -> IdsState { sut.seen.clone() }
+}
+
+test "main's tables push, replay any log over an earlier run and mend a lost slot as the model does, every reachable step" {
+    let sp = verify.spec<IdsModel, IdsState, IdsAct>(IdsModel {})
+    let space = sp.explore(.{ name: "main ids" })
+    let sut = IdsSut { acts: [], seen: ids_after([]) }
+    sp.conform(space, mut sut, .{ name: "main ids" })
+    assert space.states_len() == 128
+}
