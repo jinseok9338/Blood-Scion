@@ -92,7 +92,7 @@ pub layer Live(dir: str): bloodline.Api needs { bloodline.Squeeze, std.sys.Fs, s
 
     fn commit(c: bloodline.Changeset, authorization: Option<str>) -> str fails { http.Answered } {
         let sent = c.clone()
-        if Identity.of(authorization) is .Some(name) { sent.author = name.clone() }
+        if Identity.of(authorization) is .Some(name) && !(sent.git is .Some(_) && Identity.imports(authorization)) { sent.author = name.clone() }
         repo.commit_by(move sent, Identity.who(authorization)) catch {
             bloodline.Invalid { kind, paths } => fail answer("commit", 400, bloodline.Invalid { kind, paths }.problem()),
             bloodline.Missing { kind, name } => fail answer("commit", 404, bloodline.Missing { kind, name }.problem()),

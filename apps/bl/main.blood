@@ -70,7 +70,7 @@ pub enum Command {
         name: str,
         @cli.Command(help: "Allow reading only, not commit or land")
         read_only: bool,
-        @cli.Command(help: "Also allow deleting tags; wins over --read-only")
+        @cli.Command(help: "Also allow deleting tags, and keep the git author of changesets bl import sends; wins over --read-only")
         admin: bool,
         @cli.Command(help: "Days until it stops working", default: "90")
         days: u64,

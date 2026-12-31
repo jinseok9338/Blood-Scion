@@ -1,0 +1,40 @@
+namespace bloodline.server
+
+/// The author main records for a commit and land over HTTP of a changeset claiming `claimed`, with
+/// git origin `git` when set, and who the landing's draft record names.
+priv fn recorded(claimed: str, git: Option<bloodline.GitOrigin>, authorization: Option<str>) -> (str, Option<bloodline.Provenance>) needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Random } fails { std.os.Errno, std.sys.IoError, http.ClientError, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+    provide { Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let blob = api.put_blob(std.bytes.of_str(claimed), .None)?
+        let c = bloodline.Changeset { parent: api.head()?, author: claimed.clone(), message: "m", time: 1, changes: [bloodline.Change { path: "f", blob }], git: git.clone() }
+        let _ = api.land(api.commit(c, authorization)?, authorization)?
+        let records = bloodline.LogStore.read_from(0)?
+        (api.log(.None, .Some(1))?[0].author.clone(), records[0].by.clone())
+    }
+}
+
+test "an admin token keeps the git author of a changeset with a git origin and is recorded as who imported it; any other keeps the token's name" {
+    let t = Tokens.parse("${token_line("bl_imp", Role.Admin, "importer", 9_999_999_999)}\n${token_line("bl_alice", Role.Write, "alice", 9_999_999_999)}")?
+    let origin: Option<bloodline.GitOrigin> = .Some(bloodline.GitOrigin { sha: std.text.repeat("a", 40) })
+    let cases: Vec<(str, Option<bloodline.GitOrigin>, str, str)> = [
+        ("bl_imp", origin.clone(), "Ann <ann@example.com>", "importer"),
+        ("bl_imp", .None, "importer", "importer"),
+        ("bl_alice", origin.clone(), "alice", "alice"),
+        ("bl_alice", .None, "alice", "alice"),
+    ]
+    for (token, git, author, actor) in cases {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.FromTokens(t), Audit.Mem } {
+            let (got, by) = recorded("Ann <ann@example.com>", git, .Some("Bearer $token"))?
+            assert got == author && by == .Some(bloodline.Provenance { actor: actor.clone(), token_id: token_hash(token) })
+        }
+    }
+}
+
+test "only an admin token keeps git authors: a write or read token, or a server without tokens, does not" {
+    let t = Tokens.parse("${token_line("bl_imp", Role.Admin, "importer", 2000)}\n${token_line("bl_w", Role.Write, "w", 2000)}\n${token_line("bl_r", Role.Read, "r", 2000)}")?
+    provide { Identity.FromTokens(t) } {
+        assert Identity.imports(.Some("Bearer bl_imp")) && !Identity.imports(.Some("Bearer bl_w")) && !Identity.imports(.Some("Bearer bl_r"))
+        assert !Identity.imports(.Some("Bearer bl_other")) && !Identity.imports(.None)
+    }
+    provide { Identity.Anyone } { assert !Identity.imports(.Some("Bearer bl_imp")) }
+}

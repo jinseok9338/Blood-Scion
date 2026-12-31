@@ -178,12 +178,16 @@ pub shareable service Identity {
     fn of(authorization: Option<str>) -> Option<str>
     /// Who a record the request writes names, or `.None` when the server takes no tokens.
     fn who(authorization: Option<str>) -> Option<bloodline.Provenance>
+    /// Whether the token in `authorization` is an admin's: a commit with a git origin it sends then
+    /// keeps the author git recorded, so an import keeps the history's authors.
+    fn imports(authorization: Option<str>) -> bool
 }
 
 /// No tokens: authors are what clients send.
 pub layer Identity.Anyone: Identity {
     fn of(_authorization: Option<str>) -> Option<str> { .None }
     fn who(_authorization: Option<str>) -> Option<bloodline.Provenance> { .None }
+    fn imports(_authorization: Option<str>) -> bool { false }
 }
 
 /// Authors are the names of the tokens the [[Gate]] let through.
@@ -193,6 +197,10 @@ pub layer Identity.FromTokens(t: Tokens): Identity {
         let .Some(name) = bearer_name(t, authorization) else { return .None }
         let token = ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim()
         .Some(bloodline.Provenance { actor: name.clone(), token_id: token_hash(token) })
+    }
+    fn imports(authorization: Option<str>) -> bool {
+        let token = ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim()
+        t.by_hash.get_view(token_hash(token)) is .Some(g) && g.role == Role.Admin
     }
 }
 
