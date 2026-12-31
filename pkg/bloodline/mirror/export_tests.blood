@@ -186,3 +186,24 @@ test "an export writes each new version of a file as a delta against the version
         assert deltas_in(base)? == 2
     }
 }
+
+test "an export after a file and a directory return to bytes an earlier export packed adds only what no earlier pack holds" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        let steps: Vec<(str, str, u64)> = [("one\n", "x\n", 5), ("two\n", "y\n", 5), ("one\n", "x\n", 1)]
+        let all: Vec<str> = []
+        for i in 0..steps.len() {
+            let (a, c, objects) = steps[i]
+            let changes: Vec<Change> = [Change { path: "a.txt", blob: r.put_blob(std.bytes.of_str(a), "")? }, Change { path: "b/c.txt", blob: r.put_blob(std.bytes.of_str(c), "")? }]
+            let _ = r.land(r.commit(Changeset { parent: r.head(), author: "Ann <ann@example.com>", message: "step $i\n", time: 1700000000 + i, changes })?)?
+            let x = r.export_git(mut m, "/x")?
+            let ids: Vec<str> = pack_ids("/x/objects/pack/pack-${m.commit(i + 1)?.hex()}")? ?? []
+            assert x.objects == objects && ids.len() == objects
+            all.append_move(ids)
+        }
+        assert same_set(all, reaches(m, 3)?)
+    }
+}
