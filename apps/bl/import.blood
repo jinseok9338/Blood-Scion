@@ -74,6 +74,15 @@ pub fn import(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64) -
     fails { http.ClientError, std.sys.IoError, NotImported, Refused }
     requires limit >= 1
 {
+    import_by(api, repo, rev, limit, IMPORT_STACK)?
+}
+
+/// [[import]], landing `stack` commits at a time.
+pub fn import_by(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64, stack: u64) -> Imported
+    needs { http.Call, std.sys.Process }
+    fails { http.ClientError, std.sys.IoError, NotImported, Refused }
+    requires limit >= 1 && stack >= 1
+{
     let head = api.head()?
     let after = if head.is_empty() { "" } else { imported_tip(api)? }
     let files = main_blobs(api, head)?
@@ -88,6 +97,7 @@ pub fn import(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64) -
     let out = Imported { commits: 0, last: after.clone(), same: after.is_empty() || mirrored_as_is(api, after)? }
     let parent = head.clone()
     let tree = if after.is_empty() { "" } else { tree_of(mut objects, after)? }
+    let pending: Vec<(str, str)> = []
     while out.commits < limit {
         let .Some(sha) = commits.line()? else { break }
         let body = objects.object(sha, "commit")? ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "git cat-file gave no commit" }
@@ -98,16 +108,37 @@ pub fn import(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64) -
         if !tree_diff(mut objects, tree, r.commit.tree.hex(), [], mut diffs)? { fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "a tree of it or its parent is missing or not a tree" } }
         tree = r.commit.tree.hex()
         let set = keep_header_bytes(imported_set(r.clone(), sha, parent, changes_of(api, mut objects, mut files, sha, diffs)?)?, r, body, sha)?
-        parent = api.land(api.commit(set, .None)?, .None)?.head
-        if out.same && !mirrored_as_is(api, sha)? {
-            out.same = false
-            out.diverged = sha.clone()
-            out.why = why_other(r, body)
-        }
+        parent = api.commit(set, .None)?
+        pending.push((sha.clone(), if out.same { why_other(r, body) } else { "" }))
         out.commits += 1
         out.last = sha.clone()
+        if pending.len() == stack { parent = land_pending(api, parent, mut pending, mut out)? }
     }
+    if !pending.is_empty() { let _ = land_pending(api, parent, mut pending, mut out)? }
     out
+}
+
+/// How many commits `bl import` lands at once: each is committed as a draft on the one before, and
+/// the last lands them all in one log record, so the server syncs its log once for them.
+priv const IMPORT_STACK: u64 = 100
+
+/// Lands draft `tip` and the drafts below it, made from the git commits `pending` lists oldest first
+/// with why the mirror might give each another id, and answers main's head. While `out` says the
+/// mirror keeps every id, names the first of them it does not keep. Leaves `pending` empty.
+priv fn land_pending(api: bloodline.Api.Http.Client, tip: str, mut pending: Vec<(str, str)>, mut out: Imported) -> str needs { http.Call } fails { http.ClientError } requires !pending.is_empty() ensures { _ => pending.is_empty() } {
+    let head = api.land(tip, .None)?.head
+    if out.same && !mirrored_as_is(api, pending[pending.len() - 1].0)? {
+        for (sha, why) in pending {
+            if !mirrored_as_is(api, sha)? {
+                out.same = false
+                out.diverged = sha.clone()
+                out.why = why.clone()
+                break
+            }
+        }
+    }
+    pending.clear()
+    head
 }
 
 /// The tree of commit `sha`, read through `objects`.

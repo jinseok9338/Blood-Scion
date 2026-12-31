@@ -63,7 +63,7 @@ priv fn line_of(repo: str) -> Vec<str> needs { std.sys.Process } fails { std.sys
     [l.clone() for l in out.trim().split("\n")]
 }
 
-test "a linear history imports with every git id kept, goes on where it stopped, and changes nothing when run again" {
+test "a linear history imports with every git id kept, landing two commits at a time, goes on where it stopped, and changes nothing when run again" {
     provide { std.sys.Host } {
         let (made, repo) = sh(LINEAR, [])?
         assert made
@@ -72,7 +72,7 @@ test "a linear history imports with every git id kept, goes on where it stopped,
             let api = bloodline.Api.Http.Client { base: "http://local" }
             let first = import(api, repo, "HEAD", 3)?
             assert first.commits == 3 && first.same
-            let rest = import(api, repo, "HEAD", 100)?
+            let rest = import_by(api, repo, "HEAD", 100, 2)?
             assert rest.commits == 4 && rest.same && rest.diverged.is_empty()
             assert sh(EXTEND, [repo.clone()])?.0
             assert import(api, repo, "HEAD", 100)?.commits == 1
@@ -89,14 +89,14 @@ test "a linear history imports with every git id kept, goes on where it stopped,
     }
 }
 
-test "a merge is flattened to its first parent, keeping the merged parent in its git origin, and later git ids differ" {
+test "a merge is flattened to its first parent, keeping the merged parent in its git origin, and later git ids differ, found inside a landed stack" {
     provide { std.sys.Host } {
         let (made, repo) = sh(MERGED, [])?
         assert made
         defer { let _ = try sh(r#"rm -rf "$(dirname "$1")""#, [repo.clone()]) }
         provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
-            let done = import(api, repo, "HEAD", 100)?
+            let done = import_by(api, repo, "HEAD", 100, 2)?
             let shas = line_of(repo)?
             assert done.commits == 3 && done.last == shas[2] && !done.same && done.diverged == shas[1] && done.why.starts_with("a merge")
             let merge = api.log(.None, .Some(2))?[1].git.clone()
