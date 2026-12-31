@@ -1,0 +1,137 @@
+namespace bloodline
+
+/// Every object the commit of main position `pos` reaches, in hex: the commits back to the first,
+/// their trees and every blob in them.
+priv fn reaches(m: GitMirror, pos: u64) -> Set<str> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let out: Set<str> = Set.new()
+    for p in 1..pos + 1 {
+        let _ = out.insert(m.commit(p)?.hex())
+        tree_reaches(m, m.tree(p)?, mut out)?
+    }
+    out
+}
+
+priv fn tree_reaches(m: GitMirror, id: bloodline.git.Oid, mut out: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if !out.insert(id.hex()) { return }
+    for e in m.store.tree_of(id)? {
+        if e.mode == .Dir { tree_reaches(m, e.id, mut out)? } else { let _ = out.insert(e.id.hex()) }
+    }
+}
+
+/// The ids, in hex, that the pack and index at `base` hold, when both sums check out, the index
+/// names the pack's sum, and every entry it points at inflates to an object of its id; else `.None`.
+priv fn pack_ids(base: str) -> Option<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, std.compress.deflate.Error } {
+    let pack = std.sys.Fs.read("$base.pack")?
+    let index = std.sys.Fs.read("$base.idx")?
+    if index.len() < 1072 || pack.len() < 32 { return .None }
+    let n = std.bytes.load_u32_be(index, 8 + 255 * 4).to_u64()
+    let sum = pack[pack.len() - 20..pack.len()]
+    if index.len() != 1072 + 28 * n || pack[0..12] != bloodline.git.pack_head(n)[..] || std.crypto.sha1(pack[0..pack.len() - 20])[..] != sum { return .None }
+    if index[index.len() - 40..index.len() - 20] != sum || std.crypto.sha1(index[0..index.len() - 20])[..] != index[index.len() - 20..index.len()] { return .None }
+    let out: Vec<str> = []
+    for i in 0..n {
+        let id = bloodline.git.Oid.from_raw(index[1032 + 20 * i..1052 + 20 * i])
+        let at = std.bytes.load_u32_be(index, 1032 + 24 * n + 4 * i).to_u64()
+        let (k, size, head) = bloodline.git.entry_head(pack[at..pack.len()])?
+        let body: Vec<u8> = []
+        let _ = std.compress.deflate.inflate_zlib_consumed_into(pack[at + head..pack.len() - 20], std.compress.deflate.Options.default(), mut body)?
+        if body.len() != size || bloodline.git.Oid.of(k, body) != id { return .None }
+        out.push(id.hex())
+    }
+    .Some(out)
+}
+
+priv fn same_set(ids: [str], want: Set<str>) -> bool {
+    let got: Set<str> = Set.new()
+    for id in ids { if !want.contains(id) || !got.insert(id.clone()) { return false } }
+    got.len() == want.len()
+}
+
+test "an export is a bare repository whose main is the mirror's head and whose one pack holds every object it reaches" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        let x = r.export_git(mut m, "/x")?
+        assert x.from == 0 && x.to == 4 && m.len() == 4
+        assert std.sys.Fs.read_text("/x/HEAD")? == "ref: refs/heads/main\n"
+        assert std.sys.Fs.read_text("/x/refs/heads/main")? == "${STEP_COMMITS[3]}\n"
+        let ids: Vec<str> = pack_ids("/x/objects/pack/pack-${STEP_COMMITS[3]}")? ?? []
+        assert same_set(ids, reaches(m, 4)?) && x.objects == ids.len() && ids.len() == 20
+        assert std.sys.Fs.list("/x/objects/pack")?.len() == 2
+    }
+}
+
+test "a second export adds one pack of only what came after the first, and one with nothing new adds none" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        for i in 0..2u64 { land_step(r, i)? }
+        assert r.export_git(mut m, "/x")? == Exported { from: 0, to: 2, objects: 15, bytes: std.sys.Fs.read("/x/objects/pack/pack-${STEP_COMMITS[1]}.pack")?.len() }
+        for i in 2..4u64 { land_step(r, i)? }
+        let second = r.export_git(mut m, "/x")?
+        assert second.from == 2 && second.to == 4 && std.sys.Fs.read_text("/x/refs/heads/main")? == "${STEP_COMMITS[3]}\n"
+        let first: Vec<str> = pack_ids("/x/objects/pack/pack-${STEP_COMMITS[1]}")? ?? []
+        let added: Vec<str> = pack_ids("/x/objects/pack/pack-${STEP_COMMITS[3]}")? ?? []
+        assert same_set(first, reaches(m, 2)?) && added.len() == second.objects && added.len() == 5
+        let all = first.clone()
+        all.append_move(added)
+        assert same_set(all, reaches(m, 4)?)
+        assert r.export_git(mut m, "/x")? == Exported { from: 4, to: 4, objects: 0, bytes: 0 }
+        assert std.sys.Fs.list("/x/objects/pack")?.len() == 4 && GitExport.open("/x", m)?.at() == 4
+    }
+}
+
+test "an export whose index is on disk but whose main did not move yet moves main without writing the pack again" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        let whole = r.export_git(mut m, "/x")?
+        std.sys.Fs.write("/x/refs/heads/main", std.bytes.of_str("${STEP_COMMITS[1]}\n"))?
+        let again = r.export_git(mut m, "/x")?
+        assert again.from == 2
+        assert again.to == 4
+        assert again.objects == 5
+        assert again.bytes == 0
+        assert std.sys.Fs.read_text("/x/refs/heads/main")? == "${STEP_COMMITS[3]}\n"
+        assert std.sys.Fs.read("/x/objects/pack/pack-${STEP_COMMITS[3]}.pack")?.len() == whole.bytes
+    }
+}
+
+test "opening an export removes a pack a cut left without its index and keeps whole ones" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        std.sys.Fs.make_dir_all("/x/objects/pack")?
+        for name in ["pack-cut.pack", "pack-kept.pack", "pack-kept.idx"] { std.sys.Fs.write("/x/objects/pack/$name", std.bytes.of_str("PACK"))? }
+        assert GitExport.open("/x", m)?.at() == 0
+        let left = [f.name.clone() for f in std.sys.Fs.list("/x/objects/pack")?]
+        left.sort()
+        assert left == ["pack-kept.idx", "pack-kept.pack"]
+    }
+}
+
+test "an export directory whose main is not a commit of this mirror is refused" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        std.sys.Fs.make_dir_all("/x/refs/heads")?
+        for line in ["0123456789abcdef0123456789abcdef01234567\n", "not a commit\n", STEP_COMMITS[0], "${STEP_COMMITS[0]}\n\n", "${bloodline.git.Oid.parse(EMPTY_TREE).hex()}\n"] {
+            std.sys.Fs.write("/x/refs/heads/main", std.bytes.of_str(line))?
+            let refused = try { let _ = r.export_git(mut m, "/x")?; false } catch { NotExported { .. } => true, _ => ? }
+            assert refused
+        }
+    }
+}
