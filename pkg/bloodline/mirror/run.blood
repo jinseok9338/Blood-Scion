@@ -1,0 +1,229 @@
+/// A pack an export adds, built a bounded slice at a time ([[Repo.pack_step]]) so whoever holds the
+/// mirror for it lets go between slices: first what the pack holds, position by position, then its
+/// entries in order, then its sum and index ([[bloodline.saved.publish_pack]]), and only then the
+/// export's main. Until its index is written no fetch lists the pack, and a cut leaves at most a
+/// pack without an index, which [[GitExport.open]] removes.
+namespace bloodline
+
+/// Bytes a slice gathers before it writes them to the pack.
+priv const EXPORT_BUFFER: u64 = 1_048_576
+/// Most deltas an object is rebuilt through, as git's default `--depth`.
+priv const DELTA_DEPTH: u64 = 50
+
+/// An object a pack holds: one the mirror stores, or a blob by its Bloodline id, and the place in
+/// the pack's list of the object its path or directory had a version before, when the pack holds it.
+priv enum Want { Stored { id: bloodline.git.Oid, base: Option<u64> }, Blob { id: str, base: Option<u64> } }
+
+priv fn Want.base(w: Want) -> Option<u64> {
+    match w {
+        .Stored { base, .. } => base,
+        .Blob { base, .. } => base,
+    }
+}
+
+/// Whether the base of `w`, the object at place `i`, comes before it, so a delta names an earlier entry.
+priv fn base_before(w: Want, i: u64) -> bool {
+    match w.base() {
+        .Some(b) => b < i,
+        .None => true,
+    }
+}
+
+/// Whether each object's base comes before it in `wants`.
+priv fn bases_before(wants: [Want]) -> bool {
+    for i in 0..wants.len() { if !base_before(wants[i], i) { return false } }
+    true
+}
+
+/// Where a pack being built is: gathering what it holds, or writing its entries.
+@derive(Copy, Eq, Show)
+priv enum RunStage { Gather, Write }
+
+/// A pack of the main positions after `from`, toward `to`, of at most about `most` objects, for
+/// the export in `dir`, leaving out what the packs `earlier` hold. `end` is the last position
+/// gathered; `seen`, `places`, `blobs` and `paths` are what gathering keeps, `wants` what the pack
+/// holds; `packed` and `depth` are the entries written, `at` the bytes, and `sha` their sum so far.
+pub struct PackRun {
+    priv dir: str
+    priv from: u64
+    priv to: u64
+    priv most: u64
+    priv end: u64
+    priv earlier: Vec<StoredPack>
+    priv seen: Set<bloodline.git.Oid>
+    priv places: Map<bloodline.git.Oid, u64>
+    priv blobs: Set<str>
+    priv paths: Map<str, u64>
+    priv wants: Vec<Want>
+    priv stage: RunStage
+    priv packed: Vec<bloodline.git.Packed>
+    priv depth: Vec<u8>
+    priv at: u64
+    priv sha: std.crypto.Sha1
+}
+
+/// The next pack of export `e` of `m`: the positions after where it stands, toward the mirror's length.
+pub fn PackRun.start(m: GitMirror, e: GitExport, most: u64) -> PackRun needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires e.at < m.len() && most >= 1 ensures { p => p.from == e.at && p.end == e.at && p.to == m.len() } {
+    let earlier = m.stored_packs(e.dir)?.filter { p => p.to <= e.at }
+    PackRun { dir: e.dir.clone(), from: e.at, to: m.len(), most, end: e.at, earlier, seen: Set.new(), places: Map.new(), blobs: Set.new(), paths: Map.new(), wants: [], stage: .Gather, packed: [], depth: [], at: 0, sha: std.crypto.Sha1.new() }
+}
+
+/// Whether `x`, what a pack added, if it is done, starts at `from` and ends after it, by `to`.
+priv fn added_within(x: Option<Exported>, from: u64, to: u64) -> bool {
+    match x {
+        .Some(e) => e.from == from && e.to > from && e.to <= to,
+        .None => true,
+    }
+}
+
+/// Takes the next slice of `p`: gathers positions until it holds `step` more objects, or writes
+/// its next `step` entries; once it holds all of them, publishes the pack (or finds it published
+/// by an earlier run a cut stopped) and points the export's main at its last position. Answers
+/// what the pack added once the export's main names it.
+pub fn Repo.pack_step(r: Repo, m: GitMirror, mut p: PackRun, step: u64) -> Option<Exported> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires step >= 1 && p.from < p.to && p.to <= m.len() ensures { x => added_within(x, p.from, p.to) } {
+    if p.stage == .Write { return r.write_some(m, mut p, step)? }
+    r.gather(m, mut p, step)?
+    if p.end < p.to && p.wants.len() < p.most { return .None }
+    p.stage = .Write
+    let base = p.base(m)?
+    if !std.sys.Fs.exists("$base.idx")? { return .None }
+    let head = m.commit(p.end)?
+    let apart = m.disjoint_through(p.dir, p.earlier)? >= p.from && !idx_overlaps("$base.idx", p.earlier)?
+    let .Some(proof) = bloodline.saved.published("$base.idx")? else { return .None }
+    .Some(p.point(head, move proof, apart, 0)?)
+}
+
+/// The path of `p`'s pack and index but for their extension, named by the commit of its last position.
+priv fn PackRun.base(p: PackRun, m: GitMirror) -> str needs { std.sys.Fs } fails { std.sys.IoError } requires p.end >= 1 && p.end <= m.len() {
+    std.path.join(p.dir, "objects/pack/pack-${m.commit(p.end)?.hex()}")
+}
+
+/// Points the export's main at `head`, `p`'s last position, once `proof` shows its pack is
+/// published, and names it the end of disjoint packs when it is `apart` from the earlier ones.
+priv fn PackRun.point(p: PackRun, head: bloodline.git.Oid, move proof: bloodline.saved.PackPublished, apart: bool, bytes: u64) -> Exported needs { std.sys.Fs } fails { std.sys.IoError } {
+    bloodline.saved.point_ref(std.path.join(p.dir, "refs/heads/main"), "${head.hex()}\n", move proof)?
+    if apart { std.sys.Fs.write_durable(std.path.join(p.dir, DISJOINT_FILE), std.bytes.of_str("${head.hex()}\n"), std.os.SyncMode.Stable)? }
+    Exported { from: p.from, to: p.end, objects: p.wants.len(), bytes }
+}
+
+/// Adds to `p` what the positions after its last hold, each once and none that a pack of
+/// `earlier` holds, until it holds `step` more objects or `most`, or reaches `to`. For each
+/// position, the trees it wrote that the position before lacked, the blobs its changes put, and its
+/// commit. A path or directory may return to bytes an earlier export packed; a blob's git id is
+/// looked up only when there are earlier packs.
+priv fn Repo.gather(r: Repo, m: GitMirror, mut p: PackRun, step: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires p.to <= m.len() && p.end <= p.to ensures { _ => bases_before(p.wants) && p.end <= p.to } {
+    let goal = p.wants.len() + step
+    while p.end < p.to && p.wants.len() < p.most && p.wants.len() < goal {
+        let pos = p.end + 1
+        let old: Option<bloodline.git.Oid> = if pos == 1 { .None } else { .Some(m.tree(pos - 1)?) }
+        let trees: Vec<(bloodline.git.Oid, Option<bloodline.git.Oid>)> = []
+        m.walk_trees(old, m.tree(pos)?, mut p.seen, mut trees)?
+        for (t, was) in trees {
+            if packs_hold(p.earlier, t)? { continue }
+            let base: Option<u64> = if was is .Some(w) { p.places.lookup(w) } else { .None }
+            p.places.insert(t, p.wants.len())
+            p.wants.push(.Stored { id: t, base })
+        }
+        let set = r.state.with { mut s => read_set(r.log, s.index.main_ids.place(pos)?)? }
+        for ch in set.changes {
+            if ch.blob.is_empty() || ch.kind is .Some(.Gitlink { .. }) { continue }
+            if !is_id(ch.blob) { fail Broken { kind: .CorruptLog, detail: "a main changeset names blob ${ch.blob}" } }
+            if r.redacted(ch.blob)? || !p.blobs.insert(ch.blob.clone()) { continue }
+            if !p.earlier.is_empty() && m.blob_at(pos, ch.path)? is .Some(id) && packs_hold(p.earlier, id)? { continue }
+            let base = p.paths.lookup(ch.path)
+            p.paths.insert(ch.path.clone(), p.wants.len())
+            p.wants.push(.Blob { id: ch.blob.clone(), base })
+        }
+        let c = m.commit(pos)?
+        if p.seen.insert(c) { p.wants.push(.Stored { id: c, base: .None }) }
+        p.end = pos
+    }
+}
+
+/// Writes `p`'s next `step` entries after the bytes its pack file holds; after the last, the
+/// pack's sum, then publishes it and points the export's main at it.
+priv fn Repo.write_some(r: Repo, m: GitMirror, mut p: PackRun, step: u64) -> Option<Exported> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires step >= 1 && bases_before(p.wants) && p.packed.len() == p.depth.len() && p.end >= 1 && p.end <= m.len() {
+    let base = p.base(m)?
+    let fd = std.sys.Fs.open("$base.pack", if p.at == 0 { std.sys.OpenHow.ReadWriteCreateTrunc } else { std.sys.OpenHow.ReadWrite })?
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(EXPORT_BUFFER + bloodline.git.PACK_HEAD)
+    if p.at == 0 { buf.push_bytes(bloodline.git.pack_head(p.wants.len())) }
+    let stop = std.num.min(p.packed.len() + step, p.wants.len())
+    while p.packed.len() < stop {
+        let (k, body, id) = r.wanted(m, p.wants[p.packed.len()])?
+        let here = p.at + buf.len()
+        let entry = r.entry_of(m, p.wants, k, body, here, p.packed, mut p.depth)?
+        p.packed.push(bloodline.git.Packed { id, crc: std.hash.crc32(entry), at: here })
+        buf.push_bytes(entry)
+        if buf.len() >= EXPORT_BUFFER { p.flush(fd, mut buf)? }
+    }
+    p.flush(fd, mut buf)?
+    if p.packed.len() < p.wants.len() { return .None }
+    let sum = p.sha.finish().to_vec()
+    p.at += write_all_at(fd, p.at, sum)?
+    let head = m.commit(p.end)?
+    let apart = m.disjoint_through(p.dir, p.earlier)? >= p.from
+    let proof = bloodline.saved.publish_pack(fd, "$base.idx", bloodline.git.idx(bloodline.git.by_id(p.packed), sum))?
+    .Some(p.point(head, move proof, apart, p.at)?)
+}
+
+/// Adds `buf` to the pack's sum and writes it at the end of the pack file, then empties it.
+priv fn PackRun.flush(mut p: PackRun, fd: std.os.Fd, mut buf: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    p.sha.update(buf.view_of())
+    p.at += write_all_at(fd, p.at, buf.view_of())?
+    buf.clear()
+}
+
+/// Adds to `out` tree `now` and every tree under it that `was`, the same directory a position
+/// before, lacks, each once: what `seen` holds is in `out` with everything it needs.
+pub fn GitMirror.new_trees(m: GitMirror, was: Option<bloodline.git.Oid>, now: bloodline.git.Oid, mut seen: Set<bloodline.git.Oid>, mut out: Vec<bloodline.git.Oid>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let pairs: Vec<(bloodline.git.Oid, Option<bloodline.git.Oid>)> = []
+    m.walk_trees(was, now, mut seen, mut pairs)?
+    for (t, _) in pairs { out.push(t) }
+}
+
+/// [[GitMirror.new_trees]], each new tree with the tree its directory had a position before.
+priv fn GitMirror.walk_trees(m: GitMirror, was: Option<bloodline.git.Oid>, now: bloodline.git.Oid, mut seen: Set<bloodline.git.Oid>, mut out: Vec<(bloodline.git.Oid, Option<bloodline.git.Oid>)>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if was == .Some(now) || !seen.insert(now) { return }
+    out.push((now, was))
+    let before: Vec<bloodline.git.Entry> = if was is .Some(id) { m.store.tree_of(id)? } else { [] }
+    let i: u64 = 0
+    for e in m.store.tree_of(now)? {
+        while i < before.len() && before[i].before(e) { i += 1 }
+        if e.mode != .Dir { continue }
+        let old: Option<bloodline.git.Oid> = if i < before.len() && before[i].mode == .Dir && before[i].name == e.name { .Some(before[i].id) } else { .None }
+        m.walk_trees(old, e.id, mut seen, mut out)?
+    }
+}
+
+/// The entry of the next object, of kind `k` and body `body`, at `here`: a delta against its base
+/// when the base is fewer than [[DELTA_DEPTH]] deltas deep and the delta takes under half the
+/// body, else the whole object. Records how many deltas deep the entry is.
+priv fn Repo.entry_of(r: Repo, m: GitMirror, wants: [Want], k: bloodline.git.Kind, body: [u8], here: u64, packed: [bloodline.git.Packed], mut depth: Vec<u8>) -> Vec<u8> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires packed.len() == depth.len() && packed.len() < wants.len() && base_before(wants[packed.len()], packed.len()) ensures { _ => depth.len() == packed.len() + 1 } {
+    let i = packed.len()
+    if wants[i].base() is .Some(b) && depth[b].to_u64() < DELTA_DEPTH {
+        let (_, from, _) = r.wanted(m, wants[b])?
+        if bloodline.git.delta(from, body, body.len() / 2) is .Some(d) {
+            depth.push(depth[b] + 1)
+            return bloodline.git.delta_entry(here - packed[b].at, d)
+        }
+    }
+    depth.push(0)
+    bloodline.git.pack_entry(k, body)
+}
+
+/// The kind, body and id of `w`.
+priv fn Repo.wanted(r: Repo, m: GitMirror, w: Want) -> (bloodline.git.Kind, Vec<u8>, bloodline.git.Oid) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } {
+    match w {
+        .Stored { id, .. } => {
+            let .Some((k, body)) = m.store.get(id)? else { fail Broken { kind: .CorruptDerived, detail: "git object ${id.hex()} is not stored" } }
+            (k, body, id)
+        },
+        .Blob { id, .. } => {
+            let body = r.get_blob(id) catch { Invalid { .. } => fail Broken { kind: .CorruptLog, detail: "a main changeset names blob $id" }, _ => ? }
+            let oid = bloodline.git.Oid.of(.Blob, body)
+            (.Blob, body, oid)
+        },
+    }
+}
+
