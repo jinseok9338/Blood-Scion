@@ -128,3 +128,17 @@ test "a deletion and a redacted blob put no entry, a gitlink puts its commit, an
         assert puts[2].entry == .Some((bloodline.git.Mode.Symlink, text_oid("t"))) && puts[3].entry.is_none() && puts[4].entry.is_none()
     }
 }
+
+test "a mirror brought toward main a few positions at a time derives at most that many each time and says when it holds all of main" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        let seen: Vec<(bool, u64)> = []
+        for _ in 0..4u64 { seen.push((r.mirror_toward(mut m, 3)?, m.len())) }
+        assert seen == [(false, 3), (true, 4), (true, 4), (true, 4)]
+        assert mirrored(m)? == STEP_COMMITS.to_vec()
+    }
+}

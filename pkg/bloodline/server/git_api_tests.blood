@@ -15,3 +15,9 @@ test "GET /git/sha/{pos} and GET /git/main/{sha} answer each other for every mai
         }
     }
 }
+
+test "every route answered from the git mirror runs on a worker, so waiting for the mirror's lock never holds up the thread that serves every request" {
+    let workers = [ep.operation.clone() for ep in bloodline.Api.Http.contract().endpoints if ep.body_plan is http.BodyPlan.Worker { .. }]
+    for op in ["git_sha", "git_main", "tags", "tag", "make_tag", "untag"] { assert workers.contains(op) }
+    assert !workers.contains("head") && !workers.contains("file")
+}
