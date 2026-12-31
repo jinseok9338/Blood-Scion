@@ -96,9 +96,12 @@ priv fn open_drafts(held: scion.held.Writable, gen: u64) -> scion.table.Rows nee
 /// derived tables are ordered. When nothing was written after that sync, so the index is exactly
 /// what the synced log folds into, a [[Checkpoint]] of it goes with the save: a restart point
 /// never names log a power cut can lose. With `fresh`, the checkpoint is written even when no root
-/// is left to save. Any failure breaks the repository.
+/// is left to save. With no root to save, the tables are ordered only to move the blob table's mark,
+/// once `mark_every` pack bytes ([[MARK_EVERY]] unless the open was given another) lie past it.
+/// Any failure breaks the repository.
 priv fn save_derived(mut s: State, move on_disk: scion.saved.LogSynced, upto: Shown, fresh: bool = false) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires upto.main == on_disk.main() && upto.main <= s.index.main_ids.len() {
     let saving = s.tree.unsaved() > 0 || fresh
+    if !saving && s.named < s.marked + s.mark_every { return scion.saved.unused(scion.saved.tables_ordered(move on_disk, [])) }
     let whole = s.end == upto.end
     let gen = s.gen + 1
     let wrote: Option<(scion.table.Ordered, u64)> = if saving && whole {

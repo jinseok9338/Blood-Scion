@@ -74,7 +74,7 @@ priv fn blob_sessions(acts: [BAct]) -> BState
     let at: u64 = 0
     loop {
         {
-            let r = Repo.open("/r")?
+            let r = Repo.open_with("/r", ROOT_EVERY, 0)?
             defer Repo.close(move r)
             while at < acts.len() && (acts[at] is BAct.Put { .. } || acts[at] == BAct.Mark) {
                 if acts[at] is BAct.Put { k } {

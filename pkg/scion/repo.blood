@@ -31,6 +31,8 @@ priv linear struct State {
     priv gen: u64
     /// The `gen` of the checkpoint this open started from, 0 when it folded in the whole log.
     priv from: u64
+    /// Pack bytes a sync with no root to save may leave past the blob table's mark ([[MARK_EVERY]]).
+    priv mark_every: u64
 }
 
 /// Shared by the thread that serves reads and the worker threads that serve writes. `state` covers
@@ -64,8 +66,8 @@ pub fn Repo.open(dir: str) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore 
     Repo.open_with(dir, ROOT_EVERY)?
 }
 
-/// [[Repo.open]] with a root of the derived tree after every `every` main positions.
-pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } requires every >= 1 {
+/// [[Repo.open]] with a derived root every `every` main positions, and the blob table's mark moved once `mark_every` pack bytes lie past it (0: at every sync).
+pub fn Repo.open_with(dir: str, every: u64, mark_every: u64 = MARK_EVERY) -> Repo needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } requires every >= 1 {
     std.sys.Fs.make_dir_all(std.path.join(dir, "blobs"))?
     let path = std.path.join(dir, "log")
     let log = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
@@ -95,7 +97,7 @@ pub fn Repo.open_with(dir: str, every: u64) -> Repo needs { std.sys.Fs, std.sys.
             fail e
         },
     }
-    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, last, marked, spooled: 0, gen: opened.gen, from: opened.gen, shown: durable.Synced.nothing(), shown_head: "" }
+    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, last, marked, spooled: 0, gen: opened.gen, from: opened.gen, mark_every, shown: durable.Synced.nothing(), shown_head: "" }
     errdefer close_state(move state)
     open_tree(log, mut state)?
     catch_up(log, mut state)?

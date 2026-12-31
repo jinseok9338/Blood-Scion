@@ -12,6 +12,11 @@ priv const BLOB_WIDTH: u64 = 64
 /// The depth a tombstone is kept under: no delta chain is this deep ([[MAX_DELTA_DEPTH]]).
 priv const REDACTED_DEPTH: u64 = 0xffff_ffff_ffff_ffff
 
+/// Pack bytes a write's sync may leave past the blob table's mark before it orders the tables to
+/// move the mark. An open reads the pack past the mark, so it reads at most this much more than the
+/// blobs written since the last saved root.
+pub const MARK_EVERY: u64 = 1 << 20
+
 /// The key the table keeps its mark under. Every lookup of a blob refuses it.
 priv fn mark_key() -> Vec<u8> { [0u8 for _ in 0..32] }
 
