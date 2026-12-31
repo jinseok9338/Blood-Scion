@@ -190,7 +190,7 @@ pub fn run(cmd: Command)
         .Log { path, limit, dir } => {
             let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
             for l in api.log(if path.is_empty() { .None } else { .Some(path.clone()) }, .Some(limit))? {
-                std.sys.Stdio.write_out(std.bytes.of_str("${short(l.id)} ${l.author}: ${l.message}\n"))?
+                std.sys.Stdio.write_out(std.bytes.of_str("${short(l.id)} ${printable(l.author)}: ${printable(l.message)}\n"))?
             }
         },
     }
@@ -253,6 +253,23 @@ pub fn server_said(status: u16, body: [u8]) -> str {
 priv fn show_pulled(p: Pulled) needs { std.sys.Stdio } fails { std.sys.IoError } {
     for path in p.updated { std.sys.Stdio.write_out(std.bytes.of_str("U $path\n"))? }
     for path in p.deleted { std.sys.Stdio.write_out(std.bytes.of_str("D $path\n"))? }
+}
+
+/// `s` with control characters other than newline and tab written as `\xNN`, so a terminal shows
+/// them instead of obeying them.
+pub fn printable(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c < 32 && c != '\n' && c != '\t') || c == 127 {
+            let hex = ""
+            std.enc.push_hex(mut hex, [c], 1)
+            out.push_str("\\x$hex")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// The first 12 characters of an id the server sent, or all of it when shorter.

@@ -1,0 +1,11 @@
+namespace bl
+
+test "bl log writes control characters a terminal would obey as escapes, and keeps newlines, tabs and other text" {
+    let cases: Vec<(str, str)> = [
+        ("plain é", "plain é"),
+        ("a\nb\tc", "a\nb\tc"),
+        ("Skytt\u{1b},A\u{1b}(B", "Skytt\\x1b,A\\x1b(B"),
+        ("\u{7f}\u{0}\r", "\\x7f\\x00\\x0d"),
+    ]
+    for (s, want) in cases { assert printable(s) == want }
+}
