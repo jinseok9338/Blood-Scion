@@ -1,0 +1,23 @@
+namespace bloodline
+
+test "an author git recorded may hold control characters other than NUL and newline, a native author none" {
+    let esc = "Ville Skytt\u{1b},Ad\u{1b}(B <v@example.com>"
+    let base = Changeset { parent: "", author: "a", message: "m", time: 1, changes: [Change { path: "a", blob: std.text.repeat("b", 64) }] }
+    let git: Option<GitOrigin> = .Some(GitOrigin { sha: std.text.repeat("a", 40) })
+    let cases: Vec<(Changeset, Option<Invalid.Kind>)> = [
+        (Changeset { author: esc.clone(), ..base.clone() }, .Some(.BadAuthor)),
+        (Changeset { author: esc.clone(), git: git.clone(), ..base.clone() }, .None),
+        (Changeset { author: "tab\there", git: git.clone(), ..base.clone() }, .None),
+        (Changeset { author: "new\nline", git: git.clone(), ..base.clone() }, .Some(.BadAuthor)),
+        (Changeset { author: "nul\u{0}", git: git.clone(), ..base.clone() }, .Some(.BadAuthor)),
+        (Changeset { author: "", git: git.clone(), ..base.clone() }, .Some(.BadAuthor)),
+        (Changeset { author: std.text.repeat("x", 257), git: git.clone(), ..base.clone() }, .Some(.BadAuthor)),
+        (Changeset { committer: .Some(Committer { name: esc.clone(), time: 1 }), ..base.clone() }, .Some(.BadCommitter)),
+        (Changeset { committer: .Some(Committer { name: esc.clone(), time: 1 }), git: git.clone(), ..base.clone() }, .None),
+        (Changeset { committer: .Some(Committer { name: "a\nb", time: 1 }), git: git.clone(), ..base.clone() }, .Some(.BadCommitter)),
+    ]
+    for (c, want) in cases {
+        let got: Option<Invalid.Kind> = try { c.check()?; .None } catch { Invalid { kind, .. } => .Some(kind) }
+        assert got == want
+    }
+}

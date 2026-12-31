@@ -1,0 +1,24 @@
+/// Which names a changeset may give its author and committer. No IO.
+namespace bloodline
+
+/// The longest `author` a changeset may carry, in bytes.
+pub const MAX_AUTHOR: u64 = 256
+
+/// Whether `s` can be an author or committer: 1 to [[MAX_AUTHOR]] bytes without control characters.
+pub fn is_name(s: str) -> bool {
+    if s.is_empty() || s.len() > MAX_AUTHOR { return false }
+    for i in 0..s.len() { if s.byte(i) < 32 || s.byte(i) == 127 { return false } }
+    true
+}
+
+/// Whether `s` can be an author or committer that git recorded: 1 to [[MAX_AUTHOR]] bytes without
+/// NUL or a newline. Git keeps other control characters, such as the escapes of old encodings.
+pub fn is_git_name(s: str) -> bool {
+    if s.is_empty() || s.len() > MAX_AUTHOR { return false }
+    for i in 0..s.len() { if s.byte(i) == 0 || s.byte(i) == '\n' { return false } }
+    true
+}
+
+/// Whether `s` can name the author or committer of `c`: as [[is_git_name]] allows when `c` was
+/// imported from git, else as [[is_name]] does.
+pub fn Changeset.takes_name(c: Changeset, s: str) -> bool { if c.git is .Some(_) { is_git_name(s) } else { is_name(s) } }

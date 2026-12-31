@@ -213,8 +213,6 @@ pub fn dirs_above(path: str) -> Vec<str> {
     out
 }
 
-/// The longest `author` a changeset may carry, in bytes.
-pub const MAX_AUTHOR: u64 = 256
 /// The longest `message` a changeset may carry, in bytes: 256 KiB, over three times the longest
 /// commit message of the Linux kernel's history (74,204 bytes).
 pub const MAX_MESSAGE: u64 = 262_144
@@ -222,13 +220,6 @@ pub const MAX_MESSAGE: u64 = 262_144
 pub const MAX_DROPPED: u64 = 1024
 /// The most bytes an imported changeset's git headers may hold, names and values together.
 pub const MAX_HEADERS: u64 = 1_048_576
-
-/// Whether `s` can be an author or committer: 1 to [[MAX_AUTHOR]] bytes without control characters.
-pub fn is_name(s: str) -> bool {
-    if s.is_empty() || s.len() > MAX_AUTHOR { return false }
-    for i in 0..s.len() { if s.byte(i) < 32 || s.byte(i) == 127 { return false } }
-    true
-}
 
 /// A symlink has a blob, a gitlink names a commit and has no blob, and neither is executable.
 pub fn Change.kind_fits(ch: Change) -> bool {
@@ -241,7 +232,7 @@ pub fn Change.kind_fits(ch: Change) -> bool {
 
 pub fn Changeset.check(c: Changeset) fails { Invalid } {
     if c.changes.is_empty() && c.git is .None { fail Invalid { kind: .EmptyChangeset } }
-    if !is_name(c.author) { fail Invalid { kind: .BadAuthor } }
+    if !c.takes_name(c.author) { fail Invalid { kind: .BadAuthor } }
     if c.message.len() > MAX_MESSAGE { fail Invalid { kind: .LongMessage } }
     for ch in c.changes {
         if !is_safe_path(ch.path) { fail Invalid { kind: .BadPath, paths: [ch.path.clone()] } }
@@ -283,8 +274,8 @@ priv fn Changeset.check_git(c: Changeset) fails { Invalid } {
     if !fits_signed(c.time, c.signed_time) { fail Invalid { kind: .BadTime } }
     if c.committer is .Some(k) {
         if !fits_signed(k.time, k.signed_time) { fail Invalid { kind: .BadTime } }
-        if !is_name(k.name) { fail Invalid { kind: .BadCommitter } }
-        if !k.fits() { fail Invalid { kind: .BadZone } }
+        if !c.takes_name(k.name) { fail Invalid { kind: .BadCommitter } }
+        if !fits_zone(k.tz) { fail Invalid { kind: .BadZone } }
     }
     let .Some(g) = c.git else { return }
     if !is_git_sha(g.sha) || g.dropped.len() > MAX_DROPPED { fail Invalid { kind: .BadGitOrigin } }
