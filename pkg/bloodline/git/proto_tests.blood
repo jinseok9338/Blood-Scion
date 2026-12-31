@@ -1,0 +1,93 @@
+namespace bloodline.git
+
+priv const A: str = "1111111111111111111111111111111111111111"
+priv const B: str = "2222222222222222222222222222222222222222"
+
+/// The request of `caps` lines, then `args` after a delimiter when there are any, then a flush.
+priv fn request(caps: [str], args: [str]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for c in caps { push_line(mut b, c) }
+    if !args.is_empty() {
+        push_delim(mut b)
+        for a in args { push_line(mut b, a) }
+    }
+    push_flush(mut b)
+    b.into_vec()
+}
+
+priv fn command_refusal(b: [u8]) -> Option<Refused.Kind> { try { let _ = read_command(b)?; .None } catch { Refused { kind, .. } => .Some(kind) } }
+
+priv fn ls_refs_refusal(a: str) -> Option<Refused.Kind> { try { let _ = ls_refs_args([a.clone()])?; .None } catch { Refused { kind, .. } => .Some(kind) } }
+
+priv fn fetch_refusal(a: str) -> Option<Refused.Kind> { try { let _ = fetch_args([a.clone()])?; .None } catch { Refused { kind, .. } => .Some(kind) } }
+
+test "a command reads as its name, its capabilities and its arguments" {
+    let c = read_command(request(["command=fetch", "agent=git/2.47.0", "object-format=sha1"], ["want $A", "done"]))?
+    assert c == Command { name: "fetch", caps: ["agent=git/2.47.0", "object-format=sha1"], args: ["want $A", "done"] }
+    assert read_command(request(["command=ls-refs"], []))? == Command { name: "ls-refs", caps: [], args: [] }
+}
+
+test "a request that is not one whole command is refused" {
+    let cut = request(["command=ls-refs"], ["peel"])
+    let cases: Vec<(Vec<u8>, Refused.Kind)> = [
+        ([], .Command),
+        (std.bytes.of_str("0000"), .Command),
+        (request(["agent=git/2.47.0", "command=ls-refs"], []), .Command),
+        (request(["command=fetch", "object-format=sha256"], []), .Unsupported),
+        (cut[0..cut.len() - 4].to_vec(), .Framing),
+        (std.bytes.of_str("0012command=ls-refs\n00000000"), .Framing),
+        (std.bytes.of_str("0012command=ls-refs\n0002"), .Framing),
+        ([0u8, 0u8, 0u8, 9u8, 0xff, 0xfe, 0u8, 0u8, 0u8, 0u8], .Framing),
+    ]
+    for (b, kind) in cases { assert command_refusal(b) == .Some(kind) }
+}
+
+test "ls-refs takes peel, symrefs and ref prefixes, and more than ten prefixes list every ref" {
+    let l = ls_refs_args(["peel", "symrefs", "ref-prefix HEAD", "ref-prefix refs/heads/"])?
+    assert l == LsRefs { peel: true, symrefs: true, prefixes: ["HEAD", "refs/heads/"] }
+    let cases: Vec<(str, bool)> = [("HEAD", true), ("refs/heads/main", true), ("refs/tags/v1", false), ("refs/bloodline/x", false)]
+    for (name, want) in cases { assert l.lists(name) == want }
+    let many = ["ref-prefix refs/x$i" for i in 0..MAX_PREFIXES + 1]
+    assert ls_refs_args(many)?.lists("refs/tags/v1")
+    assert LsRefs {}.lists("refs/anything")
+}
+
+test "ls-refs refuses an argument it does not take" {
+    for a in ["unborn", "peel ", "ref-prefix", "frob"] { assert ls_refs_refusal(a) == .Some(.Argument) }
+}
+
+test "fetch reads wants, haves, shallows, done and its options" {
+    let f = fetch_args(["thin-pack", "ofs-delta", "no-progress", "include-tag", "want $A", "want $B", "have $B", "shallow $A", "done"])?
+    assert f == Fetch { wants: [Oid.parse(A), Oid.parse(B)], haves: [Oid.parse(B)], shallows: [Oid.parse(A)], done: true, include_tag: true, no_progress: true }
+}
+
+test "deepen counts from the wants, or past the shallow commits with deepen-relative" {
+    let cases: Vec<(Vec<str>, Deepen)> = [
+        ([], .All),
+        (["deepen 1"], .Tips { n: 1 }),
+        (["deepen-relative", "deepen 3"], .Relative { n: 3 }),
+        (["deepen 7", "deepen-relative"], .Relative { n: 7 }),
+        (["deepen-relative"], .All),
+        (["deepen 99999999999"], .Tips { n: DEEPEST }),
+    ]
+    for (args, want) in cases { assert fetch_args(args)?.deepen == want }
+}
+
+test "fetch refuses what this server does not do and lines it does not know" {
+    let cases: Vec<(str, Refused.Kind)> = [
+        ("deepen-since 1700000000", .Unsupported),
+        ("deepen-not refs/heads/main", .Unsupported),
+        ("filter blob:none", .Unsupported),
+        ("want-ref refs/heads/main", .Unsupported),
+        ("packfile-uris https", .Unsupported),
+        ("sideband-all", .Unsupported),
+        ("wait-for-done", .Unsupported),
+        ("deepen 0", .Argument),
+        ("deepen x", .Argument),
+        ("want 11", .Argument),
+        ("want ABCDEF1111111111111111111111111111111111", .Argument),
+        ("have $A ", .Argument),
+        ("frob", .Argument),
+    ]
+    for (a, kind) in cases { assert fetch_refusal(a) == .Some(kind) }
+}

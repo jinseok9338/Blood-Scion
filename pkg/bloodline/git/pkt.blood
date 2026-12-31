@@ -1,0 +1,91 @@
+/// Git's pkt-line framing, as protocol v2 sends requests and answers: four hex digits giving the
+/// length, themselves included, then the data. `0000` (flush), `0001` (delimiter) and `0002`
+/// (response end) carry no data.
+namespace bloodline.git
+
+/// The most data one pkt-line carries: 65520 bytes in all, less the four of its length.
+pub const PKT_DATA: u64 = 65516
+/// The most one sideband pkt-line carries after its band byte.
+pub const BAND_DATA: u64 = 65515
+
+/// A protocol request refused: what was wrong with it, and the line or id at fault.
+pub struct Refused {
+    pub kind: Refused.Kind
+    pub what: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum Refused.Kind { Framing, Command, Argument, Unsupported, NotOurs }
+
+/// The text of the `ERR` line that tells the client about `e`.
+pub fn Refused.line(e: Refused) -> str {
+    let why = match e.kind {
+        .Framing => "malformed pkt-line",
+        .Command => "unknown command",
+        .Argument => "unexpected line",
+        .Unsupported => "not supported by this server",
+        .NotOurs => "not our ref",
+    }
+    if e.what.is_empty() { why } else { "$why: ${e.what}" }
+}
+
+/// One packet of a request.
+@derive(Eq, Show)
+pub enum Pkt { Data(Vec<u8>), Flush, Delim, End }
+
+/// The pkt-line of `data`.
+pub fn pkt(data: [u8]) -> Vec<u8> requires data.len() <= PKT_DATA ensures { r => r.len() == data.len() + 4 } {
+    let out = std.bytes.Bytes.with_capacity(data.len() + 4)
+    out.push_hex(data.len() + 4, 4, .Lower)
+    out.push_bytes(data)
+    out.into_vec()
+}
+
+/// Appends the pkt-line of the text line `s`, with its newline.
+pub fn push_line(mut out: std.bytes.Bytes, s: str) requires s.len() < PKT_DATA {
+    out.push_hex(s.len() + 5, 4, .Lower)
+    out.push_str(s)
+    out.push_byte('\n')
+}
+
+pub fn push_flush(mut out: std.bytes.Bytes) { out.push_str("0000") }
+
+pub fn push_delim(mut out: std.bytes.Bytes) { out.push_str("0001") }
+
+/// How many bytes [[push_band]] adds for `n` bytes of data.
+pub fn band_size(n: u64) -> u64 { n + 5 * ((n + BAND_DATA - 1) / BAND_DATA) }
+
+/// Appends `data` on sideband `band` (1 pack data, 2 progress, 3 error) in as many pkt-lines as it takes.
+pub fn push_band(mut out: std.bytes.Bytes, band: u8, data: [u8]) requires band >= 1 && band <= 3 {
+    let at: u64 = 0
+    while at < data.len() {
+        let n = std.num.min(BAND_DATA, data.len() - at)
+        out.push_hex(n + 5, 4, .Lower)
+        out.push_byte(band)
+        out.push_bytes(data[at..at + n])
+        at += n
+    }
+}
+
+priv fn hex_digit(c: u8) -> Option<u64> {
+    if c >= '0' && c <= '9' { return .Some(c.to_u64() - 48) }
+    if c >= 'a' && c <= 'f' { return .Some(c.to_u64() - 87) }
+    if c >= 'A' && c <= 'F' { return .Some(c.to_u64() - 55) }
+    .None
+}
+
+/// The packets `b` holds, all whole: a length that is not hex, that is 3, or that runs past the
+/// end is refused.
+pub fn read_pkts(b: [u8]) -> Vec<Pkt> fails { Refused } {
+    let out: Vec<Pkt> = []
+    let at: u64 = 0
+    while at < b.len() {
+        if b.len() - at < 4 { fail Refused { kind: .Framing } }
+        let n: u64 = 0
+        for i in 0..4u64 { n = n * 16 + (hex_digit(b[at + i]) ?? fail Refused { kind: .Framing }) }
+        if n == 3 || n > b.len() - at { fail Refused { kind: .Framing } }
+        out.push(match n { 0 => .Flush, 1 => .Delim, 2 => .End, _ => .Data(b[at + 4..at + n].to_vec()) })
+        at += std.num.max(n, 4)
+    }
+    out
+}

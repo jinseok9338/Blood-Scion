@@ -1,0 +1,123 @@
+/// Protocol v2 requests as `git-upload-pack` takes them over HTTP: one command and its
+/// capabilities, a delimiter, then the command's arguments, then a flush.
+namespace bloodline.git
+
+/// The most `deepen` asks for: git asks this much to unshallow.
+pub const DEEPEST: u64 = 2147483647
+/// Past this many `ref-prefix` arguments every ref matches, as git does.
+pub const MAX_PREFIXES: u64 = 10
+
+/// A request: the command's name, its capability lines and its argument lines, newlines dropped.
+@derive(Eq, Show)
+pub struct Command {
+    pub name: str
+    pub caps: Vec<str>
+    pub args: Vec<str>
+}
+
+/// What `ls-refs` asks: peeled tags, symref targets, and only refs under one of `prefixes`
+/// (all refs when it is empty).
+@derive(Eq, Show)
+pub struct LsRefs {
+    pub peel: bool = false
+    pub symrefs: bool = false
+    pub prefixes: Vec<str> = []
+}
+
+/// How much history a fetch asks for: all of it, `n` commits from each want, or `n` more than
+/// the client's shallow commits.
+@derive(Copy, Eq, Show)
+pub enum Deepen { All, Tips { n: u64 }, Relative { n: u64 } }
+
+/// What `fetch` asks: the commits wanted, those the client has, its shallow commits, whether it
+/// is done negotiating, how deep, and the options that shape the pack.
+@derive(Eq, Show)
+pub struct Fetch {
+    pub wants: Vec<Oid> = []
+    pub haves: Vec<Oid> = []
+    pub shallows: Vec<Oid> = []
+    pub done: bool = false
+    pub deepen: Deepen = .All
+    pub include_tag: bool = false
+    pub no_progress: bool = false
+}
+
+priv fn line_of(data: [u8]) -> str fails { Refused } {
+    let s = std.bytes.to_str(data) catch { std.Malformed { .. } => fail Refused { kind: .Framing } }
+    if s.ends_with("\n") { s[0..s.len() - 1].clone() } else { s }
+}
+
+/// The command `b` holds. A request that is not one whole command, or names an object format
+/// other than SHA-1, is refused.
+pub fn read_command(b: [u8]) -> Command fails { Refused } {
+    let pkts = read_pkts(b)?
+    let c = Command { name: "", caps: [], args: [] }
+    let i: u64 = 0
+    while i < pkts.len() && pkts[i] is .Data(d) {
+        let line = line_of(d)?
+        if i == 0 {
+            if !line.starts_with("command=") { fail Refused { kind: .Command, what: line } }
+            c.name = line[8..line.len()].clone()
+        } else {
+            if line.starts_with("object-format=") && line != "object-format=sha1" { fail Refused { kind: .Unsupported, what: line } }
+            c.caps.push(line)
+        }
+        i += 1
+    }
+    if i == 0 { fail Refused { kind: .Command } }
+    if i < pkts.len() && pkts[i] == .Delim {
+        i += 1
+        while i < pkts.len() && pkts[i] is .Data(d) {
+            c.args.push(line_of(d)?)
+            i += 1
+        }
+    }
+    if i + 1 != pkts.len() || pkts[i] != .Flush { fail Refused { kind: .Framing } }
+    c
+}
+
+/// The `ls-refs` arguments `args` give. An argument it does not take is refused.
+pub fn ls_refs_args(args: [str]) -> LsRefs fails { Refused } {
+    let out = LsRefs {}
+    for a in args {
+        if a == "peel" { out.peel = true } else if a == "symrefs" { out.symrefs = true } else if a.starts_with("ref-prefix ") { out.prefixes.push(a[11..a.len()].clone()) } else { fail Refused { kind: .Argument, what: a.clone() } }
+    }
+    if out.prefixes.len() > MAX_PREFIXES { out.prefixes = [] }
+    out
+}
+
+/// Whether ls-refs asked with `prefixes` lists the ref `name`.
+pub fn LsRefs.lists(l: LsRefs, name: str) -> bool {
+    if l.prefixes.is_empty() { return true }
+    for p in l.prefixes { if name.starts_with(p) { return true } }
+    false
+}
+
+priv fn oid_arg(a: str, from: u64) -> Oid fails { Refused } {
+    let s = a[from..a.len()].clone()
+    if !is_hex(s) { fail Refused { kind: .Argument, what: a.clone() } }
+    Oid.parse(s)
+}
+
+/// The arguments this server does not take though git may send them, each with what follows it.
+pub const UNSUPPORTED: [str; 7] = ["deepen-since ", "deepen-not ", "filter ", "want-ref ", "packfile-uris ", "sideband-all", "wait-for-done"]
+
+/// The `fetch` arguments `args` give. `thin-pack` and `ofs-delta` are taken and change nothing:
+/// every object is sent whole. Any other argument is refused.
+pub fn fetch_args(args: [str]) -> Fetch fails { Refused } {
+    let out = Fetch {}
+    let depth: u64 = 0
+    let relative = false
+    for a in args {
+        if a.starts_with("want ") { out.wants.push(oid_arg(a, 5)?) } else if a.starts_with("have ") { out.haves.push(oid_arg(a, 5)?) } else if a.starts_with("shallow ") { out.shallows.push(oid_arg(a, 8)?) } else if a.starts_with("deepen ") {
+            depth = std.num.parse_u64(a[7..a.len()]) catch { std.Malformed { .. } | std.Overflow { .. } => fail Refused { kind: .Argument, what: a.clone() } }
+            if depth == 0 { fail Refused { kind: .Argument, what: a.clone() } }
+        } else if a == "deepen-relative" { relative = true } else if a == "done" { out.done = true } else if a == "include-tag" { out.include_tag = true } else if a == "no-progress" { out.no_progress = true } else if a != "thin-pack" && a != "ofs-delta" {
+            for u in UNSUPPORTED { if a.starts_with(u) { fail Refused { kind: .Unsupported, what: a.clone() } } }
+            fail Refused { kind: .Argument, what: a.clone() }
+        }
+    }
+    let n = std.num.min(depth, DEEPEST)
+    out.deepen = if depth == 0 { .All } else if relative { .Relative { n } } else { .Tips { n } }
+    out
+}
