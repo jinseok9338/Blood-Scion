@@ -11,12 +11,12 @@ priv fn upload_req(command: str, args: [str]) -> Vec<u8> {
 }
 
 /// The whole answer `a` makes, a pack sent through.
-priv fn answer_bytes(r: Repo, m: GitMirror, move a: GitAnswer) -> Vec<u8> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
+priv fn answer_bytes(r: Repo, move a: GitAnswer) -> Vec<u8> needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
     match a {
         .Whole(b) => b,
         .Pack(s) => {
             let out = std.bytes.Bytes.new()
-            while !r.send_step(m, mut s, mut out)? {}
+            while !r.send_step(mut s, mut out)? {}
             out.into_vec()
         },
     }
@@ -47,7 +47,7 @@ test "a fetch acknowledges haves on main, says NAK when it knows none, and repor
             (["want $c3", "done"], "000dpackfile\n"),
         ]
         for (args, want) in cases {
-            let b = answer_bytes(r, m, r.git_upload(mut m, upload_req("fetch", args), "")?)?
+            let b = answer_bytes(r, r.git_upload(mut m, upload_req("fetch", args), "")?)?
             assert starts(b, want)
         }
     }
@@ -65,7 +65,7 @@ test "a wanted annotated tag, and with include-tag any on the commits sent, goes
         let c1 = m.commit(1)?.hex()
         let cases: Vec<(Vec<str>, bool)> = [(["want $v1", "done"], true), (["want $c1", "done"], false), (["want $c1", "include-tag", "done"], true), (["want ${m.commit(3)?.hex()}", "have $c1", "include-tag", "done"], false)]
         for (args, sent) in cases {
-            let b = answer_bytes(r, m, r.git_upload(mut m, upload_req("fetch", args), "")?)?
+            let b = answer_bytes(r, r.git_upload(mut m, upload_req("fetch", args), "")?)?
             assert (sent_ids(b)? ?? []).contains(v1) == sent
         }
     }
