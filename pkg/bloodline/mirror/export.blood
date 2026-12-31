@@ -106,7 +106,9 @@ priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64) -> Vec<Want> needs
     let out: Vec<Want> = []
     for pos in from + 1..to + 1 {
         let old: Option<bloodline.git.Oid> = if pos == 1 { .None } else { .Some(m.tree(pos - 1)?) }
-        m.new_trees(old, m.tree(pos)?, mut seen, mut out)?
+        let trees: Vec<bloodline.git.Oid> = []
+        m.new_trees(old, m.tree(pos)?, mut seen, mut trees)?
+        for t in trees { out.push(.Stored { id: t }) }
         let set = r.state.with { mut s => read_set(r.log, s.index.main_ids.place(pos)?)? }
         for ch in set.changes {
             if ch.blob.is_empty() || ch.kind is .Some(.Gitlink { .. }) { continue }
@@ -121,9 +123,9 @@ priv fn Repo.wants(r: Repo, m: GitMirror, from: u64, to: u64) -> Vec<Want> needs
 
 /// Adds to `out` tree `now` and every tree under it that `was`, the same directory a position
 /// before, lacks, each once: what `seen` holds is in `out` with everything it needs.
-priv fn GitMirror.new_trees(m: GitMirror, was: Option<bloodline.git.Oid>, now: bloodline.git.Oid, mut seen: Set<bloodline.git.Oid>, mut out: Vec<Want>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+pub fn GitMirror.new_trees(m: GitMirror, was: Option<bloodline.git.Oid>, now: bloodline.git.Oid, mut seen: Set<bloodline.git.Oid>, mut out: Vec<bloodline.git.Oid>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     if was == .Some(now) || !seen.insert(now) { return }
-    out.push(.Stored { id: now })
+    out.push(now)
     let before: Vec<bloodline.git.Entry> = if was is .Some(id) { m.store.tree_of(id)? } else { [] }
     let i: u64 = 0
     for e in m.store.tree_of(now)? {

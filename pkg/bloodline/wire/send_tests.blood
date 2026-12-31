@@ -1,0 +1,116 @@
+namespace bloodline
+
+/// Lands one position putting each (path, text) and deleting each path with no text.
+priv fn land_sent(r: Repo, files: [(str, str)]) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken } {
+    let changes = [Change { path: p.clone(), blob: if t.is_empty() { "" } else { r.put_blob(std.bytes.of_str(t), "")? } } for (p, t) in files]
+    let _ = r.land(r.commit(Changeset { parent: r.head(), author: "Ann <ann@example.com>", message: "change\n", time: 1700000000, changes })?)?
+}
+
+/// Five positions: files in nested directories, a deletion, a file back to older bytes, a new deep directory.
+priv fn sent_five(r: Repo) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken } {
+    land_sent(r, [("README", "hello\n"), ("src/a", "a\n"), ("src/lib/b", "b\n")])?
+    land_sent(r, [("docs/x", "x\n"), ("src/a", "a2\n")])?
+    land_sent(r, [("docs/x", ""), ("src/lib/b", "b2\n")])?
+    land_sent(r, [("README", "hello again\n"), ("src/a", "a\n")])?
+    land_sent(r, [("new/deep/c", "c\n")])?
+}
+
+priv fn sent_tree(m: GitMirror, id: bloodline.git.Oid, mut out: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if !out.insert(id.hex()) { return }
+    for e in m.store.tree_of(id)? {
+        if e.mode == .Dir { sent_tree(m, e.id, mut out)? } else if e.mode != .Gitlink { let _ = out.insert(e.id.hex()) }
+    }
+}
+
+/// The commits of positions `first` through `to` and every object their trees reach.
+priv fn sent_reach(m: GitMirror, first: u64, to: u64) -> Set<str> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let out: Set<str> = Set.new()
+    for p in first..to + 1 {
+        let _ = out.insert(m.commit(p)?.hex())
+        sent_tree(m, m.tree(p)?, mut out)?
+    }
+    out
+}
+
+/// The ids of the pack the answer `b` carries on sideband 1 after its `packfile` line, each once,
+/// when its head counts them and its sum checks out; else `.None`.
+priv fn sent_ids(b: [u8]) -> Option<Vec<str>> fails { bloodline.git.Refused, std.compress.deflate.Error } {
+    let pkts = bloodline.git.read_pkts(b)?
+    let pack: Vec<u8> = []
+    let started = false
+    for i in 0..pkts.len() {
+        match pkts[i] {
+            .Data(d) => {
+                if started && d[0] == 1 { pack.append_move(d[1..d.len()].to_vec()) } else if d == std.bytes.of_str("packfile\n") { started = true } else if started { return .None }
+            },
+            .Flush => if !started || i + 1 != pkts.len() { return .None },
+            _ => (),
+        }
+    }
+    if pack.len() < 32 || pack[0..8] != std.bytes.of_str("PACK\u{0}\u{0}\u{0}\u{2}")[..] { return .None }
+    let n = std.bytes.load_u32_be(pack, 8).to_u64()
+    let at: u64 = 12
+    let ids: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for _ in 0..n {
+        let (k, size, head) = bloodline.git.entry_head(pack[at..pack.len()])?
+        let body: Vec<u8> = []
+        let got = std.compress.deflate.inflate_zlib_consumed_into(pack[at + head..pack.len() - 20], std.compress.deflate.Options.default(), mut body)?
+        if body.len() != size || !ids.insert(bloodline.git.Oid.of(k, body).hex()) { return .None }
+        out.push(bloodline.git.Oid.of(k, body).hex())
+        at += head + got.consumed
+    }
+    if at + 20 != pack.len() || std.crypto.sha1(pack[0..at])[..] != pack[at..pack.len()] { return .None }
+    .Some(out)
+}
+
+test "a pack sends what the client lacks and nothing from outside the positions it fetches, each object once" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        sent_five(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        r.mirror_all(mut m)?
+        let cases: Vec<(Sends, u64, u64)> = [(.Since { from: 0 }, 1, 0), (.Since { from: 2 }, 3, 2), (.Since { from: 5 }, 6, 5), (.Diffs { from: 3 }, 4, 0), (.Diffs { from: 0 }, 1, 0), (.Snapshot { at: 3 }, 3, 0), (.Snapshot { at: 5 }, 5, 0)]
+        for (sends, first, history) in cases {
+            let s = r.pack_send(m, FetchPlan { to: 5, sends }, [], std.bytes.of_str("000dpackfile\n"))?
+            let out = std.bytes.Bytes.new()
+            while !r.send_step(m, mut s, mut out)? {}
+            let ids = sent_ids(out.view_of())? ?? []
+            let had = sent_reach(m, 1, history)?
+            if sends is .Diffs { from } && from >= 1 { sent_tree(m, m.tree(from)?, mut had)? }
+            let reach = sent_reach(m, first, 5)?
+            for id in ids { assert reach.contains(id) && (sends is .Since { .. } || !had.contains(id)) }
+            let got: Set<str> = Set.new()
+            for id in ids { let _ = got.insert(id.clone()) }
+            for id in reach.items_view() { assert got.contains(id) || had.contains(id) }
+            assert ids.len() == s.count() && (first <= 5 || ids.is_empty())
+        }
+    }
+}
+
+test "an annotated tag object goes with the pack, counted in its head" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        sent_five(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        r.mirror_all(mut m)?
+        let tag = std.bytes.of_str("object ${m.commit(5)?.hex()}\ntype commit\ntag v1\ntagger Ann <ann@example.com> 1700000000 +0000\n\nfirst\n")
+        let s = r.pack_send(m, FetchPlan { to: 5, sends: .Since { from: 4 } }, [tag.clone()], std.bytes.of_str("000dpackfile\n"))?
+        let out = std.bytes.Bytes.new()
+        while !r.send_step(m, mut s, mut out)? {}
+        let ids = sent_ids(out.view_of())? ?? []
+        assert ids.len() == s.count() && ids.contains(bloodline.git.Oid.of(.Tag, tag).hex()) && ids.contains(m.commit(5)?.hex())
+    }
+}
+
+test "blob keys read back as the ids they were made from and sort without repeats" {
+    let ids = [std.text.repeat("b", 64), std.text.repeat("a", 64), std.text.repeat("b", 64), "0123456789abcdef${std.text.repeat("f", 48)}"]
+    let keys = [BlobKey.of(id) for id in ids]
+    for i in 0..ids.len() { assert keys[i].id() == ids[i] }
+    sort_unique(mut keys)
+    assert [k.id() for k in keys] == ["0123456789abcdef${std.text.repeat("f", 48)}", std.text.repeat("a", 64), std.text.repeat("b", 64)]
+}
