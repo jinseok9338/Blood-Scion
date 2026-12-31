@@ -1,0 +1,89 @@
+namespace bloodline.git
+
+priv fn blob(s: str) -> Oid { Oid.of(.Blob, std.bytes.of_str(s)) }
+
+priv fn tree_id(entries: [Entry]) -> str fails { bloodline.Invalid } { Oid.of(.Tree, tree(entries)?).hex() }
+
+test "tree ids match what git mktree prints, whatever order the entries come in" {
+    let hello = blob("hello\n")
+    let sub = Oid.parse("e31a96220fbfbe7601ecc086a36b96dc27a8867e")
+    let cases: Vec<(Vec<Entry>, str)> = [
+        ([], "4b825dc642cb6eb9a060e54bf8d69288fbee4904"),
+        ([Entry { mode: .File, name: "x", id: hello }], "e31a96220fbfbe7601ecc086a36b96dc27a8867e"),
+        ([
+            Entry { mode: .Dir, name: "src", id: sub },
+            Entry { mode: .Gitlink, name: "vendor", id: Oid.parse("0123456789abcdef0123456789abcdef01234567") },
+            Entry { mode: .Symlink, name: "link", id: blob("hello.txt") },
+            Entry { mode: .Exec, name: "run.sh", id: hello },
+            Entry { mode: .File, name: "hello.txt", id: hello },
+        ], "284b136f489ebf2b7824f7a92fb265dfcbc7d50c"),
+        ([
+            Entry { mode: .File, name: "a0", id: blob("") },
+            Entry { mode: .Dir, name: "a", id: sub },
+            Entry { mode: .File, name: "a.b", id: hello },
+        ], "170fce1a2e2cbf6366992aee91ab6f4a07cc2dac"),
+    ]
+    for (entries, want) in cases { assert tree_id(entries)? == want }
+}
+
+test "a directory sorts as if its name ended in a slash, a file or gitlink as itself" {
+    let id = blob("")
+    let cases: Vec<(Mode, str, Mode, str, bool)> = [
+        (.File, "a.b", .Dir, "a", true),
+        (.Dir, "a", .File, "a0", true),
+        (.File, "a", .File, "a.b", true),
+        (.Gitlink, "a", .File, "a.b", true),
+        (.File, "a", .Dir, "a", true),
+        (.Dir, "a", .File, "a", false),
+        (.File, "b", .File, "b", false),
+        (.Dir, "ab", .Dir, "a", false),
+    ]
+    for (ma, a, mb, b, want) in cases {
+        assert Entry { mode: ma, name: a.clone(), id }.before(Entry { mode: mb, name: b.clone(), id }) == want
+    }
+}
+
+test "a tree refuses bad names and a name listed twice, even as file and directory" {
+    let id = blob("")
+    let cases: Vec<(Vec<Entry>, bloodline.Invalid.Kind)> = [
+        ([Entry { mode: .File, name: "", id }], .BadPath),
+        ([Entry { mode: .File, name: ".", id }], .BadPath),
+        ([Entry { mode: .Dir, name: "..", id }], .BadPath),
+        ([Entry { mode: .File, name: "a/b", id }], .BadPath),
+        ([Entry { mode: .File, name: "a\u{0}b", id }], .BadPath),
+        ([Entry { mode: .File, name: "a", id }, Entry { mode: .Exec, name: "a", id }], .DuplicatePath),
+        ([Entry { mode: .File, name: "a", id }, Entry { mode: .File, name: "a.b", id }, Entry { mode: .Dir, name: "a", id }], .DuplicatePath),
+    ]
+    for (entries, want) in cases {
+        let got = try { tree(entries)?; "taken" } catch { bloodline.Invalid { kind, .. } => if kind == want { "refused" } else { "wrong kind" } }
+        assert got == "refused"
+    }
+}
+
+test "random trees sort by name with a slash after directories and encode the same in any order" (seed: u64, mut t: std.Tape) {
+    let entries: Vec<Entry> = []
+    let names: Set<str> = Set.new()
+    for _ in 0..t.pick(8) {
+        let name = ""
+        for _ in 0..t.pick(3) + 1 { name.push(["a", "b", ".", "-", "0"][t.pick(5)]) }
+        if name == "." || name == ".." || !names.insert(name.clone()) { continue }
+        let mode = [Mode.File, Mode.Exec, Mode.Symlink, Mode.Gitlink, Mode.Dir][t.pick(5)]
+        entries.push(Entry { mode, name, id: blob("${t.pick(3)}") })
+    }
+    let order = sorted(entries)?
+    for i in 1..order.len() {
+        let a = order[i - 1].clone()
+        let b = order[i].clone()
+        let ka = if a.mode == .Dir { "${a.name}/" } else { a.name.clone() }
+        let kb = if b.mode == .Dir { "${b.name}/" } else { b.name.clone() }
+        assert ka < kb
+    }
+    let shuffled: Vec<Entry> = []
+    for e in order { if t.bool() { shuffled.push(e.clone()) } }
+    for e in order { if !shuffled.contains(e) { shuffled.push(e.clone()) } }
+    let body = tree(shuffled)?
+    assert body == tree(entries)?
+    let size: u64 = 0
+    for e in order { size = size + e.mode.octal().len() + e.name.len() + 22 }
+    assert body.len() == size
+}

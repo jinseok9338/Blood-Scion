@@ -1,0 +1,74 @@
+/// Git trees: one entry per name, each a mode, a name and the id of a blob, tree or commit.
+namespace bloodline.git
+
+/// What an entry is, as git's mode says: a file, an executable file, a symlink (its target is
+/// the blob), a gitlink (a submodule's commit) or a directory (a tree).
+@derive(Copy, Eq, Show)
+pub enum Mode { File, Exec, Symlink, Gitlink, Dir }
+
+/// The octal mode git writes for the entry.
+pub fn Mode.octal(m: Mode) -> str {
+    match m { .File => "100644", .Exec => "100755", .Symlink => "120000", .Gitlink => "160000", .Dir => "40000" }
+}
+
+/// One name in a tree.
+@derive(Eq, Show)
+pub struct Entry {
+    pub mode: Mode
+    pub name: str
+    pub id: Oid
+}
+
+/// Whether `a` sorts before `b` in a tree: names byte by byte, a directory's as if it ended in
+/// `/`. So `a.b` < `a/` < `a0` when `a` is a directory, and `a` < `a.b` when it is a file.
+pub fn Entry.before(a: Entry, b: Entry) -> bool {
+    let n = if a.name.len() < b.name.len() { a.name.len() } else { b.name.len() }
+    for i in 0..n {
+        let x = a.name.byte(i)
+        let y = b.name.byte(i)
+        if x != y { return x < y }
+    }
+    after_name(a, n) < after_name(b, n)
+}
+
+priv fn after_name(e: Entry, at: u64) -> u64 {
+    if at < e.name.len() { e.name.byte(at).to_u64() } else if e.mode == .Dir { 47 } else { 0 }
+}
+
+/// Whether each entry sorts strictly before the next, as git requires of a tree.
+pub fn in_order(entries: [Entry]) -> bool {
+    for i in 1..entries.len() { if !entries[i - 1].before(entries[i]) { return false } }
+    true
+}
+
+/// Whether git accepts `name` as a tree entry name: not empty, `.` or `..`, and no `/` or NUL.
+pub fn is_name(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." { return false }
+    for i in 0..name.len() { if name.byte(i) == '/' || name.byte(i) == 0 { return false } }
+    true
+}
+
+/// `entries` in git's order, refused if a name is bad or appears twice, whatever the modes.
+pub fn sorted(entries: [Entry]) -> Vec<Entry> fails { bloodline.Invalid } ensures { r => in_order(r) && r.len() == entries.len() } {
+    let seen: Set<str> = Set.new()
+    for e in entries {
+        if !is_name(e.name) { fail bloodline.Invalid { kind: .BadPath, paths: [e.name.clone()] } }
+        if !seen.insert(e.name.clone()) { fail bloodline.Invalid { kind: .DuplicatePath, paths: [e.name.clone()] } }
+    }
+    let out: Vec<Entry> = [e.clone() for e in entries]
+    out.sort_by { a, b => if a.before(b) { .Less } else if b.before(a) { .Greater } else { .Equal } }
+    out
+}
+
+/// The body of the tree object holding `entries`, given in any order.
+pub fn tree(entries: [Entry]) -> Vec<u8> fails { bloodline.Invalid } {
+    let out = std.bytes.Bytes.new()
+    for e in sorted(entries)? {
+        out.push_str(e.mode.octal())
+        out.push_byte(' ')
+        out.push_str(e.name)
+        out.push_byte(0)
+        e.id.push_raw(mut out)
+    }
+    out.into_vec()
+}

@@ -1,0 +1,98 @@
+/// Git objects as git stores them: `<type> <len>\0<body>`, named by the SHA-1 of those bytes.
+/// Pure functions: the git mirror computes these from Bloodline's own records.
+namespace bloodline.git
+
+/// The four kinds of git object.
+@derive(Copy, Eq, Show)
+pub enum Kind { Blob, Tree, Commit, Tag }
+
+/// The word git writes for the kind, in object headers and in a tag's `type` line.
+pub fn Kind.word(k: Kind) -> str {
+    match k { .Blob => "blob", .Tree => "tree", .Commit => "commit", .Tag => "tag" }
+}
+
+/// The object of kind `k` with body `body`, header first, as git hashes and stores it.
+pub fn encode(k: Kind, body: [u8]) -> Vec<u8> ensures { r => frames(r, k, body.len()) } {
+    let out = std.bytes.Bytes.with_capacity(body.len() + 32)
+    out.push_str(k.word())
+    out.push_byte(' ')
+    out.push_u64(body.len())
+    out.push_byte(0)
+    out.push_bytes(body)
+    out.into_vec()
+}
+
+/// Whether `o` is a header for kind `k` and a body of `n` bytes, and nothing else.
+pub fn frames(o: [u8], k: Kind, n: u64) -> bool {
+    let w = k.word()
+    let d = digits(n)
+    if o.len() != w.len() + d + 2 + n || o[w.len()] != ' ' || o[w.len() + d + 1] != 0 { return false }
+    for i in 0..w.len() { if o[i] != w.byte(i) { return false } }
+    spells_decimal(o, w.len() + 1, d, n)
+}
+
+priv fn spells_decimal(o: [u8], at: u64, d: u64, n: u64) -> bool requires at + d <= o.len() {
+    let m = n
+    for i in 0..d {
+        if o[at + d - 1 - i].to_u64() != 48 + m % 10 { return false }
+        m = m / 10
+    }
+    true
+}
+
+priv fn digits(n: u64) -> u64 {
+    let d: u64 = 1
+    let m = n
+    for _ in 0..19u64 { if m >= 10 { m = m / 10; d = d + 1 } }
+    d
+}
+
+/// A git object id: the 20 bytes of a SHA-1.
+@derive(Copy, Eq, Show)
+pub struct Oid {
+    priv raw: [u8; 20]
+}
+
+/// The id git gives the object of kind `k` with body `body`.
+pub fn Oid.of(k: Kind, body: [u8]) -> Oid { Oid { raw: std.crypto.sha1(encode(k, body)) } }
+
+/// The id the 40 lowercase hex digits of `s` spell.
+pub fn Oid.parse(s: str) -> Oid requires is_hex(s) ensures { r => r.spells(s) } {
+    let raw: [u8; 20] = [0; 20]
+    for i in 0..20u64 { raw[i] = (nibble(s.byte(2 * i)) * 16 + nibble(s.byte(2 * i + 1))).to_u8() }
+    Oid { raw }
+}
+
+priv fn nibble(c: u8) -> u64 { if c <= '9' { c.to_u64() - 48 } else { c.to_u64() - 87 } }
+
+/// The 40 lowercase hex digits git prints for the id.
+pub fn Oid.hex(o: Oid) -> str ensures { r => o.spells(r) } {
+    let out = ""
+    std.enc.push_hex(mut out, o.raw, 20)
+    out
+}
+
+/// Whether `s` is the 40 lowercase hex digits of `o`, as [[Oid.hex]] writes them.
+pub fn Oid.spells(o: Oid, s: str) -> bool {
+    if s.len() != 40 { return false }
+    for i in 0..20u64 {
+        let b = o.raw[i].to_u64()
+        if s.byte(2 * i).to_u64() != digit(b >> 4) || s.byte(2 * i + 1).to_u64() != digit(b & 15) { return false }
+    }
+    true
+}
+
+priv fn digit(n: u64) -> u64 { if n < 10 { 48 + n } else { 87 + n } }
+
+/// Appends the id's 20 bytes, as a tree entry holds them.
+pub fn Oid.push_raw(o: Oid, mut out: std.bytes.Bytes) { out.push_bytes(o.raw) }
+
+/// Whether `s` is 40 lowercase hex digits, as [[Oid.hex]] writes them.
+pub fn is_hex(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for i in 0..40u64 {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
