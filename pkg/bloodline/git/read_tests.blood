@@ -1,0 +1,80 @@
+namespace bloodline.git
+
+priv const SIGNED: str = "tree c120b873c05e37863e3eb665030cca220a563956\nparent 7668233ca4a2d008a4b4a53dcbf21e7bbc60b3fc\nauthor Ann Example <ann@example.com> 1775329745 +0300\ncommitter Bob Example <bob@example.com> 1776392777 -0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iHUEABYKAB0WIQS7\n =/b4J\n -----END PGP SIGNATURE-----\n\nl10n: update\n"
+
+priv fn latin1() -> Vec<u8> {
+    let out = std.bytes.of_str("tree c120b873c05e37863e3eb665030cca220a563956\nauthor A <a@example.com> -5 +0530\ncommitter A <a@example.com> -5 +0530\nencoding latin1\n\ncaf")
+    out.push(0xe9)
+    out.push('\n')
+    out
+}
+
+test "commits git wrote read back exactly, keeping a signature, a negative time, -0000 and a message that is not UTF-8" {
+    let cases: Vec<(Vec<u8>, str)> = [(std.bytes.of_str(SIGNED), "3cba6bdb03622853c7ed682307ca9180610df85f"), (latin1(), "b8f24e4526ddd6a93a5c1bd9a85851a28c9452e1")]
+    for (body, sha) in cases {
+        let r = read_commit(body) ?? fail std.Malformed { at: 0 }
+        assert r.exact(body) && Oid.of(.Commit, body).hex() == sha
+    }
+    let signed = read_commit(std.bytes.of_str(SIGNED)) ?? fail std.Malformed { at: 0 }
+    assert signed.utf8 && signed.commit.message == "l10n: update\n" && signed.commit.parents.len() == 1
+    assert signed.commit.committer == Person { name: "Bob Example", email: "bob@example.com", secs: 1776392777, zone: "-0000" }
+    assert signed.commit.extra == [Header { key: "gpgsig", value: "-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0WIQS7\n=/b4J\n-----END PGP SIGNATURE-----" }]
+    let old = read_commit(latin1()) ?? fail std.Malformed { at: 0 }
+    assert !old.utf8 && old.commit.message == "" && old.message.len() == 5 && old.commit.author.secs == -5
+}
+
+test "a person line splits into name, email, seconds and zone, or is not one" {
+    let cases: Vec<(str, Option<Person>)> = [
+        ("Ann <a@x> 5 +0100", .Some(Person { name: "Ann", email: "a@x", secs: 5, zone: "+0100" })),
+        ("Ann B <> -100 -0000", .Some(Person { name: "Ann B", email: "", secs: -100, zone: "-0000" })),
+        (" <a@x> 0 +0000", .Some(Person { name: "", email: "a@x", secs: 0, zone: "+0000" })),
+        ("Ann<a@x> 5 +0100", .Some(Person { name: "Ann", email: "a@x", secs: 5, zone: "+0100" })),
+        ("Ann <a@x>", .None),
+        ("Ann a@x 5 +0100", .None),
+        ("Ann <a@x> soon +0100", .None),
+        ("Ann <a@x> 5 +01000", .None),
+    ]
+    for (line, want) in cases { assert Person.parse(line) == want }
+}
+
+test "a commit without a tree, author or committer, or with two of one, is not read" {
+    let bad: Vec<Vec<u8>> = [
+        std.bytes.of_str("author A <a> 1 +0000\ncommitter A <a> 1 +0000\n\nm"),
+        std.bytes.of_str("tree c120b873c05e37863e3eb665030cca220a563956\ncommitter A <a> 1 +0000\n\nm"),
+        std.bytes.of_str("tree c120b873c05e37863e3eb665030cca220a563956\nauthor A <a> 1 +0000\n\nm"),
+        std.bytes.of_str("tree c120b873\nauthor A <a> 1 +0000\ncommitter A <a> 1 +0000\n\nm"),
+        std.bytes.of_str("tree c120b873c05e37863e3eb665030cca220a563956\nauthor A <a> 1 +0000\nauthor A <a> 1 +0000\ncommitter A <a> 1 +0000\n\nm"),
+    ]
+    for body in bad { assert read_commit(body).is_none() }
+}
+
+test "a commit git would write differently, or with a header that is not UTF-8, reads back but is not exact" {
+    let odd = std.bytes.of_str("tree c120b873c05e37863e3eb665030cca220a563956\nauthor A <a> 1 +0000\ncommitter A <a> 1 +0000\nx-")
+    odd.push(0xff)
+    odd.append_move(std.bytes.of_str("\n\nm"))
+    let read = read_commit(odd) ?? fail std.Malformed { at: 0 }
+    assert !read.exact(odd) && read.commit.extra == [Header { key: "x-\u{fffd}", value: "" }]
+    let cases = ["tree c120b873c05e37863e3eb665030cca220a563956\nauthor Ann<a@x> 5 +0100\ncommitter A <a> 1 +0000\n\nm", "tree c120b873c05e37863e3eb665030cca220a563956\nauthor A <a> 1 +0000\nx y\ncommitter A <a> 1 +0000\n\nm"]
+    for text in cases {
+        let r = read_commit(std.bytes.of_str(text)) ?? fail std.Malformed { at: 0 }
+        assert !r.exact(std.bytes.of_str(text))
+    }
+}
+
+priv fn drawn_text(mut t: std.Tape, line: bool) -> str {
+    let out = ""
+    for _ in 0..t.pick(8) { out.push(["a", " ", "é", "\n", "x y", "-", "0"][t.pick(if line { 3 } else { 7 })]) }
+    out
+}
+
+test "any commit Commit.body writes reads back as itself and exact" (seed: u64, mut t: std.Tape) {
+    for _ in 0..50 {
+        let who = Person { name: "n${drawn_text(mut t, true)}", email: drawn_text(mut t, true), secs: t.pick(1u64 << 40).to_i64() - (1i64 << 39), zone: ["+0000", "-0000", "+0530", "-1200"][t.pick(4)].clone() }
+        let extra = [Header { key: ["gpgsig", "encoding", "mergetag", "x-y"][t.pick(4)].clone(), value: drawn_text(mut t, false) } for _ in 0..t.pick(3)]
+        let parents = [Oid.of(.Commit, std.bytes.of_str("$i")) for i in 0..t.pick(3)]
+        let c = Commit { tree: Oid.of(.Tree, []), parents, author: who.clone(), committer: who, extra, message: drawn_text(mut t, false) }
+        let body = c.body()?
+        let r = read_commit(body) ?? fail std.Malformed { at: 0 }
+        assert r.commit == c && r.utf8 && r.exact(body)
+    }
+}
