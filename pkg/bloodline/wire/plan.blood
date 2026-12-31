@@ -1,0 +1,107 @@
+/// What a fetch sends, worked out from main positions alone: main is one line of commits, so the
+/// newest commit both sides have is the highest `have` on main, and depth counts positions.
+namespace bloodline
+
+/// Where a fetch's objects come from. `Since`: the client has all of history through `from`, so
+/// it gets every object the mirror first wrote after `from`. `Diffs`: the client has the tree of
+/// `from` but maybe not older ones, so it gets each later position's new trees and blobs.
+/// `Snapshot`: the client lacks the tree of `at`, so it gets all of it, then the diffs after it.
+@derive(Copy, Eq, Show)
+pub enum Sends { Since { from: u64 }, Diffs { from: u64 }, Snapshot { at: u64 } }
+
+/// A fetch's plan: commits through `to`, objects as `sends` says, the position git is told is
+/// shallow (0 for none), those it is told are no longer shallow, and whether a shallow-info
+/// section is answered at all.
+@derive(Eq, Show)
+pub struct FetchPlan {
+    pub to: u64
+    pub sends: Sends
+    pub shallow: u64 = 0
+    pub unshallow: Vec<u64> = []
+    pub info: bool = false
+}
+
+/// The first position whose commit the plan sends.
+pub fn FetchPlan.first(p: FetchPlan) -> u64 {
+    match p.sends { .Since { from } | .Diffs { from } => from + 1, .Snapshot { at } => at }
+}
+
+priv fn most(xs: [u64]) -> u64 {
+    let m: u64 = 0
+    for x in xs { if x > m { m = x } }
+    m
+}
+
+priv fn least(xs: [u64]) -> u64 {
+    let m = std.u64.MAX
+    for x in xs { if x < m { m = x } }
+    m
+}
+
+/// Whether plan `p` for `wants` sends their commits and no others before what git is told is
+/// the shallow end: it ends at the highest want, starts at most there, never at 0, and every
+/// position git hears about lies within what it gets.
+pub fn plan_sound(p: FetchPlan, wants: [u64]) -> bool {
+    let first = p.first()
+    if p.to != most(wants) || first == 0 || first > p.to + 1 { return false }
+    if p.shallow != 0 && (p.shallow < 2 || p.shallow > p.to) { return false }
+    for u in p.unshallow { if u < first || u > p.to { return false } }
+    true
+}
+
+/// The plan for a fetch wanting the main positions `wants`, whose highest `have` on main is
+/// `have` (0 for none), shallow at the main positions `shallows`, asking `deepen`.
+pub fn plan_fetch(wants: [u64], have: u64, shallows: [u64], deepen: bloodline.git.Deepen) -> FetchPlan requires !wants.is_empty() && least(wants) >= 1 ensures { p => plan_sound(p, wants) } {
+    let to = most(wants)
+    let common = std.num.min(have, to)
+    let info = !shallows.is_empty() || deepen != .All
+    let end: u64 = match deepen {
+        .All => 0,
+        .Tips { n } => if n >= least(wants) { 1 } else { least(wants) - n + 1 },
+        .Relative { n } => if shallows.is_empty() { 0 } else if n >= least(shallows) { 1 } else { least(shallows) - n },
+    }
+    let kept: Sends = if shallows.is_empty() { .Since { from: common } } else { .Diffs { from: common } }
+    if end == 0 { return FetchPlan { to, sends: kept, info } }
+    let unshallow = [s for s in shallows if s > end && s <= to]
+    let sends: Sends = if common == 0 || !unshallow.is_empty() { .Snapshot { at: end } } else { kept }
+    let told = end > 1
+    for s in shallows { if s == end { told = false } }
+    let p = FetchPlan { to, sends, shallow: if told { end } else { 0 }, unshallow, info }
+    if p.shallow != 0 && p.shallow < p.first() { p.shallow = 0 }
+    p
+}
+
+/// What the shallow-info section tells git: the commit it is to treat as shallow, if any, and
+/// those it no longer is to.
+@derive(Eq, Show)
+pub struct ShallowInfo {
+    pub shallow: Option<bloodline.git.Oid> = .None
+    pub unshallow: Vec<bloodline.git.Oid> = []
+}
+
+/// The start of the answer to a fetch. A client still negotiating (`acks` given, for its haves
+/// on main) first gets its acknowledgments: `ACK` for each, then `ready`; with none, `NAK` and a
+/// flush end the answer, and the second value says no pack follows. Then the shallow-info
+/// section when there is one, and the `packfile` line its pack follows.
+pub fn fetch_preamble(acks: Option<Vec<bloodline.git.Oid>>, info: Option<ShallowInfo>) -> (Vec<u8>, bool) {
+    let b = std.bytes.Bytes.new()
+    if acks is .Some(list) {
+        bloodline.git.push_line(mut b, "acknowledgments")
+        if list.is_empty() {
+            bloodline.git.push_line(mut b, "NAK")
+            bloodline.git.push_flush(mut b)
+            return (b.into_vec(), false)
+        }
+        for a in list { bloodline.git.push_line(mut b, "ACK ${a.hex()}") }
+        bloodline.git.push_line(mut b, "ready")
+        bloodline.git.push_delim(mut b)
+    }
+    if info is .Some(i) {
+        bloodline.git.push_line(mut b, "shallow-info")
+        if i.shallow is .Some(s) { bloodline.git.push_line(mut b, "shallow ${s.hex()}") }
+        for u in i.unshallow { bloodline.git.push_line(mut b, "unshallow ${u.hex()}") }
+        bloodline.git.push_delim(mut b)
+    }
+    bloodline.git.push_line(mut b, "packfile")
+    (b.into_vec(), true)
+}
