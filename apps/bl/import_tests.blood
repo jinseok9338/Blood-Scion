@@ -1,0 +1,149 @@
+namespace bl
+
+/// Makes a git repository by hand, with plumbing so every header byte is chosen: seven commits
+/// on one line with files, an executable, a symlink, a submodule, nested directories, deletions,
+/// a mode change, a signature, a separate committer, zones `-0000` and `+0530`, a time before
+/// 1970, a latin1 message and an empty commit. Prints its folder.
+priv const LINEAR: str = r#"set -e
+d=$(mktemp -d); git init -q "$d/r"; cd "$d/r"
+b() { printf '%b' "$1" | git hash-object -w --stdin; }
+c() { printf '%b' "$1" | git hash-object -t commit -w --literally --stdin; }
+hello=$(b 'hello\n'); again=$(b 'hello again\n'); run=$(b 'echo\n'); target=$(b 'README'); deep=$(b 'deep\n'); deeper=$(b 'deeper\n'); flat=$(b 'now a file\n')
+sub1=1111111111111111111111111111111111111111; sub2=2222222222222222222222222222222222222222
+src() { a=$(printf '100644 blob %s\tb.txt\n' "$1" | git mktree); printf '040000 tree %s\ta\n' "$a" | git mktree; }
+t1=$(printf '100644 blob %s\tREADME\n120000 blob %s\tlink\n100755 blob %s\trun.sh\n040000 tree %s\tsrc\n160000 commit %s\tsub\n' $hello $target $run $(src $deep) $sub1 | git mktree --missing)
+t2=$(printf '100644 blob %s\tREADME\n120000 blob %s\tlink\n040000 tree %s\tsrc\n160000 commit %s\tsub\n' $again $target $(src $deep) $sub1 | git mktree --missing)
+t3=$(printf '100755 blob %s\tREADME\n120000 blob %s\tlink\n040000 tree %s\tsrc\n160000 commit %s\tsub\n' $again $target $(src $deeper) $sub1 | git mktree --missing)
+t4=$(printf '100755 blob %s\tREADME\n120000 blob %s\tlink\n040000 tree %s\tsrc\n160000 commit %s\tsub\n' $again $target $(src $deeper) $sub2 | git mktree --missing)
+t5=$(printf '100755 blob %s\tREADME\n120000 blob %s\tlink\n160000 commit %s\tsub\n' $again $target $sub2 | git mktree --missing)
+t7=$(printf '100755 blob %s\tREADME\n100644 blob %s\tlink\n160000 commit %s\tsub\n' $again $flat $sub2 | git mktree --missing)
+ann='Ann <ann@example.com>'
+c1=$(c "tree $t1\nauthor $ann 1700000000 +0000\ncommitter $ann 1700000000 +0000\n\nfirst\n")
+c2=$(c "tree $t2\nparent $c1\nauthor $ann 1700000050 +0530\ncommitter Bob <bob@example.com> 1700000100 -0000\n\nsecond\n")
+c3=$(c "tree $t3\nparent $c2\nauthor $ann 1700000200 -0700\ncommitter $ann 1700000200 -0700\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEz\n =AbCd\n -----END PGP SIGNATURE-----\n\nsigned\n")
+c4=$(c "tree $t4\nparent $c3\nauthor Old <old@example.com> -86400 +0100\ncommitter Old <old@example.com> -86400 +0100\n\nold times\n")
+c5=$(c "tree $t5\nparent $c4\nauthor $ann 1700000300 +0000\ncommitter $ann 1700000300 +0000\nencoding latin1\n\ncaf\0351\n")
+c6=$(c "tree $t5\nparent $c5\nauthor $ann 1700000400 +0000\ncommitter $ann 1700000400 +0000\n\nempty\n")
+c7=$(c "tree $t7\nparent $c6\nauthor $ann 1700000500 +0000\ncommitter $ann 1700000500 +0000\n\nlink becomes a file\n")
+git update-ref refs/heads/main $c7; git symbolic-ref HEAD refs/heads/main
+printf '%s' "$d/r""#
+
+/// Puts one more commit on the repository at `$1`, adding a file.
+priv const EXTEND: str = r#"set -e
+cd "$1"; later=$(printf 'later\n' | git hash-object -w --stdin); head=$(git rev-parse HEAD)
+t=$({ git ls-tree HEAD; printf '100644 blob %s\tlater\n' $later; } | git mktree --missing)
+c=$(printf 'tree %s\nparent %s\nauthor A <a@example.com> 1700000600 +0000\ncommitter A <a@example.com> 1700000600 +0000\n\nlater\n' $t $head | git hash-object -t commit -w --stdin)
+git update-ref refs/heads/main $c"#
+
+/// A main line of three commits whose middle one merges a side commit, and the side commit after
+/// the main line's root. Prints its folder.
+priv const MERGED: str = r#"set -e
+d=$(mktemp -d); git init -q "$d/r"; cd "$d/r"
+b() { printf '%b' "$1" | git hash-object -w --stdin; }
+c() { printf '%b' "$1" | git hash-object -t commit -w --stdin; }
+x=$(b 'x\n'); y=$(b 'y\n'); z=$(b 'z\n'); p='A <a@example.com> 1700000000 +0000'
+t1=$(printf '100644 blob %s\tx\n' $x | git mktree); t2=$(printf '100644 blob %s\tx\n100644 blob %s\ty\n' $x $y | git mktree); t3=$(printf '100644 blob %s\tx\n100644 blob %s\ty\n100644 blob %s\tz\n' $x $y $z | git mktree)
+c1=$(c "tree $t1\nauthor $p\ncommitter $p\n\none\n"); side=$(c "tree $t2\nparent $c1\nauthor $p\ncommitter $p\n\nside\n")
+m=$(c "tree $t2\nparent $c1\nparent $side\nauthor $p\ncommitter $p\n\nmerge\n"); c3=$(c "tree $t3\nparent $m\nauthor $p\ncommitter $p\n\nthree\n")
+git update-ref refs/heads/main $c3; git symbolic-ref HEAD refs/heads/main
+printf '%s' "$d/r""#
+
+/// What `sh -c script` with `args` prints, and whether it exited 0.
+priv fn sh(script: str, args: [str]) -> (bool, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("sh")
+    cmd.args = ["-c", script.clone(), "sh"]
+    for a in args { cmd.args.push(a.clone()) }
+    let out = std.sys.run_bytes(cmd, 1u64 << 20)?
+    (out.status == (std.sys.Exit.Code { code: 0 }), std.text.from_utf8_lossy(out.stdout))
+}
+
+/// The first-parent commits of `repo`'s HEAD, oldest first.
+priv fn line_of(repo: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let (_, out) = sh(r#"git -C "$1" rev-list --first-parent --reverse HEAD"#, [repo.clone()])?
+    [l.clone() for l in out.trim().split("\n")]
+}
+
+test "a linear history imports with every git id kept, goes on where it stopped, and changes nothing when run again" {
+    provide { std.sys.Host } {
+        let (made, repo) = sh(LINEAR, [])?
+        assert made
+        defer { let _ = try sh(r#"rm -rf "$(dirname "$1")""#, [repo.clone()]) }
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            let first = import(api, repo, "HEAD", 3)?
+            assert first.commits == 3 && first.same
+            let rest = import(api, repo, "HEAD", 100)?
+            assert rest.commits == 4 && rest.same && rest.diverged.is_empty()
+            assert sh(EXTEND, [repo.clone()])?.0
+            assert import(api, repo, "HEAD", 100)?.commits == 1
+            assert import(api, repo, "HEAD", 100)?.commits == 0
+            let shas = line_of(repo)?
+            assert shas.len() == 8
+            for i in 0..shas.len() { assert api.git_sha(i + 1)? == shas[i] }
+            assert mirrored_as_is(api, shas[7])?
+            let log = api.log(.None, .Some(8))?
+            assert log[1].message == "link becomes a file\n" && log[2].changes.is_empty() && log[3].git.clone().map { move g => g.raw_message } == .Some("636166e90a")
+            assert log[4].signed_time == .Some(-86_400) && log[6].committer.clone().map { move k => k.tz } == .Some("-0000") && log[6].author_tz == "+0530"
+            assert api.file("main", "sub")?.gitlink == std.text.repeat("2", 40) && api.file("main", "README")?.exec
+        }
+    }
+}
+
+test "a merge is flattened to its first parent, keeping the merged parent in its git origin, and later git ids differ" {
+    provide { std.sys.Host } {
+        let (made, repo) = sh(MERGED, [])?
+        assert made
+        defer { let _ = try sh(r#"rm -rf "$(dirname "$1")""#, [repo.clone()]) }
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            let done = import(api, repo, "HEAD", 100)?
+            let shas = line_of(repo)?
+            assert done.commits == 3 && done.last == shas[2] && !done.same && done.diverged == shas[1] && done.why.starts_with("a merge")
+            let merge = api.log(.None, .Some(2))?[1].git.clone()
+            let merge2 = merge.clone()
+            assert merge.map { move g => g.dropped.len() } == .Some(1) && merge2.map { move g => g.sha } == .Some(shas[1].clone())
+            assert api.git_sha(1)? == shas[0] && api.git_sha(2)? != shas[1] && !mirrored_as_is(api, shas[2])?
+        }
+    }
+}
+
+test "an import into a main that holds other history, or of a revision the repository lacks, is refused" {
+    provide { std.sys.Host } {
+        let (made, repo) = sh(MERGED, [])?
+        assert made
+        defer { let _ = try sh(r#"rm -rf "$(dirname "$1")""#, [repo.clone()]) }
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            let missing = try { let _ = import(api, repo, "nope", 1)?; false } catch { NotImported { kind, .. } => kind == .GitFailed, _ => ? }
+            assert missing
+            seed(api, "x", "native")?
+            let other = try { let _ = import(api, repo, "HEAD", 1)?; false } catch { NotImported { kind, .. } => kind == .OtherHistory, _ => ? }
+            assert other
+        }
+    }
+}
+
+/// Two commits on a tree written with the old mode `100664`, as early git wrote it. Prints its folder.
+priv const OLD_MODE: str = r#"set -e
+d=$(mktemp -d); git init -q "$d/r"; cd "$d/r"
+x=$(printf 'x\n' | git hash-object -w --stdin); t=$(printf '100664 blob %s\tf\n' $x | git mktree); p='A <a@example.com> 1 +0000'
+c1=$(printf 'tree %s\nauthor %s\ncommitter %s\n\none\n' $t "$p" "$p" | git hash-object -t commit -w --stdin)
+c2=$(printf 'tree %s\nparent %s\nauthor %s\ncommitter %s\n\ntwo\n' $t $c1 "$p" "$p" | git hash-object -t commit -w --stdin)
+git update-ref refs/heads/main $c2; git symbolic-ref HEAD refs/heads/main
+printf '%s' "$d/r""#
+
+test "a tree in an old file mode gets a new id from the first commit on, which the import names, and a later run knows it" {
+    provide { std.sys.Host } {
+        let (made, repo) = sh(OLD_MODE, [])?
+        assert made
+        defer { let _ = try sh(r#"rm -rf "$(dirname "$1")""#, [repo.clone()]) }
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            let shas = line_of(repo)?
+            let first = import(api, repo, "HEAD", 1)?
+            assert !first.same && first.diverged == shas[0] && first.why.contains("old file mode")
+            let rest = import(api, repo, "HEAD", 5)?
+            assert rest.commits == 1 && !rest.same && rest.diverged.is_empty()
+        }
+    }
+}
