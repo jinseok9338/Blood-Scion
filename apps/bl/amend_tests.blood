@@ -1,0 +1,78 @@
+namespace bl
+
+test "amend folds new changes into the top draft, drops changes that undo it, and keeps its parent" {
+    provide { std.sys.MemFs } {
+        offline_copy()?
+        let first = commit("/w", "add f", "ada", 1)?
+        write("/w/f", "two")?
+        write("/w/g", "new")?
+        let _ = commit("/w", "edit f, add g", "ada", 2)?
+        write("/w/f", "one")?
+        std.sys.Fs.remove("/w/g")?
+        write("/w/h", "more")?
+        let id = amend("/w", "add h", "bo", 3)?
+        let s = load_state("/w")?
+        assert s.drafts.len() == 2 && s.drafts[1].id == id && s.drafts[1].set.parent == first
+        assert [c.path.clone() for c in s.drafts[1].set.changes] == ["h"] && s.drafts[1].set.message == "add h"
+        assert s.drafts[1].was.is_empty() && s.drafts[1].sent.is_empty()
+        assert status("/w")?.is_empty()
+    }
+}
+
+test "amend refuses without a draft, and when the draft would be left with no change" {
+    provide { std.sys.MemFs } {
+        offline_copy()?
+        let none = try { let _ = amend("/w", "m", "ada", 1)?; false } catch { Refused { kind, .. } => kind == .NothingToAmend, _ => ? }
+        assert none
+        let _ = commit("/w", "add f", "ada", 1)?
+        std.sys.Fs.remove("/w/f")?
+        let empty = try { let _ = amend("/w", "m", "ada", 2)?; false } catch { Refused { kind, .. } => kind == .NothingToCommit, _ => ? }
+        assert empty
+        assert load_state("/w")?.drafts.len() == 1
+    }
+}
+
+test "an amended submitted draft is local again, and the next submit sends only it, once" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        seed(api, "f", "0")?
+        clone(api, "/w")?
+        write("/w/f", "1")?
+        let _ = commit("/w", "one", "ada", 1)?
+        write("/w/g", "1")?
+        let _ = commit("/w", "two", "ada", 2)?
+        let before = submit("/w")?
+        write("/w/g", "2")?
+        let _ = amend("/w", "two, fixed", "ada", 3)?
+        let s = load_state("/w")?
+        assert s.drafts[0].sent == before[0].sent && s.drafts[1].sent.is_empty()
+        let again = submit("/w")?
+        assert again.len() == 1 && again[0].sent != before[1].sent
+        assert submit("/w")?.is_empty()
+        let (landed, _) = land("/w")?
+        assert [l.draft.clone() for l in landed.landed] == [before[0].sent.clone(), again[0].sent.clone()]
+        assert api.get_blob(api.file("main", "g")?.blob)? == std.bytes.of_str("2")
+    }
+}
+
+test "a draft replaces the top only where the top sat, and only with blobs kept or named before" {
+    provide { std.sys.MemFs } {
+        let kept = [bloodline.kept.keep("/b", std.bytes.of_str("x"))?]
+        let x = bloodline.hex_id(std.bytes.of_str("x"))
+        let y = bloodline.hex_id(std.bytes.of_str("y"))
+        let z = bloodline.hex_id(std.bytes.of_str("z"))
+        let old = bloodline.Changeset { parent: "m", author: "a", message: "m", time: 1, changes: [bloodline.Change { path: "p", blob: y.clone() }] }
+        let empty = State { server: "", base: "m" }
+        let one = State { server: "", base: "m", drafts: [Draft { id: old.id(), set: old.clone() }] }
+        for (s, parent, blob, top, all) in [
+            (one.clone(), "m", x.clone(), true, true),
+            (one.clone(), "m", y.clone(), true, true),
+            (one.clone(), "n", x.clone(), false, true),
+            (empty.clone(), "m", x.clone(), false, true),
+            (one.clone(), "m", z.clone(), true, false),
+        ] {
+            let set = bloodline.Changeset { parent: parent.clone(), author: "a", message: "m", time: 1, changes: [bloodline.Change { path: "p", blob: blob.clone() }] }
+            assert replaces_top(s, set) == top && kept_or_named(set, kept, old) == all
+        }
+    }
+}

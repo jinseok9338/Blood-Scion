@@ -52,7 +52,7 @@ pub struct Refused {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadListing }
+pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToAmend, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadListing }
 
 pub fn Refused.why(e: Refused) -> str {
     match e.kind {
@@ -61,6 +61,7 @@ pub fn Refused.why(e: Refused) -> str {
         .UnsafePath => "the server sent an unsafe path: ${e.name}",
         .CorruptBlob => "blob ${e.name} does not match its id",
         .NothingToCommit => "nothing changed in ${e.name}",
+        .NothingToAmend => "no draft to amend in ${e.name}: run bl commit first",
         .NothingToLand => "no drafts to land in ${e.name}: run bl commit first",
         .NothingToSubmit => "no drafts to submit in ${e.name}: run bl commit first",
         .DraftsPending => "${e.name} has drafts that are not on main yet: run bl land, or bl rebase if it was refused",

@@ -32,6 +32,8 @@ pub enum Command {
     Commit {
         @cli.Command(short: "m", help: "What the change does")
         message: str,
+        @cli.Command(help: "Fold what changed into the top draft instead; a submitted one is sent again by the next submit")
+        amend: bool,
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
     },
@@ -109,10 +111,11 @@ pub fn run(cmd: Command)
                 std.sys.Stdio.write_out(std.bytes.of_str("$mark ${d.path}\n"))?
             }
         },
-        .Commit { message, dir } => {
+        .Commit { message, amend, dir } => {
             let author = std.sys.Env.var_non_empty("USER") ?? "unknown"
             let time = std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
-            let id = commit(find_root(dir)?, message, author, time)?
+            let root = find_root(dir)?
+            let id = if amend { bl.amend(root, message, author, time)? } else { commit(root, message, author, time)? }
             std.sys.Stdio.write_out(std.bytes.of_str("draft $id\n"))?
         },
         .Submit { dir } => {

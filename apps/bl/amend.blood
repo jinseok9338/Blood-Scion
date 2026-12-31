@@ -1,0 +1,92 @@
+/// `bl commit --amend`: folding new changes into the top local draft.
+namespace bl
+
+/// Whether every blob `set` names is among `kept` or was named by the draft `set` replaces.
+pub fn kept_or_named(set: bloodline.Changeset, kept: [bloodline.kept.Kept], old: bloodline.Changeset) -> bool {
+    for ch in set.changes {
+        if ch.blob.is_empty() { continue }
+        let found = false
+        for k in kept { if k.is(ch.blob) { found = true } }
+        for o in old.changes { if o.blob == ch.blob { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+/// Whether `set` can replace the top draft of `s`: there is one, and `set` sits where it sat.
+pub fn replaces_top(s: State, set: bloodline.Changeset) -> bool {
+    !s.drafts.is_empty() && s.drafts[s.drafts.len() - 1].set.parent == set.parent
+}
+
+/// Puts `set` in place of the top draft as a local draft and answers its id. Blobs the old draft
+/// named are kept already; any other must be kept first.
+pub fn State.restack(mut s: State, move set: bloodline.Changeset, move was: Vec<bloodline.File>, kept: [bloodline.kept.Kept]) -> str
+    requires replaces_top(s, set) && kept_or_named(set, kept, s.drafts[s.drafts.len() - 1].set)
+{
+    let start = s.drafts.len()
+    s.restack_from(move set, move was, start)
+}
+
+priv fn State.restack_from(mut s: State, move set: bloodline.Changeset, move was: Vec<bloodline.File>, start: u64) -> str
+    requires start == s.drafts.len() && start > 0
+    ensures { _ => s.drafts.len() == start && s.drafts[start - 1].sent.is_empty() }
+{
+    let id = set.id()
+    s.drafts[start - 1] = Draft { id: id.clone(), set, was }
+    id
+}
+
+/// Folds what changed since the top draft into it, with a new message, author and time, and
+/// answers the new draft's id. A change that puts a file back as it was before the draft drops
+/// out. The new draft is local: the next submit sends it once, on the same parent, and a copy
+/// the server had of the old one stays there unused.
+pub fn amend(dir: str, message: str, author: str, time: u64) -> str
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, Refused, bloodline.Invalid }
+{
+    let s = load_state(dir)?
+    if s.drafts.is_empty() { fail Refused { kind: .NothingToAmend, name: dir.clone() } }
+    let top = s.drafts[s.drafts.len() - 1].clone()
+    let tree: Map<str, bloodline.File> = Map.new()
+    for f in s.files { tree.insert(f.path.clone(), f.clone()) }
+    let was: Map<str, bloodline.File> = Map.new()
+    for f in top.was { was.insert(f.path.clone(), f.clone()) }
+    let changes: Map<str, bloodline.Change> = Map.new()
+    for ch in top.set.changes { changes.insert(ch.path.clone(), ch.clone()) }
+    let kept: Vec<bloodline.kept.Kept> = []
+    for d in diff(dir, mut s)? {
+        if !changes.contains(d.path) && tree.get_view(d.path) is .Some(old) { was.insert(d.path.clone(), old.to_owned()) }
+        if d.kind == .Deleted {
+            changes.insert(d.path.clone(), bloodline.Change { path: d.path.clone() })
+            tree.remove(d.path)
+            s.stamps.remove(d.path)
+        } else {
+            let full = std.path.join(dir, d.path)
+            let seen = Stamp.of(std.sys.Fs.stat(full)?)
+            let k = bloodline.kept.keep(blobs_dir(dir), std.sys.Fs.read(full)?)?
+            let blob = k.id()
+            kept.push(k)
+            s.stamps.insert(d.path.clone(), seen)
+            changes.insert(d.path.clone(), bloodline.Change { path: d.path.clone(), blob: blob.clone(), exec: seen.exec })
+            tree.insert(d.path.clone(), bloodline.File { path: d.path.clone(), blob, exec: seen.exec })
+        }
+    }
+    let left: Vec<bloodline.Change> = []
+    let replaced: Vec<bloodline.File> = []
+    for ch in changes.values_view() {
+        let before = was.get_cloned(ch.path)
+        let same = if before is .Some(f) { f.blob == ch.blob && f.exec == ch.exec } else { ch.blob.is_empty() }
+        if same { continue }
+        left.push(ch.clone())
+        if before is .Some(f) { replaced.push(f) }
+    }
+    if left.is_empty() { fail Refused { kind: .NothingToCommit, name: dir.clone() } }
+    left.sort_by { a, b => a.path.cmp(b.path) }
+    let set = bloodline.Changeset { parent: top.set.parent.clone(), author: author.clone(), message: message.clone(), time, changes: left }
+    set.check()?
+    let id = s.restack(move set, move replaced, kept)
+    s.files = [f.clone() for f in tree.values_view()]
+    s.files.sort_by { a, b => a.path.cmp(b.path) }
+    s.save(dir)?
+    id
+}
