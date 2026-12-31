@@ -1,0 +1,65 @@
+namespace bloodline
+
+/// Whether every pack in `/x` that has an index is whole and holds what its index names, and the
+/// export's main, if it has one, names a commit of `m` whose every object those packs hold.
+priv fn export_whole(m: GitMirror) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken, std.compress.deflate.Error } {
+    let held: Set<str> = Set.new()
+    let packs = "/x/objects/pack"
+    let names: Vec<str> = if std.sys.Fs.exists(packs)? { [f.name.clone() for f in std.sys.Fs.list(packs)?] } else { [] }
+    for name in names {
+        if !name.ends_with(".idx") { continue }
+        let .Some(ids) = pack_ids("$packs/${name[0..name.len() - 4]}")? else { return false }
+        for id in ids { let _ = held.insert(id.clone()) }
+    }
+    if !std.sys.Fs.exists("/x/refs/heads/main")? { return true }
+    let line = std.sys.Fs.read_text("/x/refs/heads/main") catch { std.Malformed { .. } => return false, _ => ? }
+    if line.len() != 41 || !is_git_sha(line[0..40]) { return false }
+    let .Some(pos) = m.position(bloodline.git.Oid.parse(line[0..40]))? else { return false }
+    for id in reaches(m, pos)?.items_view() { if !held.contains(id) { return false } }
+    true
+}
+
+/// Lands the steps and exports twice, after the second step and after the fourth, then checks
+/// what a reboot finds and that exporting again reaches main.
+priv layer ExportSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
+    fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/r")? }
+    fn run() fails { std.sys.IoError } {
+        try {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let m = GitMirror.open(r)?
+            defer GitMirror.close(move m)
+            for i in 0..2u64 { land_step(r, i)? }
+            let _ = r.export_git(mut m, "/x")?
+            for i in 2..4u64 { land_step(r, i)? }
+            let _ = r.export_git(mut m, "/x")?
+        } catch {
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | NotExported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            _ => ?,
+        }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        try {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let m = GitMirror.open(r)?
+            defer GitMirror.close(move m)
+            m.advance(r, r.shown())?
+            let before = export_whole(m)?
+            let x = r.export_git(mut m, "/x")?
+            let main = if m.len() == 0 { !std.sys.Fs.exists("/x/refs/heads/main")? } else { std.sys.Fs.read_text("/x/refs/heads/main")? == "${m.commit(m.len())?.hex()}\n" }
+            before && export_whole(m)? && x.to == m.len() && main
+        } catch {
+            Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | NotExported { .. } | std.os.Errno { .. } | std.Malformed { .. } | std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated | std.compress.deflate.Error.OutputTooLarge | std.compress.deflate.Error.ChecksumMismatch | std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => false,
+            _ => ?,
+        }
+    }
+}
+
+test "a power cut at any disk operation while exporting leaves main naming a commit whose packs are whole, and the next export reaches main" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, ExportSweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.edges > 10
+        assert s.passed()
+    }
+}
