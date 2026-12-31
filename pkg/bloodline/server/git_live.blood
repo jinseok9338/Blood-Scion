@@ -27,12 +27,13 @@ priv fn git_upload_answer(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>,
     }
 }
 
-/// Adds the next part of pack `flight` to `out`, true once it is whole or gone. A failure ends the
-/// answer with an error on sideband 3, which git prints, and goes to the audit log.
-priv fn git_pull_answer(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>, packs: Mutex<Map<u64, bloodline.PackSend>>, flight: u64, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, bloodline.BlobStore, Audit } {
+/// Adds the next part of pack `flight` to `out`, true once it is whole or gone, without waiting
+/// for the mirror's lock. A failure ends the answer with an error on sideband 3, which git
+/// prints, and goes to the audit log.
+priv fn git_pull_answer(repo: bloodline.Repo, packs: Mutex<Map<u64, bloodline.PackSend>>, flight: u64, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, bloodline.BlobStore, Audit } {
     let .Some(s) = packs.with { mut p => p.remove(flight) } else { return true }
     let detail = try {
-        let done = git.with { mut m => repo.send_step(m, mut s, mut out)? }
+        let done = repo.send_step(mut s, mut out)?
         if !done {
             packs.with { mut p => p.insert(flight, s) }
             return false

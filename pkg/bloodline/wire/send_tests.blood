@@ -76,7 +76,7 @@ test "a pack sends what the client lacks and nothing from outside the positions 
         for (sends, first, history) in cases {
             let s = r.pack_send(m, FetchPlan { to: 5, sends }, [], std.bytes.of_str("000dpackfile\n"))?
             let out = std.bytes.Bytes.new()
-            while !r.send_step(m, mut s, mut out)? {}
+            while !r.send_step(mut s, mut out)? {}
             let ids = sent_ids(out.view_of())? ?? []
             let had = sent_reach(m, 1, history)?
             if sends is .Diffs { from } && from >= 1 { sent_tree(m, m.tree(from)?, mut had)? }
@@ -101,7 +101,7 @@ test "an annotated tag object goes with the pack, counted in its head" {
         let tag = std.bytes.of_str("object ${m.commit(5)?.hex()}\ntype commit\ntag v1\ntagger Ann <ann@example.com> 1700000000 +0000\n\nfirst\n")
         let s = r.pack_send(m, FetchPlan { to: 5, sends: .Since { from: 4 } }, [tag.clone()], std.bytes.of_str("000dpackfile\n"))?
         let out = std.bytes.Bytes.new()
-        while !r.send_step(m, mut s, mut out)? {}
+        while !r.send_step(mut s, mut out)? {}
         let ids = sent_ids(out.view_of())? ?? []
         assert ids.len() == s.count() && ids.contains(bloodline.git.Oid.of(.Tag, tag).hex()) && ids.contains(m.commit(5)?.hex())
     }
@@ -123,7 +123,7 @@ test "a blob larger than a step goes over several steps, none holding more than 
         let steps: u64 = 0
         loop {
             let before = out.len()
-            let done = r.send_step(m, mut s, mut out)?
+            let done = r.send_step(mut s, mut out)?
             assert out.len() - before <= head.len() + SEND_STEP + 64
             steps += 1
             if done { break }
@@ -139,4 +139,33 @@ test "blob keys read back as the ids they were made from and sort without repeat
     for i in 0..ids.len() { assert keys[i].id() == ids[i] }
     sort_unique(mut keys)
     assert [k.id() for k in keys] == ["0123456789abcdef${std.text.repeat("f", 48)}", std.text.repeat("a", 64), std.text.repeat("b", 64)]
+}
+
+test "a pack planned from the mirror sends the same bytes when the mirror derives more positions between its steps" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        sent_five(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        assert !r.mirror_toward(mut m, 3)?
+        let sends: Vec<Sends> = [.Since { from: 0 }, .Since { from: 1 }, .Snapshot { at: 3 }]
+        let during: Vec<Vec<u8>> = []
+        for x in sends {
+            let s = r.pack_send(m, FetchPlan { to: 3, sends: x }, [], std.bytes.of_str("000dpackfile\n"))?
+            let out = std.bytes.Bytes.new()
+            loop {
+                let _ = r.mirror_toward(mut m, 1)?
+                if r.send_step(mut s, mut out)? { break }
+            }
+            during.push(out.into_vec())
+        }
+        assert m.len() == 5
+        for i in 0..sends.len() {
+            let s = r.pack_send(m, FetchPlan { to: 3, sends: sends[i] }, [], std.bytes.of_str("000dpackfile\n"))?
+            let out = std.bytes.Bytes.new()
+            while !r.send_step(mut s, mut out)? {}
+            assert out.view_of().to_vec() == during[i] && !during[i].is_empty()
+        }
+    }
 }

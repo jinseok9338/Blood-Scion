@@ -39,10 +39,13 @@ priv fn BlobKey.before(a: BlobKey, b: BlobKey) -> bool {
 @derive(Copy, Eq, Show)
 pub enum SendStage { Head, Packs, Range, Stored, Reused, Blobs, Tags, Sum, Done }
 
-/// A pack being sent: the answer's start, where it is, the objects left (`reused`: entries of the
-/// packs `holders`), how many the head counts and how many went, the pack bytes made past a step
-/// and how many of them went, and the SHA-1 of the pack so far.
+/// A pack being sent: the answer's start, where it is, the objects left (`stored` at `places` of
+/// `objects`, `reused`: entries of the packs `holders`), how many the head counts and how many
+/// went, the pack bytes made past a step and how many of them went, and the SHA-1 of the pack so
+/// far. Its steps read the mirror's records through `objects`, without the mirror.
 pub struct PackSend {
+    priv objects: GitReader
+    priv places: Vec<u64> = []
     priv head: Vec<u8>
     priv stage: SendStage = .Head
     priv at: u64 = 0
@@ -73,7 +76,7 @@ pub fn Repo.git_packs(r: Repo) -> str { std.path.join(r.dir, "git.export") }
 /// annotated tag objects `tags`, after the answer's start `head`; with stored packs when the
 /// client takes deltas (`ofs`).
 pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8>>, move head: Vec<u8>, ofs: bool = false) -> PackSend needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires p.to >= 1 && p.to <= m.len() ensures { s => s.count() >= s.end_count() } {
-    let s = PackSend { head: move head, tags: move tags, sha: std.crypto.Sha1.new() }
+    let s = PackSend { objects: m.store.reader(), head: move head, tags: move tags, sha: std.crypto.Sha1.new() }
     let seen: Set<bloodline.git.Oid> = Set.new()
     let first = p.first()
     let snapshot = p.sends is .Snapshot { .. }
@@ -98,6 +101,10 @@ pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8
     }
     sort_unique(mut s.blobs)
     if !s.packs.is_empty() { r.drop_packed(m, first, p.to, mut s)? }
+    for id in s.stored {
+        let .Some((at, _)) = m.store.find(id)? else { fail Broken { kind: .CorruptDerived, detail: "git object ${id.hex()} is not stored" } }
+        s.places.push(at)
+    }
     let packed: u64 = 0
     for k in s.packs { packed += k.count }
     s.count = packed + s.stored.len() + s.reused.len() + s.blobs.len() + s.tags.len() + if ranged { m.store.count_records(s.at, s.end)? } else { 0 }
@@ -187,7 +194,7 @@ priv fn Repo.listed_blobs(r: Repo, pos: u64, mut out: Vec<BlobKey>) needs { std.
 /// Adds the next part of the answer to `out`: its start and the pack's head, at most
 /// [[SEND_STEP]] bytes of pack, or the pack's sum and the closing flush. True once the answer
 /// is whole. An object larger than a step goes over several steps. A pack whose objects do not come to the count its head gave is broken, not sent.
-pub fn Repo.send_step(r: Repo, m: GitMirror, mut s: PackSend, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } ensures { done => done == (s.stage == .Done) } {
+pub fn Repo.send_step(r: Repo, mut s: PackSend, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } ensures { done => done == (s.stage == .Done) } {
     let pack = std.bytes.Bytes.with_capacity(SEND_STEP + 64)
     match s.stage {
         .Done => return true,
@@ -210,7 +217,9 @@ pub fn Repo.send_step(r: Repo, m: GitMirror, mut s: PackSend, mut out: std.bytes
         pack.push_bytes(s.spill[s.spilled..s.spilled + n])
         s.spilled += n
     }
-    while pack.len() < SEND_STEP && s.stage != .Sum { r.send_object(m, mut s, mut pack)? }
+    let fd = s.objects.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    while pack.len() < SEND_STEP && s.stage != .Sum { r.send_object(fd, mut s, mut pack)? }
     if pack.len() > SEND_STEP {
         s.spill = pack.view_of()[SEND_STEP..pack.len()].to_vec()
         s.spilled = 0
@@ -222,7 +231,7 @@ pub fn Repo.send_step(r: Repo, m: GitMirror, mut s: PackSend, mut out: std.bytes
 }
 
 /// Adds the next objects of `s` to `pack`, or moves `s` to its next stage when its list is done.
-priv fn Repo.send_object(r: Repo, m: GitMirror, mut s: PackSend, mut pack: std.bytes.Bytes) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
+priv fn Repo.send_object(r: Repo, fd: std.os.Fd, mut s: PackSend, mut pack: std.bytes.Bytes) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } requires s.places.len() == s.stored.len() {
     let more = match s.stage { .Packs => s.i < s.packs.len(), .Range => s.at < s.end, .Stored => s.i < s.stored.len(), .Reused => s.i < s.reused.len(), .Blobs => s.i < s.blobs.len(), .Tags => s.i < s.tags.len(), _ => false }
     if !more {
         s.i = 0
@@ -239,13 +248,12 @@ priv fn Repo.send_object(r: Repo, m: GitMirror, mut s: PackSend, mut pack: std.b
             s.off = 0
         },
         .Range => {
-            let (objects, next) = m.store.records(s.at, s.end, SEND_STEP)?
+            let (objects, next) = s.objects.records(fd, s.at, s.end, SEND_STEP)?
             for (k, _, body) in objects { s.add(mut pack, k, body) }
             s.at = next
         },
         .Stored => {
-            let id = s.stored[s.i]
-            let .Some((k, body)) = m.store.get(id)? else { fail Broken { kind: .CorruptDerived, detail: "git object ${id.hex()} is not stored" } }
+            let (k, body) = s.objects.get_at(fd, s.places[s.i], s.stored[s.i])?
             s.add(mut pack, k, body)
         },
         .Reused => {

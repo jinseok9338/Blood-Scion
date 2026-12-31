@@ -197,7 +197,7 @@ pub layer Live(dir: str): bloodline.Api, GitRead, Exporter needs { bloodline.Squ
 
     fn upload(flight: u64, body: [u8], encoding: str) -> Option<http.Response> { git_upload_answer(repo, git, packs, flight, body, encoding) }
 
-    fn pull(flight: u64, mut out: std.bytes.Bytes) -> bool { git_pull_answer(repo, git, packs, flight, mut out) }
+    fn pull(flight: u64, mut out: std.bytes.Bytes) -> bool { git_pull_answer(repo, packs, flight, mut out) }
 
     fn forget(flight: u64) { let _ = packs.with { mut p => p.remove(flight) } }
 

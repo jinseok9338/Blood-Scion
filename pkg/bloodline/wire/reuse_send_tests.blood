@@ -63,7 +63,7 @@ test "a fetch that takes deltas gets the export's stored packs as they are and f
         for (from, ofs, reused) in cases {
             let s = r.pack_send(m, FetchPlan { to: 9, sends: .Since { from } }, [], std.bytes.of_str("000dpackfile\n"), ofs)?
             let out = std.bytes.Bytes.new()
-            while !r.send_step(m, mut s, mut out)? {}
+            while !r.send_step(mut s, mut out)? {}
             let .Some((ids, deltas)) = served(out.view_of())? else { assert false; continue }
             let reach = sent_reach(m, from + 1, 9)?
             let had = sent_reach(m, 1, from)?
