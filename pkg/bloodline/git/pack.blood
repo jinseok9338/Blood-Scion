@@ -1,11 +1,13 @@
-/// Git packs (version 2) of whole objects and their indexes (`.idx` version 2). Pure functions:
-/// the export writes the bytes. Every entry is one object compressed alone, never a delta.
+/// Git packs (version 2) and their indexes (`.idx` version 2). Pure functions: the export writes
+/// the bytes. An entry is one object compressed alone, or a delta against an earlier entry.
 namespace bloodline.git
 
 /// Bytes before a pack's first entry: `PACK`, version 2 and the object count, big-endian.
 pub const PACK_HEAD: u64 = 12
 /// Bytes after a pack's last entry, and at the end of an index: a SHA-1 of what came before.
 pub const PACK_SUM: u64 = 20
+/// The type of an entry holding a delta against the entry a given number of bytes before it.
+pub const OFS_DELTA: u64 = 6
 /// Entries at this offset or past it take a slot in the index's table of 8-byte offsets.
 pub const BIG_OFFSET: u64 = 2_147_483_648
 
@@ -30,16 +32,77 @@ pub fn pack_head(count: u64) -> Vec<u8> requires count < 4_294_967_296 ensures {
 /// git's variable-length header, then the body zlib-compressed.
 pub fn pack_entry(k: Kind, body: [u8]) -> Vec<u8> ensures { r => frames_entry(r, k, body.len()) } {
     let out: Vec<u8> = Vec.with_capacity(body.len() / 2 + 32)
-    let n = body.len() / 16
-    let b = k.pack_type() * 16 + body.len() % 16
+    push_head(mut out, k.pack_type(), body.len())
+    let _ = std.compress.deflate.deflate_zlib_into(body, mut out)
+    out
+}
+
+/// The pack entry of delta `d` against the entry `back` bytes before it: type [[OFS_DELTA]] with
+/// the deltas length, the distance in gits offset encoding, then the delta zlib-compressed.
+pub fn delta_entry(back: u64, d: [u8]) -> Vec<u8> requires back >= 1 ensures { r => frames_delta(r, back, d.len()) } {
+    let out: Vec<u8> = Vec.with_capacity(d.len() / 2 + 40)
+    push_head(mut out, OFS_DELTA, d.len())
+    let groups: Vec<u8> = [(back % 128).to_u8()]
+    let v = back / 128
+    while v > 0 {
+        v -= 1
+        groups.push((v % 128 + 128).to_u8())
+        v = v / 128
+    }
+    for i in 0..groups.len() { out.push(groups[groups.len() - 1 - i]) }
+    let _ = std.compress.deflate.deflate_zlib_into(d, mut out)
+    out
+}
+
+priv fn push_head(mut out: Vec<u8>, t: u64, size: u64) {
+    let n = size / 16
+    let b = t * 16 + size % 16
     while n > 0 {
         out.push((b + 128).to_u8())
         b = n % 128
         n = n / 128
     }
     out.push(b.to_u8())
-    let _ = std.compress.deflate.deflate_zlib_into(body, mut out)
-    out
+}
+
+/// The distance back to the base, the deltas length and the headers own length that the
+/// [[OFS_DELTA]] entry starting `b` has; `.None` for any other entry or a header cut short.
+pub fn delta_head(b: [u8]) -> Option<(u64, u64, u64)> {
+    if b.is_empty() || (b[0].to_u64() >> 4) % 8 != OFS_DELTA { return .None }
+    let .Some((size, at)) = delta_size(b) else { return .None }
+    let .Some((back, end)) = back_of(b, at) else { return .None }
+    .Some((back, size, end))
+}
+
+@overflow(wrap)
+priv fn back_of(b: [u8], start: u64) -> Option<(u64, u64)> {
+    let back: u64 = 0
+    let last = if b.len() < start + 9 { b.len() } else { start + 9 }
+    for at in start..last {
+        if at > start { back = back + 1 }
+        back = (back << 7) + b[at].to_u64() % 128
+        if b[at] < 128 { return .Some((back, at + 1)) }
+    }
+    .None
+}
+
+priv fn delta_size(b: [u8]) -> Option<(u64, u64)> {
+    let size = b[0].to_u64() % 16
+    if b[0] < 128 { return .Some((size, 1)) }
+    let last = if b.len() < 10 { b.len() } else { 10 }
+    for at in 1..last {
+        size = size + ((b[at].to_u64() % 128) << (4 + 7 * (at - 1)))
+        if b[at] < 128 { return .Some((size, at + 1)) }
+    }
+    .None
+}
+
+/// Whether `b` starts with the header of a delta of `n` bytes against the entry `back` bytes before.
+pub fn frames_delta(b: [u8], back: u64, n: u64) -> bool {
+    match delta_head(b) {
+        .Some((distance, size, _)) => distance == back && size == n,
+        .None => false,
+    }
 }
 
 /// The kind, the body length and the header's own length that the entry starting `b` has; `.None`

@@ -1,0 +1,190 @@
+/// Git deltas (the bodies of `OFS_DELTA` pack entries): the base's length and the target's, then
+/// ops that copy a run of the base or insert bytes, rebuilding the target from the base. Pure.
+namespace bloodline.git
+
+/// Matches are found from runs of this many bytes; a shorter run is inserted.
+pub const DELTA_BLOCK: u64 = 16
+/// Most bytes one copy takes: git writes no longer copies, so every git reads ours.
+pub const DELTA_COPY: u64 = 65_536
+/// Most bytes one insert carries.
+pub const DELTA_INSERT: u64 = 127
+/// A base must be shorter than this: a copy names its offset in four bytes.
+pub const DELTA_BASE: u64 = 4_294_967_296
+
+priv const PRIME: u64 = 0x100000001b3
+priv const MIX: u64 = 0x9e3779b97f4a7c15
+
+/// The delta that rebuilds `target` from `base`, or `.None` when it would take `limit` bytes or
+/// more or `base` is too long to copy from.
+pub fn delta(base: [u8], target: [u8], limit: u64) -> Option<Vec<u8>> ensures { r => r is .None || rebuilds(r, base.len(), target.len(), limit) } {
+    if base.len() >= DELTA_BASE { return .None }
+    let out = std.bytes.Bytes.with_capacity(std.num.min(limit, target.len() / 8 + 32))
+    push_size(mut out, base.len())
+    push_size(mut out, target.len())
+    let (table, bits) = blocks_of(base)
+    let top = power(DELTA_BLOCK - 1)
+    let pending: u64 = 0
+    let i: u64 = 0
+    let h = if target.len() >= DELTA_BLOCK { window(target, 0) } else { 0 }
+    while i + DELTA_BLOCK <= target.len() {
+        if out.len() + i - pending >= limit { return .None }
+        let c = if bits == 0 { 0 } else { table[slot(h, bits)] }
+        if c != 0 && base[c - 1..c - 1 + DELTA_BLOCK] == target[i..i + DELTA_BLOCK] {
+            let (from, at) = (c - 1, i)
+            while at > pending && from > 0 && base[from - 1] == target[at - 1] {
+                from -= 1
+                at -= 1
+            }
+            let n = i - at + DELTA_BLOCK
+            while from + n < base.len() && at + n < target.len() && base[from + n] == target[at + n] { n += 1 }
+            push_inserts(mut out, target[pending..at])
+            push_copies(mut out, from, n)
+            i = at + n
+            pending = i
+            if i + DELTA_BLOCK <= target.len() { h = window(target, i) }
+            continue
+        }
+        if i + DELTA_BLOCK < target.len() { h = roll(h, target[i], target[i + DELTA_BLOCK], top) }
+        i += 1
+    }
+    push_inserts(mut out, target[pending..target.len()])
+    if out.len() >= limit { return .None }
+    .Some(out.into_vec())
+}
+
+/// Whether `r` holds a delta shorter than `limit` from a base of `base` bytes to a target of
+/// `target` bytes.
+pub fn rebuilds(r: Option<Vec<u8>>, base: u64, target: u64, limit: u64) -> bool {
+    match r {
+        .Some(d) => match delta_sizes(d) {
+            .Some((b, t)) => d.len() < limit && b == base && t == target,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// The base and target lengths `d` starts with.
+pub fn delta_sizes(d: [u8]) -> Option<(u64, u64)> {
+    let .Some((base, at)) = read_size(d, 0) else { return .None }
+    let .Some((target, _)) = read_size(d, at) else { return .None }
+    .Some((base, target))
+}
+
+/// The target `d` rebuilds from `base`, or `.None` when `d` is not a whole delta from `base`: a
+/// length that differs, an op past either end, or the reserved op 0.
+pub fn apply_delta(base: [u8], d: [u8]) -> Option<Vec<u8>> {
+    let .Some((from, a)) = read_size(d, 0) else { return .None }
+    let .Some((size, b)) = read_size(d, a) else { return .None }
+    if from != base.len() { return .None }
+    let out = std.bytes.Bytes.with_capacity(std.num.min(size, d.len() * 64))
+    let at = b
+    while at < d.len() {
+        let op = d[at].to_u64()
+        at += 1
+        if op == 0 { return .None }
+        if op < 128 {
+            if at + op > d.len() { return .None }
+            out.push_bytes(d[at..at + op])
+            at += op
+            continue
+        }
+        let (off, n) = (0u64, 0u64)
+        for k in 0..7u64 {
+            if (op >> k) % 2 == 0 { continue }
+            if at >= d.len() { return .None }
+            if k < 4 { off += d[at].to_u64() << (8 * k) } else { n += d[at].to_u64() << (8 * (k - 4)) }
+            at += 1
+        }
+        if n == 0 { n = DELTA_COPY }
+        if off + n > base.len() { return .None }
+        out.push_bytes(base[off..off + n])
+    }
+    if out.len() != size { return .None }
+    .Some(out.into_vec())
+}
+
+priv fn read_size(d: [u8], start: u64) -> Option<(u64, u64)> {
+    let n: u64 = 0
+    for k in 0..9u64 {
+        if start + k >= d.len() { return .None }
+        n += (d[start + k].to_u64() % 128) << (7 * k)
+        if d[start + k] < 128 { return .Some((n, start + k + 1)) }
+    }
+    .None
+}
+
+priv fn push_size(mut out: std.bytes.Bytes, n: u64) {
+    let v = n
+    while v >= 128 {
+        out.push_byte((v % 128 + 128).to_u8())
+        v = v / 128
+    }
+    out.push_byte(v.to_u8())
+}
+
+priv fn push_inserts(mut out: std.bytes.Bytes, b: [u8]) {
+    let at: u64 = 0
+    while at < b.len() {
+        let n = std.num.min(DELTA_INSERT, b.len() - at)
+        out.push_byte(n.to_u8())
+        out.push_bytes(b[at..at + n])
+        at += n
+    }
+}
+
+priv fn push_copies(mut out: std.bytes.Bytes, from: u64, count: u64) requires from + count <= DELTA_BASE {
+    let (at, left) = (from, count)
+    while left > 0 {
+        let n = std.num.min(DELTA_COPY, left)
+        let op_at = out.len()
+        out.push_byte(0)
+        let op: u64 = 128
+        let size = if n == DELTA_COPY { 0 } else { n }
+        for k in 0..7u64 {
+            let b = if k < 4 { (at >> (8 * k)) % 256 } else { (size >> (8 * (k - 4))) % 256 }
+            if b == 0 { continue }
+            out.push_byte(b.to_u8())
+            op += 1 << k
+        }
+        out.set(op_at, op.to_u8())
+        at += n
+        left -= n
+    }
+}
+
+/// Slots of the base's whole blocks by fingerprint, each holding its block's offset plus one (0
+/// is empty), and the slot count's power of two (0 when the base has no whole block).
+priv fn blocks_of(base: [u8]) -> (Vec<u64>, u64) {
+    let count = base.len() / DELTA_BLOCK
+    if count == 0 { return ([], 0) }
+    let bits: u64 = 1
+    while (1u64 << bits) < count * 2 { bits += 1 }
+    let table: Vec<u64> = [0u64 for _ in 0..1u64 << bits]
+    let b = count
+    while b > 0 {
+        b -= 1
+        table[slot(window(base, b * DELTA_BLOCK), bits)] = b * DELTA_BLOCK + 1
+    }
+    (table, bits)
+}
+
+@overflow(wrap)
+priv fn window(b: [u8], at: u64) -> u64 {
+    let h: u64 = 0
+    for k in 0..DELTA_BLOCK { h = h * PRIME + b[at + k].to_u64() }
+    h
+}
+
+@overflow(wrap)
+priv fn power(n: u64) -> u64 {
+    let p: u64 = 1
+    for _ in 0..n { p = p * PRIME }
+    p
+}
+
+@overflow(wrap)
+priv fn roll(h: u64, gone: u8, next: u8, top: u64) -> u64 { (h - gone.to_u64() * top) * PRIME + next.to_u64() }
+
+@overflow(wrap)
+priv fn slot(h: u64, bits: u64) -> u64 { (h * MIX) >> (64 - bits) }

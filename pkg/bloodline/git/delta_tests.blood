@@ -1,0 +1,134 @@
+namespace bloodline.git
+
+priv fn of_hex(s: str) -> Vec<u8> fails { std.Malformed } {
+    let b = std.bytes.Bytes.new()
+    let _ = b.push_hex_decoded(s)?
+    b.into_vec()
+}
+
+priv fn text(lines: [str]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for l in lines { b.push_str(l) }
+    b.into_vec()
+}
+
+priv fn five(i: u64) -> str {
+    let s = "$i"
+    "${std.text.repeat("0", 5 - s.len())}$s"
+}
+
+/// Two versions of a file git deltified, and the delta git wrote from the first to the second.
+priv fn git_cases() -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> fails { std.Malformed, std.NotFound } {
+    let old: Vec<str> = ["line $i of the sample file used for git delta tests\n" for i in 0..40u64]
+    let new = old.clone()
+    new[10] = "changed line ten\n"
+    new.insert(30, "a new line\n")?
+    new.push("tail\n")
+    let rows: Vec<str> = ["row ${five(i)} payload\n" for i in 0..20000u64]
+    let more = rows.clone()
+    more[15000] = "row 15000 CHANGED\n"
+    more.push("one more row\n")
+    [
+        (text(old), text(new), of_hex("96108310b0fe01106368616e676564206c696e652074656eb33102dd030a61206e6577206c696e65b30d060902057461696c0a")?),
+        (text(more), text(rows), of_hex("cdfc15c0fc1580840184028403b404ba1e077061796c6f616487c11e04b7c11e057f5f")?),
+    ]
+}
+
+test "a delta git wrote rebuilds its target from its base" {
+    for (base, target, d) in git_cases()? {
+        assert delta_sizes(d) == .Some((base.len(), target.len()))
+        assert apply_delta(base, d) == .Some(target.clone())
+    }
+}
+
+test "our delta of each git case rebuilds the target in at most half again git's bytes" {
+    for (base, target, d) in git_cases()? {
+        let .Some(ours) = delta(base, target, target.len()) else { assert false; continue }
+        assert apply_delta(base, ours) == .Some(target.clone())
+        assert ours.len() * 2 <= d.len() * 3
+    }
+}
+
+test "a delta copies runs longer than 64 KiB and from offsets past four bytes of base in pieces" {
+    let base: Vec<u8> = [(i * 7 % 251).to_u8() for i in 0..300_000u64]
+    let target = base[200_000..300_000].to_vec()
+    target.append_move(base[0..100_000].to_vec())
+    let .Some(d) = delta(base, target, 64) else { assert false; return }
+    assert apply_delta(base, d) == .Some(target.clone())
+}
+
+test "delta gives up once the delta would reach the limit" {
+    let base: Vec<u8> = [(i % 13).to_u8() for i in 0..1000u64]
+    let other: Vec<u8> = [(i * 31 % 241).to_u8() for i in 0..1000u64]
+    assert delta(base, other, 500).is_none()
+    assert delta(base, base, 7).is_none()
+    assert delta(base, base, 8) == .Some([0xe8u8, 0x07, 0xe8, 0x07, 0xb0, 0xe8, 0x03].to_vec())
+}
+
+test "apply_delta refuses a delta that does not rebuild from that base" {
+    let base = std.bytes.of_str("0123456789abcdef")
+    let cases: Vec<Vec<u8>> = [
+        [],
+        [0x10],
+        [0x11, 0x04, 0x90, 0x04],
+        [0x10, 0x04, 0x00],
+        [0x10, 0x04, 0x05, 0x61],
+        [0x10, 0x05, 0x04, 0x61, 0x62, 0x63, 0x64],
+        [0x10, 0x04, 0x91, 0x0e, 0x04],
+        [0x10, 0x04, 0x91, 0x0c],
+        [0x10, 0x80],
+    ]
+    for d in cases { assert apply_delta(base, d).is_none() }
+    assert apply_delta(base, [0x10, 0x06, 0x91, 0x0c, 0x04, 0x02, 0x67, 0x68]) == .Some(std.bytes.of_str("cdefgh"))
+}
+
+test "a delta entry head is the delta length then the distance back as git writes it" {
+    let cases: Vec<(u64, u64, Vec<u8>)> = [
+        (1, 0, [0x60, 0x01]),
+        (127, 15, [0x6f, 0x7f]),
+        (128, 16, [0xe0, 0x01, 0x80, 0x00]),
+        (168, 51, [0xe3, 0x03, 0x80, 0x28]),
+        (49603, 35, [0xe3, 0x02, 0x82, 0x82, 0x43]),
+    ]
+    for (back, n, want) in cases {
+        let e = delta_entry(back, [0u8 for _ in 0..n])
+        assert e[0..want.len()] == want[..]
+        assert delta_head(want) == .Some((back, n, want.len())) && entry_head(want).is_none()
+    }
+    for b in [[0x30u8].to_vec(), [0x60], [0xe0, 0x01], [0x60, 0x80]] { assert delta_head(b).is_none() }
+}
+
+test "a random edit of a random base is rebuilt byte for byte by its delta" (seed: u64, mut t: std.Tape) {
+    for _ in 0..40 {
+        let base = t.bytes(4096)
+        let target: Vec<u8> = []
+        for _ in 0..t.pick(8) {
+            if t.bool() || base.is_empty() { target.append_move(t.bytes(64)) } else {
+                let from = t.pick(base.len())
+                target.append_move(base[from..std.num.min(base.len(), from + t.pick(2048) + 1)].to_vec())
+            }
+        }
+        let .Some(d) = delta(base, target, 2 * target.len() + 64) else { assert false; continue }
+        assert delta_sizes(d) == .Some((base.len(), target.len()))
+        assert apply_delta(base, d) == .Some(target.clone())
+        let small = t.pick(d.len() + 1)
+        if delta(base, target, small) is .Some(e) { assert e.len() < small && apply_delta(base, e) == .Some(target.clone()) }
+    }
+}
+
+test "a pack of a blob and its delta gets from git index-pack the index idx writes" {
+    let cases = git_cases()?
+    let (base, target, _) = cases[0].clone()
+    let one = pack_entry(.Blob, base)
+    let .Some(d) = delta(base, target, target.len()) else { assert false; return }
+    let two = delta_entry(one.len(), d)
+    let out = pack_head(2)
+    let packed = [Packed { id: Oid.of(.Blob, base), crc: std.hash.crc32(one), at: PACK_HEAD }, Packed { id: Oid.of(.Blob, target), crc: std.hash.crc32(two), at: PACK_HEAD + one.len() }]
+    out.append_move(one)
+    out.append_move(two)
+    let sum = std.crypto.sha1(out).to_vec()
+    assert Oid.from_raw(sum).hex() == "c169c51a42617e76b9f6870f5790651f7e6f2469"
+    let index = idx(by_id(packed), sum)
+    assert Oid.from_raw(index[index.len() - PACK_SUM..index.len()]).hex() == "58f0e17083330eec90cc0dd92d1bdd7f5ce7c1b5"
+    assert packed[1].id.hex() == "3ccc02c349f7fedb5448a0a0cb33bf3c8dafbdb0"
+}
