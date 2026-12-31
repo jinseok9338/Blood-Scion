@@ -48,7 +48,7 @@ priv fn digits(n: u64) -> u64 {
 }
 
 /// A git object id: the 20 bytes of a SHA-1.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub struct Oid {
     priv raw: [u8; 20]
 }
