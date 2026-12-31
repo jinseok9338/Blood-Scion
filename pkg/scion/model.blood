@@ -101,7 +101,8 @@ pub fn is_id(s: str) -> bool {
     true
 }
 
-/// Clients write these paths to disk, so nothing may point outside the workspace.
+/// Clients write these paths to disk, so nothing may point outside the workspace or into a working
+/// copy's state (`.bl`, and `.scn` from before the rename).
 pub fn is_safe_path(p: str) -> bool {
     if p.is_empty() || p.len() > 4096 { return false }
     for i in 0..p.len() {
@@ -110,7 +111,7 @@ pub fn is_safe_path(p: str) -> bool {
     for part in p.split("/") {
         if part.is_empty() || part == "." || part == ".." { return false }
         let low = part.lower()
-        if low == ".scn" || low == ".git" { return false }
+        if low == ".bl" || low == ".scn" || low == ".git" { return false }
     }
     true
 }

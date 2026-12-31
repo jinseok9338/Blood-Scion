@@ -4,7 +4,7 @@
 #include <malloc.h>
 #endif
 
-int scion_cap_arenas(int n) {
+int bloodline_cap_arenas(int n) {
 #if defined(__GLIBC__)
     return mallopt(M_ARENA_MAX, n);
 #else

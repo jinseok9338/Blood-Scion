@@ -164,7 +164,7 @@ test "unsafe paths and unknown blobs are refused" {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let blob = put_text(r, "x")?
-        for bad in ["", "/a", "a/", "a//b", "../a", "a/../b", "./a", ".scn/state", "a/.git/x", "a\nb"] {
+        for bad in ["", "/a", "a/", "a//b", "../a", "a/../b", "./a", ".bl/state", ".scn/state", "a/.git/x", "a\nb"] {
             let got: Option<str> = try r.commit(Changeset {
                 parent: "", author: "t", message: "m", time: 1,
                 changes: [Change { path: bad.clone(), blob: blob.clone() }],

@@ -1,9 +1,9 @@
 namespace scion.server
 
 test "a token reaches only what its role allows, and anything else is refused before the body" {
-    let reader = "scn_reader-token"
-    let writer = "scn_writer-token"
-    let old = "scn_expired-token"
+    let reader = "bl_reader-token"
+    let writer = "bl_writer-token"
+    let old = "bl_expired-token"
     let t = Tokens.parse("# tokens\n\n${token_line(reader, Role.Read, "ci", 2000)}\n${token_hash(writer)}  write  alice 2000\n${token_line(old, Role.Write, "old", 999)}\n")?
     assert t.len() == 3
     let cases: Vec<(http.Method, str, Option<str>, Access)> = [
@@ -11,7 +11,7 @@ test "a token reaches only what its role allows, and anything else is refused be
         (http.Method.Get, "/head", .None, Access.Unauthenticated),
         (http.Method.Get, "/head", .Some("Basic abc"), Access.Unauthenticated),
         (http.Method.Get, "/head", .Some("Bearer "), Access.Unauthenticated),
-        (http.Method.Get, "/head", .Some("Bearer scn_unknown"), Access.Unauthenticated),
+        (http.Method.Get, "/head", .Some("Bearer bl_unknown"), Access.Unauthenticated),
         (http.Method.Get, "/head", .Some("Bearer $reader"), Access.Allowed { name: "ci" }),
         (http.Method.Get, "/files/{rev}/*path", .Some("Bearer $writer"), Access.Allowed { name: "alice" }),
         (http.Method.Put, "/blobs", .Some("Bearer $reader"), Access.Forbidden { name: "ci" }),
@@ -37,7 +37,7 @@ test "new tokens are long, url-safe and different every time" {
     provide { std.sys.Host } {
         let a = new_token()?
         let b = new_token()?
-        assert a != b && a.starts_with("scn_") && a.len() == 47
+        assert a != b && a.starts_with("bl_") && a.len() == 46
         for b in std.bytes.of_str(a) { assert (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' }
     }
 }
@@ -60,23 +60,23 @@ priv fn records_by(authorization: Option<str>) -> Vec<Option<scion.Provenance>> 
 }
 
 test "with tokens the draft and landing records name the token and its name, and without tokens they name no one" {
-    let t = Tokens.parse(token_line("scn_alice", Role.Write, "alice", 9_999_999_999))?
-    let alice = scion.Provenance { actor: "alice", token_id: token_hash("scn_alice") }
+    let t = Tokens.parse(token_line("bl_alice", Role.Write, "alice", 9_999_999_999))?
+    let alice = scion.Provenance { actor: "alice", token_id: token_hash("bl_alice") }
     provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Identity.FromTokens(t), Audit.Mem } {
-        assert records_by(.Some("Bearer scn_alice"))? == [.Some(alice.clone()), .Some(alice.clone())]
+        assert records_by(.Some("Bearer bl_alice"))? == [.Some(alice.clone()), .Some(alice.clone())]
     }
     provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Identity.FromTokens(t), Audit.Mem } {
         assert records_by(.None)? == [.None, .None]
     }
     provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Identity.Anyone, Audit.Mem } {
-        assert records_by(.Some("Bearer scn_alice"))? == [.None, .None]
+        assert records_by(.Some("Bearer bl_alice"))? == [.None, .None]
     }
 }
 
 test "with tokens a commit is recorded under the token's name, whatever author it claims" {
-    let t = Tokens.parse(token_line("scn_alice", Role.Write, "alice", 9_999_999_999))?
+    let t = Tokens.parse(token_line("bl_alice", Role.Write, "alice", 9_999_999_999))?
     provide { std.sys.Threads.Live, scion.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem } {
-        provide { Identity.FromTokens(t), Audit.Mem } { assert author_of_commit("mallory", .Some("Bearer scn_alice"))? == "alice" }
+        provide { Identity.FromTokens(t), Audit.Mem } { assert author_of_commit("mallory", .Some("Bearer bl_alice"))? == "alice" }
         provide { Identity.Anyone, Audit.Mem } { assert author_of_commit("bob", .None)? == "bob" }
     }
 }
@@ -95,19 +95,19 @@ test "a token may burst ten seconds' worth of requests, then gets its rate back 
     assert !b.take(500, 5)
 }
 
-test "the rate comes from SCION_RATE, and a value that is not a number above 0 is refused" {
-    for (k, v, want) in [("SCION_RATE", "7", 7u64), ("SCION_RATE", "", DEFAULT_RATE), ("OTHER", "9", DEFAULT_RATE)] {
+test "the rate comes from BLOODLINE_RATE, and a value that is not a number above 0 is refused" {
+    for (k, v, want) in [("BLOODLINE_RATE", "7", 7u64), ("BLOODLINE_RATE", "", DEFAULT_RATE), ("OTHER", "9", DEFAULT_RATE)] {
         let vars: Vec<(str, str)> = [(k.clone(), v.clone())]
         assert rate_from_env(vars)? == want
     }
     for v in ["0", "x", "-1", "1.5"] {
-        let vars: Vec<(str, str)> = [("SCION_RATE", v.clone())]
+        let vars: Vec<(str, str)> = [("BLOODLINE_RATE", v.clone())]
         assert try { let _ = rate_from_env(vars)?; false } catch { BadConfig { .. } => true }
     }
 }
 
 test "a token named anyone is rate limited like every other token" {
-    let token = "scn_named_anyone"
+    let token = "bl_named_anyone"
     let t = Tokens.parse(token_line(token, Role.Read, "anyone", 9_999_999_999))?
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, scion.BlobStore.Mem, scion.LogStore.Mem, Audit.Mem } {
         provide { std.sys.Threads.Live, scion.Squeeze.Lane, Identity.FromTokens(t), Live("/r"), scion.Api.Http.App, Gate(t, 1) } {
@@ -117,5 +117,19 @@ test "a token named anyone is rate limited like every other token" {
             assert statuses[10] == 429
             assert [http.call_gated(http.TestReq.get("/health"), cfg).status for _ in 0..20] == [200u16 for _ in 0..20]
         }
+    }
+}
+
+test "tokens come from the file BLOODLINE_TOKENS_FILE names, and none apply when it is unset or empty" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/run")?
+        std.sys.Fs.write("/run/tokens", std.bytes.of_str(token_line("bl_x", Role.Read, "x", 9_999_999_999)))?
+        let cases: Vec<(Vec<(str, str)>, bool)> = [
+            ([("BLOODLINE_TOKENS_FILE", "/run/tokens")], true),
+            ([("HOME", "/h"), ("BLOODLINE_TOKENS_FILE", "/run/tokens")], true),
+            ([("BLOODLINE_TOKENS_FILE", "")], false),
+            ([("HOME", "/run/tokens")], false),
+        ]
+        for (vars, set) in cases { assert access_from_env(vars)?.is_some() == set }
     }
 }

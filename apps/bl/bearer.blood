@@ -1,4 +1,4 @@
-namespace scn
+namespace bl
 
 /// Sends `token` as `Authorization: Bearer` with every request.
 pub layer Bearer(token: str): http.Call needs { http.Client } {

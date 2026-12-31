@@ -52,9 +52,9 @@
 
 - `.blood` 파일 하나는 300줄 이하(`scripts/check-size.sh`, CI 가 검사). 넘기 전에 코드가 이미 나뉘는 자리에서 자른다. 예: 판정(`land.blood`)과 인덱스 유지(`index.blood`). `priv` 메서드는 파일 밖에서 못 부르므로, 그것을 쓰는 함수와 같이 옮긴다.
 - 같은 접두어 파일이 셋 이상이면 `x/` 폴더로 묶는다(공식 가이드). `x.blood` 와 `x_tests.blood` 는 둘로 센다.
-- workspace 다(`workspace.blood`). `pkg/scion` 은 서버와 클라이언트가 같이 쓰는 코어(모델·실패·인덱스·land·저장소·`Api` 정의), `pkg/scion/server`(`scion.server`) 는 서버 라이브러리(`Live` layer·`serve`·`/llms.txt`·버전), `apps/scion-server` 는 서버 실행 파일(`main` 만), `apps/scn` 은 CLI(`scn serve` 로 서버도 띄운다). 권한(`caps`)이 다른 실행 파일은 앱을 따로 둔다.
+- workspace 다(`workspace.blood`). `pkg/scion` 은 서버와 클라이언트가 같이 쓰는 코어(모델·실패·인덱스·land·저장소·`Api` 정의), `pkg/scion/server`(`scion.server`) 는 서버 라이브러리(`Live` layer·`serve`·`/llms.txt`·버전), `apps/bloodline-server` 는 서버 실행 파일(`main` 만), `apps/bl` 은 CLI(`bl serve` 로 서버도 띄운다). 권한(`caps`)이 다른 실행 파일은 앱을 따로 둔다.
 - 앱 package 는 다른 package 의 `deps` 에 넣을 수 없다(앱의 `main` 만 `std.sys.Host` 를 줄 수 있다). 두 앱이 같이 쓸 코드는 `pkg/` 라이브러리로 둔다.
-- 앱 폴더와 package 이름은 kebab-case, namespace 는 snake_case(`scion-server` → `scion_server`). 다른 package 의 이름은 `scion.Repo` 처럼 전체 경로로 쓴다.
+- 앱 폴더와 package 이름은 kebab-case, namespace 는 snake_case(`bloodline-server` → `bloodline_server`). 다른 package 의 이름은 `scion.Repo` 처럼 전체 경로로 쓴다.
 - 의존 package 의 `Dep` 에는 그 package 가 쓰는 권한을 모두 적는다. 하위 의존의 `Grant` 는 `workspace.blood` 에 둔다.
 
 ## 테스트

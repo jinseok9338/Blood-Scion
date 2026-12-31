@@ -1,15 +1,15 @@
 namespace scion.server
 
-test "S3 settings come from SCION_S3_* variables, all or none" {
-    let all: Vec<(str, str)> = [("SCION_S3_ENDPOINT", "https://a.example"), ("SCION_S3_BUCKET", "b"), ("SCION_S3_ACCESS_KEY", "k"), ("SCION_S3_SECRET_KEY", "s")]
-    assert s3_from_env([("HOME", "/h"), ("SCION_S3_REGION", "")])? is .None
+test "S3 settings come from BLOODLINE_S3_* variables, all or none" {
+    let all: Vec<(str, str)> = [("BLOODLINE_S3_ENDPOINT", "https://a.example"), ("BLOODLINE_S3_BUCKET", "b"), ("BLOODLINE_S3_ACCESS_KEY", "k"), ("BLOODLINE_S3_SECRET_KEY", "s")]
+    assert s3_from_env([("HOME", "/h"), ("BLOODLINE_S3_REGION", "")])? is .None
     let c = s3_from_env(all)? ?? fail std.NotFound {}
     assert c.endpoint == "https://a.example" && c.bucket == "b" && c.access == "k" && c.secret == "s" && c.zone == "us-east-1"
     let with_region = all.clone()
-    with_region.push(("SCION_S3_REGION", "auto"))
+    with_region.push(("BLOODLINE_S3_REGION", "auto"))
     assert (s3_from_env(with_region)? ?? fail std.NotFound {}).zone == "auto"
-    let missing = try { let _ = s3_from_env([("SCION_S3_ENDPOINT", "https://a.example"), ("SCION_S3_BUCKET", "")])?; [] } catch { BadConfig { missing } => missing, _ => ? }
-    assert missing == ["SCION_S3_BUCKET (blobs in S3 need it)", "SCION_S3_ACCESS_KEY (blobs in S3 need it)", "SCION_S3_SECRET_KEY (blobs in S3 need it)"]
+    let missing = try { let _ = s3_from_env([("BLOODLINE_S3_ENDPOINT", "https://a.example"), ("BLOODLINE_S3_BUCKET", "")])?; [] } catch { BadConfig { missing } => missing, _ => ? }
+    assert missing == ["BLOODLINE_S3_BUCKET (blobs in S3 need it)", "BLOODLINE_S3_ACCESS_KEY (blobs in S3 need it)", "BLOODLINE_S3_SECRET_KEY (blobs in S3 need it)"]
 }
 
 test "a server keeping blobs in S3 still answers an upload and gives the bytes back after its pack is lost" {
@@ -27,20 +27,20 @@ test "a server keeping blobs in S3 still answers an upload and gives the bytes b
     }
 }
 
-test "the log goes to PostgreSQL only when SCION_PG_URL is set, under SCION_PG_REPO or main" {
-    assert pg_from_env([("SCION_PG_REPO", "x")])? is .None
-    let p = pg_from_env([("SCION_PG_URL", "postgres://u@h/db?sslmode=require")])? ?? fail std.NotFound {}
+test "the log goes to PostgreSQL only when BLOODLINE_PG_URL is set, under BLOODLINE_PG_REPO or main" {
+    assert pg_from_env([("BLOODLINE_PG_REPO", "x")])? is .None
+    let p = pg_from_env([("BLOODLINE_PG_URL", "postgres://u@h/db?sslmode=require")])? ?? fail std.NotFound {}
     assert p.url == "postgres://u@h/db?sslmode=require" && p.repo == "main"
-    assert (pg_from_env([("SCION_PG_URL", "postgres://u@h/db?sslmode=verify-full"), ("SCION_PG_REPO", "web")])? ?? fail std.NotFound {}).repo == "web"
+    assert (pg_from_env([("BLOODLINE_PG_URL", "postgres://u@h/db?sslmode=verify-full"), ("BLOODLINE_PG_REPO", "web")])? ?? fail std.NotFound {}).repo == "web"
 }
 
 priv fn verdict_s3(endpoint: str) -> str {
-    let vars: Vec<(str, str)> = [("SCION_S3_ENDPOINT", endpoint.clone()), ("SCION_S3_BUCKET", "b"), ("SCION_S3_ACCESS_KEY", "k"), ("SCION_S3_SECRET_KEY", "s")]
+    let vars: Vec<(str, str)> = [("BLOODLINE_S3_ENDPOINT", endpoint.clone()), ("BLOODLINE_S3_BUCKET", "b"), ("BLOODLINE_S3_ACCESS_KEY", "k"), ("BLOODLINE_S3_SECRET_KEY", "s")]
     try { let _ = s3_from_env(vars)?; "ok" } catch { Insecure { .. } => "insecure", BadConfig { .. } => "bad" }
 }
 
 priv fn verdict_pg(url: str) -> str {
-    let vars: Vec<(str, str)> = [("SCION_PG_URL", url.clone())]
+    let vars: Vec<(str, str)> = [("BLOODLINE_PG_URL", url.clone())]
     try { let _ = pg_from_env(vars)?; "ok" } catch { Insecure { .. } => "insecure", BadConfig { .. } => "bad" }
 }
 
@@ -66,15 +66,15 @@ test "stores off this machine must be reached over verified TLS" {
     ] { assert verdict_pg(url) == want }
 }
 
-test "secrets can come from files named by SCION_*_FILE, but not from both places" {
+test "secrets can come from files named by BLOODLINE_*_FILE, but not from both places" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/run")?
         std.sys.Fs.write("/run/s3-secret", std.bytes.of_str("s3cr3t\n"))?
         std.sys.Fs.write("/run/pg-url", std.bytes.of_str("postgres://u:p@db.example/scion?sslmode=require\r\n"))?
-        let vars: Vec<(str, str)> = [("SCION_S3_SECRET_KEY_FILE", "/run/s3-secret"), ("SCION_PG_URL_FILE", "/run/pg-url"), ("SCION_TOKENS_FILE", "/run/tokens"), ("HOME", "/h")]
+        let vars: Vec<(str, str)> = [("BLOODLINE_S3_SECRET_KEY_FILE", "/run/s3-secret"), ("BLOODLINE_PG_URL_FILE", "/run/pg-url"), ("BLOODLINE_TOKENS_FILE", "/run/tokens"), ("HOME", "/h")]
         let got = with_secret_files(vars)?
-        assert got == [("SCION_S3_SECRET_KEY", "s3cr3t"), ("SCION_PG_URL", "postgres://u:p@db.example/scion?sslmode=require"), ("SCION_TOKENS_FILE", "/run/tokens"), ("HOME", "/h")]
-        let both: Vec<(str, str)> = [("SCION_PG_URL", "x"), ("SCION_PG_URL_FILE", "/run/pg-url")]
+        assert got == [("BLOODLINE_S3_SECRET_KEY", "s3cr3t"), ("BLOODLINE_PG_URL", "postgres://u:p@db.example/scion?sslmode=require"), ("BLOODLINE_TOKENS_FILE", "/run/tokens"), ("HOME", "/h")]
+        let both: Vec<(str, str)> = [("BLOODLINE_PG_URL", "x"), ("BLOODLINE_PG_URL_FILE", "/run/pg-url")]
         assert try { let _ = with_secret_files(both)?; false } catch { BadConfig { .. } => true, _ => ? }
     }
 }

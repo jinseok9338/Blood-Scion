@@ -1,7 +1,7 @@
-/// What a working copy remembers between commands, in `.scn/state.json`.
-namespace scn
+/// What a working copy remembers between commands, in `.bl/state.json`.
+namespace bl
 
-pub const STATE_DIR: str = ".scn"
+pub const STATE_DIR: str = ".bl"
 
 /// `base` is the main id the files came from; `drafts` are unlanded drafts, oldest first;
 /// `files` is the tree as of the last clone, commit or pull, sorted by path.
@@ -11,7 +11,7 @@ pub struct State {
     pub base: str
     pub drafts: Vec<str> = []
     pub files: Vec<scion.File> = []
-    /// What each file looked like on disk when scn last knew its content matched `files`.
+    /// What each file looked like on disk when bl last knew its content matched `files`.
     pub stamps: Map<str, Stamp> = Map.new()
 }
 
@@ -45,7 +45,7 @@ pub fn saved_at(dir: str) -> i64 needs { std.sys.Fs } fails { std.sys.IoError } 
     if std.sys.Fs.exists(path)? { std.sys.Fs.stat(path)?.modified.ns } else { 0 }
 }
 
-/// Why scn stopped before touching anything it should not.
+/// Why bl stopped before touching anything it should not.
 pub struct Refused {
     pub kind: Refused.Kind
     pub name: str
@@ -56,13 +56,13 @@ pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, Corrup
 
 pub fn Refused.why(e: Refused) -> str {
     match e.kind {
-        .NotAWorkingCopy => "${e.name} is not inside a scn working copy: make one with scn clone <server> <dir>",
-        .AlreadyAWorkingCopy => "${e.name} is already a scn working copy",
+        .NotAWorkingCopy => "${e.name} is not inside a bl working copy: make one with bl clone <server> <dir>",
+        .AlreadyAWorkingCopy => "${e.name} is already a bl working copy",
         .UnsafePath => "the server sent an unsafe path: ${e.name}",
         .CorruptBlob => "blob ${e.name} does not match its id",
         .NothingToCommit => "nothing changed in ${e.name}",
-        .NothingToLand => "no drafts to land in ${e.name}: run scn commit first",
-        .DraftsPending => "${e.name} has drafts that are not on main yet: run scn land, or scn rebase if it was refused",
+        .NothingToLand => "no drafts to land in ${e.name}: run bl commit first",
+        .DraftsPending => "${e.name} has drafts that are not on main yet: run bl land, or bl rebase if it was refused",
         .LocalChanges => "main changed files you changed too, commit or undo them first: ${e.name}",
         .BadListing => "the server listed files out of order at ${e.name}",
         .BadTokenName => "a token needs a name without spaces and at least one day: `${e.name}`",
@@ -71,7 +71,7 @@ pub fn Refused.why(e: Refused) -> str {
 
 priv fn state_path(dir: str) -> str { std.path.join(std.path.join(dir, STATE_DIR), "state.json") }
 
-/// The working copy holding `dir`: `dir` itself or the nearest folder above it with a `.scn`.
+/// The working copy holding `dir`: `dir` itself or the nearest folder above it with a `.bl`.
 pub fn find_root(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
     let at = std.path.normalize(dir)
     for _ in 0..64 {

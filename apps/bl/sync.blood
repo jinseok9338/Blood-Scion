@@ -1,5 +1,5 @@
-/// `scn land` and `scn pull`: put drafts on main, and bring the working copy up to main.
-namespace scn
+/// `bl land` and `bl pull`: put drafts on main, and bring the working copy up to main.
+namespace bl
 
 @derive(Eq, Show)
 pub struct Pulled {

@@ -1,4 +1,4 @@
-namespace scn
+namespace bl
 
 priv fn seed(api: scion.Api.Http.Client, path: str, text: str) needs { http.Call } fails { http.ClientError } {
     let blob = api.put_blob(std.bytes.of_str(text), .None)?
@@ -49,7 +49,7 @@ test "a path that would leave the working copy is never written" {
 
 test "a refusal from the server is shown by its reason" {
     let body = std.bytes.of_str(std.json.encode(scion.Problem { error: "conflict", why: "main changed these paths", paths: ["f", "g"] }))
-    assert server_said(409, body) == "main changed these paths: f, g (run scn rebase, fix them, then commit and land)"
+    assert server_said(409, body) == "main changed these paths: f, g (run bl rebase, fix them, then commit and land)"
     assert server_said(502, std.bytes.of_str("<html>")) == "the server answered 502"
 }
 
@@ -62,7 +62,7 @@ test "commands find the working copy from any folder inside it, and say how to m
         assert find_root("/w")? == "/w"
         std.sys.Fs.make_dir_all("/elsewhere")?
         let why = try { let _ = find_root("/elsewhere")?; "" } catch { Refused { kind, name } => Refused { kind, name }.why(), _ => ? }
-        assert why.contains("scn clone <server> <dir>")
+        assert why.contains("bl clone <server> <dir>")
     }
 }
 
@@ -115,7 +115,7 @@ test "a listing naming a path outside the working copy or a blob that is not an 
         ("ok/file.txt", id.clone(), false),
         ("../outside", id.clone(), true),
         ("/etc/passwd", id.clone(), true),
-        (".scn/state.json", id.clone(), true),
+        (".bl/state.json", id.clone(), true),
         ("a/../../b", id.clone(), true),
         ("ok.txt", "../x", true),
         ("ok.txt", "", true),
@@ -134,7 +134,7 @@ test "a listing asked for in pages of any size is the whole listing" (seed: u64,
         let api = scion.Api.Http.Client { base: "http://local" }
         for i in 0..t.pick(12) + 1 {
             let dir = t.pick(3)
-            scn.seed(api, "d$dir/f$i", "$i")?
+            bl.seed(api, "d$dir/f$i", "$i")?
         }
         let head = api.head()?
         let whole = api.list(head, .None, .None, .None)?

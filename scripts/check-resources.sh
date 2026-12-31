@@ -1,24 +1,24 @@
 #!/bin/sh
-# Lands a fixed generated history through scn, then fails if the pack, the log, the derived tree or the server's
+# Lands a fixed generated history through bl, then fails if the pack, the log, the derived tree or the server's
 # memory grew past scripts/resources.txt. Memory is checked on Linux only (/proc): peak_kb is the
 # server's peak while landing the history, index_kb what a restart on it holds beyond an empty one.
 # Usage: scripts/check-resources.sh [--update]  (--update rewrites the baseline from this run)
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 baseline="$root/scripts/resources.txt"
-commits=${SCION_RESOURCE_COMMITS:-1000}
-port=${SCION_RESOURCE_PORT:-18999}
+commits=${BLOODLINE_RESOURCE_COMMITS:-1000}
+port=${BLOODLINE_RESOURCE_PORT:-18999}
 tmp=$(mktemp -d)
 pid=""
 cleanup() { [ -n "$pid" ] && kill "$pid" 2>/dev/null; rm -rf "$tmp"; }
 trap cleanup EXIT
 
 cd "$root"
-blood build scion_server.main --release -o "$tmp/scion" >/dev/null
-blood build scn.main --release -o "$tmp/scn" >/dev/null
+blood build bloodline_server.main --release -o "$tmp/bloodline-server" >/dev/null
+blood build bl.main --release -o "$tmp/bl" >/dev/null
 
 serve() {
-  "$tmp/scion" "$tmp/repo" "$port" 2>"$tmp/server.err" &
+  "$tmp/bloodline-server" "$tmp/repo" "$port" 2>"$tmp/server.err" &
   pid=$!
   for _ in $(seq 1 200); do curl -s -o /dev/null "http://127.0.0.1:$port/health" && return; sleep 0.05; done
   echo "server did not start"; cat "$tmp/server.err"; exit 1
@@ -30,7 +30,7 @@ mkdir -p "$tmp/repo"
 serve
 empty=$(mem VmRSS)
 export USER=ci
-"$tmp/scn" clone "http://127.0.0.1:$port" "$tmp/work" >/dev/null
+"$tmp/bl" clone "http://127.0.0.1:$port" "$tmp/work" >/dev/null
 cd "$tmp/work"
 mkdir -p src
 awk 'BEGIN { for (i = 0; i < 1500; i++) printf "dep-%04d@%d.%d.%d integrity sha512-%08x%08x\n", i, i % 9, i % 31, i % 17, i * 2654435761 % 4294967296, i * 40503 % 4294967296 }' > deps.lock
@@ -42,8 +42,8 @@ while [ "$n" -lt "$commits" ]; do
     awk -v n="$n" '{ if (NR == (n * 13) % 80 + 1) print "edited by commit " n; else print }' "src/m$k.txt" > src/next && mv src/next "src/m$k.txt"
   done
   [ $((n % 25)) -eq 0 ] && echo "added by commit $n" > "src/new$n.txt"
-  "$tmp/scn" commit -m "change $n" >/dev/null
-  "$tmp/scn" land >/dev/null
+  "$tmp/bl" commit -m "change $n" >/dev/null
+  "$tmp/bl" land >/dev/null
   n=$((n + 1))
 done
 cd "$root"

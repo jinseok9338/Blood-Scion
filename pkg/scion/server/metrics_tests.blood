@@ -8,18 +8,18 @@ test "metrics count each route and status apart and bucket their times in second
     c.add("/land/{id}", 200, 3_000_000_000)
     let lines: Vec<str> = [l.clone() for l in c.text().split("\n") if l.contains("status=\"200\"")]
     assert lines == [
-        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.001\"} 0",
-        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.005\"} 1",
-        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.025\"} 1",
-        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.1\"} 1",
-        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.5\"} 1",
-        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"2.5\"} 1",
-        "scion_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"+Inf\"} 2",
-        "scion_request_seconds_sum{route=\"/land/{id}\",status=\"200\"} 3.002000000",
-        "scion_request_seconds_count{route=\"/land/{id}\",status=\"200\"} 2",
+        "bloodline_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.001\"} 0",
+        "bloodline_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.005\"} 1",
+        "bloodline_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.025\"} 1",
+        "bloodline_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.1\"} 1",
+        "bloodline_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"0.5\"} 1",
+        "bloodline_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"2.5\"} 1",
+        "bloodline_request_seconds_bucket{route=\"/land/{id}\",status=\"200\",le=\"+Inf\"} 2",
+        "bloodline_request_seconds_sum{route=\"/land/{id}\",status=\"200\"} 3.002000000",
+        "bloodline_request_seconds_count{route=\"/land/{id}\",status=\"200\"} 2",
     ]
-    assert c.text().contains("scion_request_seconds_count{route=\"/land/{id}\",status=\"409\"} 2\n")
-    assert c.text().contains("scion_request_seconds_bucket{route=\"/land/{id}\",status=\"409\",le=\"0.001\"} 1\n")
+    assert c.text().contains("bloodline_request_seconds_count{route=\"/land/{id}\",status=\"409\"} 2\n")
+    assert c.text().contains("bloodline_request_seconds_bucket{route=\"/land/{id}\",status=\"409\",le=\"0.001\"} 1\n")
 }
 
 test "random requests are each counted once, under their route and status, in every bucket they fit" (seed: u64, mut t: std.Tape) {
@@ -44,7 +44,7 @@ test "random requests are each counted once, under their route and status, in ev
         total += tally.count
     }
     assert total == seen.len()
-    assert c.text().split("\n").filter { l => l.starts_with("scion_request_seconds_count") }.len() == c.tallies.len()
+    assert c.text().split("\n").filter { l => l.starts_with("bloodline_request_seconds_count") }.len() == c.tallies.len()
 }
 
 test "every answered request is one log line and counted for /metrics, which needs a token like any read" {
@@ -65,9 +65,9 @@ test "every answered request is one log line and counted for /metrics, which nee
             assert m.status == 200
             let text = std.bytes.to_str(m.body)?
             for want in [
-                "scion_request_seconds_count{route=\"/land/{id}\",status=\"200\"} 1\n",
-                "scion_request_seconds_count{route=\"/land/{id}\",status=\"409\"} 1\n",
-                "scion_request_seconds_count{route=\"/metrics\",status=\"401\"} 1\n",
+                "bloodline_request_seconds_count{route=\"/land/{id}\",status=\"200\"} 1\n",
+                "bloodline_request_seconds_count{route=\"/land/{id}\",status=\"409\"} 1\n",
+                "bloodline_request_seconds_count{route=\"/metrics\",status=\"401\"} 1\n",
             ] { assert text.contains(want) }
             assert !text.contains(mine) && !text.contains("scrape")
         }
