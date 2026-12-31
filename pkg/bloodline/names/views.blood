@@ -67,9 +67,16 @@ pub fn Moved.line(m: Moved) -> MoveLine { MoveLine { pos: m.pos, from: m.from, b
 /// annotated tag object when it has a note, else `commit`, as a lightweight tag names it.
 /// `Invalid` only for a tag [[Names.check]] refuses.
 pub fn git_tag_oid(t: Tagged, commit: bloodline.git.Oid) -> bloodline.git.Oid fails { Invalid } {
-    let .Some(n) = t.note else { return commit }
+    let .Some(body) = git_tag_body(t, commit)? else { return commit }
+    bloodline.git.Oid.of(.Tag, body)
+}
+
+/// The body of the annotated tag object tag `t` mirrors as when its position's commit is
+/// `commit`; `.None` for a tag without a note, which git names as the commit itself.
+pub fn git_tag_body(t: Tagged, commit: bloodline.git.Oid) -> Option<Vec<u8>> fails { Invalid } {
+    let .Some(n) = t.note else { return .None }
     let tag = bloodline.git.Tag { object: commit, kind: .Commit, name: t.name.clone(), tagger: git_person(n.tagger.name, git_secs(n.tagger.time, n.tagger.signed_time), n.tagger.tz), message: n.message.clone() }
-    bloodline.git.Oid.of(.Tag, tag.body()?)
+    .Some(tag.body()?)
 }
 
 /// Tag `t` as the API answers it, its git id from the mirror `m`. A tag reads see names a

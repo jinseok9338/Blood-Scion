@@ -1,0 +1,184 @@
+/// A fetch's pack, sent in steps so no step holds more than [[SEND_STEP]] bytes of it: what it
+/// holds is listed and counted first, as a pack's head names its object count, then each step
+/// compresses the next objects onto sideband 1 and the last adds the pack's SHA-1.
+namespace bloodline
+
+/// Pack bytes one step gathers before it frames them on sideband 1.
+pub const SEND_STEP: u64 = 131_072
+
+/// A Bloodline blob id as its 32 bytes, so a long list of blobs stays small.
+@derive(Copy, Eq, Show)
+pub struct BlobKey {
+    priv raw: [u8; 32]
+}
+
+pub fn BlobKey.of(id: str) -> BlobKey requires is_id(id) {
+    let raw: [u8; 32] = [0; 32]
+    for i in 0..32u64 { raw[i] = (hex_value(id.byte(2 * i)) * 16 + hex_value(id.byte(2 * i + 1))).to_u8() }
+    BlobKey { raw }
+}
+
+priv fn hex_value(c: u8) -> u64 { if c <= '9' { c.to_u64() - 48 } else { c.to_u64() - 87 } }
+
+pub fn BlobKey.id(k: BlobKey) -> str ensures { r => is_id(r) } {
+    let out = ""
+    std.enc.push_hex(mut out, k.raw, 32)
+    out
+}
+
+priv fn BlobKey.before(a: BlobKey, b: BlobKey) -> bool {
+    for i in 0..32u64 { if a.raw[i] != b.raw[i] { return a.raw[i] < b.raw[i] } }
+    false
+}
+
+/// What a pack send does next: the answer's start, the mirror's objects in a range of its file,
+/// listed trees and commits, blobs, annotated tags, the closing sum, or nothing.
+@derive(Copy, Eq, Show)
+pub enum SendStage { Head, Range, Stored, Blobs, Tags, Sum, Done }
+
+/// A pack being sent: the answer's start, where it is, the objects left, how many the head counts
+/// and how many went, and the SHA-1 of the pack so far.
+pub struct PackSend {
+    priv head: Vec<u8>
+    priv stage: SendStage = .Head
+    priv at: u64 = 0
+    priv end: u64 = 0
+    priv i: u64 = 0
+    priv stored: Vec<bloodline.git.Oid> = []
+    priv blobs: Vec<BlobKey> = []
+    priv tags: Vec<Vec<u8>> = []
+    priv count: u64 = 0
+    priv sent: u64 = 0
+    priv sha: std.crypto.Sha1
+}
+
+/// How many objects the pack's head counts.
+pub fn PackSend.count(s: PackSend) -> u64 { s.count }
+
+/// The send of the pack plan `p` makes, from mirror `m` holding its last position, with the
+/// annotated tag objects `tags`, after the answer's start `head`.
+pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8>>, move head: Vec<u8>) -> PackSend needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires p.to >= 1 && p.to <= m.len() ensures { s => s.count() >= s.end_count() } {
+    let s = PackSend { head: move head, tags: move tags, sha: std.crypto.Sha1.new() }
+    let seen: Set<bloodline.git.Oid> = Set.new()
+    let first = p.first()
+    let snapshot = p.sends is .Snapshot { .. }
+    if p.sends is .Since { from } && from < p.to {
+        s.at = if from == 0 { GIT_HEAD } else { m.store.end_of(m.commit(from)?)? ?? fail Broken { kind: .CorruptDerived, at: from, detail: "the mirror lost a commit" } }
+        s.end = m.store.end_of(m.commit(p.to)?)? ?? fail Broken { kind: .CorruptDerived, at: p.to, detail: "the mirror lost a commit" }
+    }
+    let ranged = s.at < s.end
+    for pos in first..p.to + 1 {
+        let whole = snapshot && pos == first
+        if !ranged {
+            let was: Option<bloodline.git.Oid> = if whole || pos == 1 { .None } else { .Some(m.tree(pos - 1)?) }
+            m.new_trees(was, m.tree(pos)?, mut seen, mut s.stored)?
+            s.stored.push(m.commit(pos)?)
+        }
+        if whole { r.listed_blobs(pos, mut s.blobs)? } else { r.changed_blobs(pos, mut s.blobs)? }
+    }
+    sort_unique(mut s.blobs)
+    s.count = s.stored.len() + s.blobs.len() + s.tags.len() + if ranged { m.store.count_records(s.at, s.end)? } else { 0 }
+    s
+}
+
+/// The objects the head counts that lie outside the range of the mirror's file.
+priv fn PackSend.end_count(s: PackSend) -> u64 { s.stored.len() + s.blobs.len() + s.tags.len() }
+
+/// Sorts `keys` and drops repeats.
+priv fn sort_unique(mut keys: Vec<BlobKey>) {
+    keys.sort_by { a, b => if a.before(b) { .Less } else if b.before(a) { .Greater } else { .Equal } }
+    let w: u64 = 0
+    for i in 0..keys.len() {
+        if w == 0 || keys[w - 1] != keys[i] {
+            keys[w] = keys[i]
+            w += 1
+        }
+    }
+    keys.truncate(w)
+}
+
+/// Adds to `out` the blob each change at main position `pos` puts, but none a gitlink names or
+/// that is redacted, as the mirror's trees leave those out.
+priv fn Repo.changed_blobs(r: Repo, pos: u64, mut out: Vec<BlobKey>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let set = r.state.with { mut s => read_set(r.log, s.index.main_ids.place(pos)?)? }
+    for ch in set.changes {
+        if ch.blob.is_empty() || ch.kind is .Some(.Gitlink { .. }) { continue }
+        if !is_id(ch.blob) { fail Broken { kind: .CorruptLog, at: pos, detail: "a main changeset names blob ${ch.blob}" } }
+        if !r.redacted(ch.blob)? { out.push(BlobKey.of(ch.blob)) }
+    }
+}
+
+/// Adds to `out` the blob of every file main holds at position `pos`, but none redacted.
+priv fn Repo.listed_blobs(r: Repo, pos: u64, mut out: Vec<BlobKey>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let rev = r.state.with { mut s => s.index.main_ids.id(pos)? }
+    let after = ""
+    loop {
+        let page = r.list_page(rev, "", after, LIST_PAGE) catch { Missing { .. } => fail Broken { kind: .CorruptDerived, at: pos, detail: "main lost a position" }, _ => ? }
+        for f in page {
+            if f.gitlink.is_empty() && is_id(f.blob) && !r.redacted(f.blob)? { out.push(BlobKey.of(f.blob)) }
+        }
+        if page.len() < LIST_PAGE { return }
+        after = page[page.len() - 1].path.clone()
+    }
+}
+
+/// Adds the next part of the answer to `out`: its start and the pack's head, about
+/// [[SEND_STEP]] bytes of objects, or the pack's sum and the closing flush. True once the answer
+/// is whole. A pack whose objects do not come to the count its head gave is broken, not sent.
+pub fn Repo.send_step(r: Repo, m: GitMirror, mut s: PackSend, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } ensures { done => done == (s.stage == .Done) } {
+    let pack = std.bytes.Bytes.with_capacity(SEND_STEP + 64)
+    match s.stage {
+        .Done => return true,
+        .Head => {
+            out.push_bytes(s.head)
+            pack.push_bytes(bloodline.git.pack_head(s.count))
+            s.stage = if s.at < s.end { .Range } else { .Stored }
+        },
+        .Sum => {
+            if s.sent != s.count { fail Broken { kind: .CorruptDerived, at: s.sent, detail: "a pack would not hold the objects its head counts" } }
+            bloodline.git.push_band(mut out, 1, s.sha.finish())
+            bloodline.git.push_flush(mut out)
+            s.stage = .Done
+            return true
+        },
+        _ => (),
+    }
+    while pack.len() < SEND_STEP && s.stage != .Sum { r.send_object(m, mut s, mut pack)? }
+    s.sha.update(pack.view_of())
+    bloodline.git.push_band(mut out, 1, pack.view_of())
+    false
+}
+
+/// Adds the next objects of `s` to `pack`, or moves `s` to its next stage when its list is done.
+priv fn Repo.send_object(r: Repo, m: GitMirror, mut s: PackSend, mut pack: std.bytes.Bytes) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
+    let more = match s.stage { .Range => s.at < s.end, .Stored => s.i < s.stored.len(), .Blobs => s.i < s.blobs.len(), .Tags => s.i < s.tags.len(), _ => false }
+    if !more {
+        s.i = 0
+        s.stage = match s.stage { .Range => .Stored, .Stored => .Blobs, .Blobs => .Tags, _ => .Sum }
+        return
+    }
+    match s.stage {
+        .Range => {
+            let (objects, next) = m.store.records(s.at, s.end, SEND_STEP)?
+            for (k, _, body) in objects { s.add(mut pack, k, body) }
+            s.at = next
+        },
+        .Stored => {
+            let id = s.stored[s.i]
+            let .Some((k, body)) = m.store.get(id)? else { fail Broken { kind: .CorruptDerived, detail: "git object ${id.hex()} is not stored" } }
+            s.add(mut pack, k, body)
+        },
+        .Blobs => {
+            let id = s.blobs[s.i].id()
+            let body = r.get_blob(id) catch { Invalid { .. } | Missing { .. } => fail Damaged { id: id.clone(), at: "a blob main holds is in no store" }, _ => ? }
+            s.add(mut pack, .Blob, body)
+        },
+        _ => s.add(mut pack, .Tag, s.tags[s.i]),
+    }
+    if s.stage != .Range { s.i += 1 }
+}
+
+priv fn PackSend.add(mut s: PackSend, mut pack: std.bytes.Bytes, k: bloodline.git.Kind, body: [u8]) {
+    pack.push_bytes(bloodline.git.pack_entry(k, body))
+    s.sent += 1
+}
