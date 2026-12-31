@@ -1,0 +1,104 @@
+namespace bl
+
+@derive(Copy, Eq, Show)
+priv enum SAct { Commit, Amend, Submit, Land }
+
+/// The local stack as the model sees it: whether each draft, oldest first, is submitted, how
+/// many different drafts the server was sent, and how many drafts landed on main.
+@derive(Eq, Hash, Show)
+priv struct SState {
+    sent: Vec<bool>
+    uploads: u64
+    landed: u64
+}
+
+/// Commit stacks a local draft. Amend makes the top one local again. Submit sends each local
+/// draft once. Land sends what is left, lands the whole stack and empties it.
+@derive(Copy)
+priv struct StackModel {
+    max_drafts: u64
+}
+
+impl verify.Model<SState, SAct> for StackModel {
+    fn init(m: Self, mut out: Vec<SState>) { out.push(SState { sent: [], uploads: 0, landed: 0 }) }
+    fn actions(m: Self, s: SState, mut out: Vec<SAct>) {
+        if s.sent.len() < m.max_drafts { out.push(SAct.Commit) }
+        if !s.sent.is_empty() {
+            out.push(SAct.Amend)
+            out.push(SAct.Submit)
+            out.push(SAct.Land)
+        }
+    }
+    fn step(m: Self, s: SState, a: SAct) -> Option<SState> {
+        let next = s.clone()
+        match a {
+            SAct.Commit => next.sent.push(false),
+            SAct.Amend => { next.sent[next.sent.len() - 1] = false },
+            SAct.Submit | SAct.Land => {
+                for i in 0..next.sent.len() {
+                    if !next.sent[i] { next.uploads += 1 }
+                    next.sent[i] = true
+                }
+                if a == SAct.Land {
+                    next.landed += next.sent.len()
+                    next.sent = []
+                }
+            },
+        }
+        .Some(next)
+    }
+}
+
+/// Drives a working copy against a server through `acts` and asserts after each one that it
+/// reads as the model's state, and that main holds what the last landing wrote.
+priv fn stack_follows(m: StackModel, acts: [SAct])
+    needs { http.Call, std.sys.Fs, std.test.Asserts }
+    fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused, bloodline.Invalid }
+{
+    let api = bloodline.Api.Http.Client { base: "http://local" }
+    seed(api, "f", "0")?
+    clone(api, "/w")?
+    let want: Vec<SState> = []
+    verify.Model.init(m, mut want)
+    let s = want[0].clone()
+    let ids: Set<str> = Set.new()
+    let landed: u64 = 0
+    let last = ""
+    for n in 0..acts.len() {
+        let a = acts[n]
+        if a == SAct.Commit || a == SAct.Amend {
+            last = "v$n"
+            write("/w/f", last)?
+        }
+        match a {
+            SAct.Commit => { let _ = commit("/w", "c$n", "ada", n)? },
+            SAct.Amend => { let _ = amend("/w", "a$n", "ada", n)? },
+            SAct.Submit => { for d in submit("/w")? { let _ = ids.insert(d.sent.clone()) } },
+            SAct.Land => {
+                let (l, _) = land("/w")?
+                for x in l.landed { let _ = ids.insert(x.draft.clone()) }
+                landed += l.landed.len()
+                assert api.get_blob(api.file("main", "f")?.blob)? == std.bytes.of_str(last)
+            },
+        }
+        s = verify.Model.step(m, s, a) ?? s
+        let got = SState { sent: [!d.sent.is_empty() for d in load_state("/w")?.drafts], uploads: ids.len(), landed }
+        assert got == s
+    }
+}
+
+test "random runs of commit, amend, submit and land send each draft version once and land what the model lands" (seed: u64, mut t: std.Tape) {
+    let m = StackModel { max_drafts: 4 }
+    let s = SState { sent: [], uploads: 0, landed: 0 }
+    let acts: Vec<SAct> = []
+    for _ in 0..40 {
+        let options: Vec<SAct> = []
+        verify.Model.actions(m, s, mut options)
+        let a = options[t.pick(options.len())]
+        acts.push(a)
+        s = verify.Model.step(m, s, a) ?? s
+    }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        stack_follows(m, acts)?
+    }
+}
