@@ -146,7 +146,6 @@ test "a counting tree grown under its inner nodes keeps every child and counts e
         let names = ["k${100 + i}" for i in 0u64..40]
         let one = d.tally(0, [Edit { pos: 1, change: Change { path: n.clone(), blob: "1" } } for n in names])?
         let two = d.tally(one, [Edit { pos: 2, change: Change { path: names[20].clone() } }, Edit { pos: 2, change: Change { path: names[3].clone(), blob: "1" } }])?
-        assert d.live_in(two, "", "z")? == 39 && d.live_in(one, "", "z")? == 40
-        assert d.live_in(two, names[3], "${names[3]}\u{0}")? == 1 && d.live_in(two, names[20], "${names[20]}\u{0}")? == 0
+        assert d.live_in(two, "", "z")? == 39 && d.live_in(one, "", "z")? == 40 && d.live_in(two, names[3], "${names[3]}\u{0}")? == 1 && d.live_in(two, names[20], "${names[20]}\u{0}")? == 0
     }
 }

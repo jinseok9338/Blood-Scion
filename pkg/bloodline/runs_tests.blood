@@ -2,13 +2,22 @@ namespace bloodline
 
 /// The levels of the runs the cover at `top` names, oldest first.
 priv fn levels_of(mut d: Derived, top: u64) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    match d.get(top)? {
-        .Cover { levels, .. } => levels,
-        _ => [99],
-    }
+    if d.get(top)? is .Cover { levels, .. } { levels } else { [99] }
 }
 
 priv fn put_at(pos: u64, path: str) -> Edit { Edit { pos, change: Change { path: path.clone(), blob: hex_id(std.bytes.of_str("$pos $path")) } } }
+
+/// Every file under "d" in the cover at `top`, read in pages of `limit`; a page longer than
+/// `limit` reads as no files.
+priv fn paged(mut d: Derived, top: u64, limit: u64) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let out: Vec<File> = []
+    loop {
+        let page = d.list(top, "d", if out.is_empty() { "" } else { out[out.len() - 1].path.clone() }, limit)?
+        if page.len() > limit { return [] }
+        if page.is_empty() { return out }
+        out.append_move(page)
+    }
+}
 
 test "runs of one level merge into one run a level up, and every older cover reads as it did" {
     provide { std.sys.MemFs } {
@@ -46,18 +55,7 @@ test "a listing in pages over runs of several levels gives each live path once, 
         for pos in 1u64..20 { top = d.grow(top, [put_at(pos, "d/f${1000 + (pos * 37) % 41}"), put_at(pos, "d/g${1000 + pos}")])? }
         let all = d.list(top, "d", "", std.u64.MAX)?
         assert all.len() == 19 + 19
-        for limit in [1u64, 3, 16, 17, 20, 37] {
-            let paged: Vec<File> = []
-            let after = ""
-            loop {
-                let page = d.list(top, "d", after, limit)?
-                assert page.len() <= limit
-                if page.is_empty() { break }
-                after = page[page.len() - 1].path.clone()
-                paged.append_move(page)
-            }
-            assert paged == all
-        }
+        for limit in [1u64, 3, 16, 17, 20, 37] { assert paged(mut d, top, limit)? == all }
         assert d.under(top, "d")? == 38 && d.under(top, "e")? == 0
     }
 }
@@ -88,17 +86,6 @@ test "a listing past pages of deleted paths still gives every live path once, in
         }
         top = d.grow(top, dead)?
         let all = d.list(top, "d", "", std.u64.MAX)?
-        assert all.len() == MERGE_RUNS * 7
-        for limit in [1u64, 2, 5, 10] {
-            let paged: Vec<File> = []
-            let after = ""
-            loop {
-                let page = d.list(top, "d", after, limit)?
-                if page.is_empty() { break }
-                after = page[page.len() - 1].path.clone()
-                paged.append_move(page)
-            }
-            assert paged == all
-        }
+        for limit in [1u64, 2, 5, 10] { assert all.len() == MERGE_RUNS * 7 && paged(mut d, top, limit)? == all }
     }
 }
