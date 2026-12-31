@@ -7,16 +7,16 @@ pub struct Pulled {
     pub deleted: Vec<str>
 }
 
-/// Lands the top draft with its stack, forgets the drafts, then pulls main.
+/// Submits the drafts not sent yet, lands the top one with its stack, forgets the drafts, then pulls main.
 pub fn land(dir: str) -> (bloodline.Landed, Pulled)
     needs { http.Call, std.sys.Fs }
     fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
 {
+    if load_state(dir)?.drafts.is_empty() { fail Refused { kind: .NothingToLand, name: dir.clone() } }
+    let _ = submit(dir)?
     let s = load_state(dir)?
-    if s.drafts.is_empty() { fail Refused { kind: .NothingToLand, name: dir.clone() } }
-    let landed = bloodline.Api.Http.Client { base: s.server.clone() }.land(s.drafts[s.drafts.len() - 1], .None)?
-    s.drafts = []
-    s.save(dir)?
+    let landed = bloodline.Api.Http.Client { base: s.server.clone() }.land(s.drafts[s.drafts.len() - 1].sent, .None)?
+    s.forget_drafts(dir)?
     (landed, pull(dir)?)
 }
 

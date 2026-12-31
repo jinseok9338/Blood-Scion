@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "bloodline", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "bloodline.held", caps: [.Fs] }
+        Dep { name: "bloodline.kept", caps: [.Fs] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "bloodline.server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
     ]

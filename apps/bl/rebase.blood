@@ -71,8 +71,7 @@ pub fn rebase(dir: str) -> Rebased
     out.deleted.sort()
     out.conflicts.sort()
     s.base = head
-    s.drafts = []
     s.files = head_files
-    s.save(dir)?
+    s.forget_drafts(dir)?
     out
 }

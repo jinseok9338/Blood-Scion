@@ -1,4 +1,4 @@
-/// `bl status` and `bl commit`: what changed since the last sync, and recording it as a draft.
+/// `bl status` and `bl commit`: what changed since the last sync, and recording it as a local draft.
 namespace bl
 
 @derive(Copy, Eq, Show)
@@ -63,19 +63,22 @@ pub fn status(dir: str) -> Vec<Diff> needs { std.sys.Fs } fails { std.sys.IoErro
     out
 }
 
-/// Uploads what changed and records it as a draft on top of the last draft, or of `base`.
+/// Records what changed as a local draft on top of the last draft, or of `base`, without the
+/// server. The changed files' bytes are kept in `.bl/blobs` before the state names the draft.
 pub fn commit(dir: str, message: str, author: str, time: u64) -> str
-    needs { http.Call, std.sys.Fs }
-    fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, Refused, bloodline.Invalid }
 {
     let s = load_state(dir)?
     let diffs = diff(dir, mut s)?
     if diffs.is_empty() { fail Refused { kind: .NothingToCommit, name: dir.clone() } }
-    let api = bloodline.Api.Http.Client { base: s.server.clone() }
     let tree: Map<str, bloodline.File> = Map.new()
     for f in s.files { tree.insert(f.path.clone(), f.clone()) }
     let changes: Vec<bloodline.Change> = []
+    let was: Vec<bloodline.File> = []
+    let kept: Vec<bloodline.kept.Kept> = []
     for d in diffs {
+        if tree.get_view(d.path) is .Some(old) { was.push(old.to_owned()) }
         if d.kind == .Deleted {
             changes.push(bloodline.Change { path: d.path.clone() })
             tree.remove(d.path)
@@ -83,17 +86,17 @@ pub fn commit(dir: str, message: str, author: str, time: u64) -> str
         } else {
             let full = std.path.join(dir, d.path)
             let seen = Stamp.of(std.sys.Fs.stat(full)?)
-            let base: Option<str> = if tree.get_view(d.path) is .Some(old) { .Some(old.blob.clone()) } else { .None }
-            let blob = bloodline.send_blob(api, std.sys.Fs.read(full)?, base)?
-            let exec = seen.exec
+            let k = bloodline.kept.keep(blobs_dir(dir), std.sys.Fs.read(full)?)?
+            let blob = k.id()
+            kept.push(k)
             s.stamps.insert(d.path.clone(), seen)
-            changes.push(bloodline.Change { path: d.path.clone(), blob: blob.clone(), exec })
-            tree.insert(d.path.clone(), bloodline.File { path: d.path.clone(), blob, exec })
+            changes.push(bloodline.Change { path: d.path.clone(), blob: blob.clone(), exec: seen.exec })
+            tree.insert(d.path.clone(), bloodline.File { path: d.path.clone(), blob, exec: seen.exec })
         }
     }
-    let parent = if s.drafts.is_empty() { s.base.clone() } else { s.drafts[s.drafts.len() - 1].clone() }
-    let id = api.commit(bloodline.Changeset { parent, author: author.clone(), message: message.clone(), time, changes }, .None)?
-    s.drafts.push(id.clone())
+    let set = bloodline.Changeset { parent: s.top(), author: author.clone(), message: message.clone(), time, changes }
+    set.check()?
+    let id = s.stack(move set, move was, kept)
     s.files = [f.clone() for f in tree.values_view()]
     s.files.sort_by { a, b => a.path.cmp(b.path) }
     s.save(dir)?
