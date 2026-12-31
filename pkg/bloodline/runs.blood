@@ -1,8 +1,6 @@
-/// The derived path tree as runs. Each root's batch of main positions writes one run: the paths it
-/// changed, sorted, each with twice the offset of its newest version plus one when it is a live
-/// file there, in nodes of at most [[NODE_FANOUT]]. [[MERGE_RUNS]] runs of one level merge into one
-/// run a level up that keeps each path's newest value. A root names the runs it reads in a cover
-/// node, oldest first. No run is rewritten, so every root reads as it did when it was made.
+/// The derived path tree as runs: each root's batch writes one sorted run of the paths it changed,
+/// each holding twice its newest version's offset plus one when live; [[MERGE_RUNS]] runs of a
+/// level merge into one a level up. A root's cover node names its runs; none is ever rewritten.
 namespace bloodline
 
 /// Runs of one level a cover holds before they merge into one run a level up.
@@ -28,12 +26,7 @@ priv fn cover_at(mut d: Derived, top: u64) -> RunSet needs { std.sys.Fs } fails 
     }
 }
 
-priv fn below(key: str, hi: Option<str>) -> bool {
-    match hi {
-        .Some(h) => key < h,
-        .None => true,
-    }
-}
+priv fn below(key: str, hi: Option<str>) -> bool { if hi is .Some(h) { key < h } else { true } }
 
 /// The value `path` holds in the newest of `runs` that names it.
 priv fn newest_in(mut d: Derived, runs: [u64], path: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
@@ -43,13 +36,6 @@ priv fn newest_in(mut d: Derived, runs: [u64], path: str) -> Option<u64> needs {
         if val_in(mut d, runs[i], path)? is .Some(v) { return .Some(v) }
     }
     .None
-}
-
-/// The value `path` holds in the cover at `top`: twice its newest version's offset, plus one when
-/// it is a live file there.
-pub fn Derived.newest(mut d: Derived, top: u64, path: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let c = cover_at(mut d, top)?
-    newest_in(mut d, c.runs, path)?
 }
 
 /// How many live files lie under the directory `name` in the cover at `top`.

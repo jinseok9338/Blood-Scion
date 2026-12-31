@@ -58,7 +58,8 @@ priv fn val_in(mut d: Derived, top: u64, path: str) -> Option<u64> needs { std.s
 /// The newest version of `path` in the runs of the cover at `top`; `.None` when no change named
 /// the path.
 pub fn Derived.find(mut d: Derived, top: u64, path: str) -> Option<Version> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    match d.newest(top, path)? {
+    let c = cover_at(mut d, top)?
+    match newest_in(mut d, c.runs, path)? {
         .Some(val) => .Some(version_node(mut d, val / 2)?),
         .None => .None,
     }
