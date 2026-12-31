@@ -61,3 +61,41 @@ pub fn imported_set(r: bloodline.git.Read, sha: str, parent: str, move changes: 
     set.check() catch { bloodline.Invalid { kind, paths } => fail NotImported { kind: .Unfit, commit: sha.clone(), detail: "${bloodline.Invalid { kind, paths: paths.clone() }.problem().why} ${std.text.join(paths, ", ")}".trim().clone() } }
     set
 }
+
+/// Where the header lines after `tree` and `parent` of commit body `body` start, and where the
+/// empty line after them is; `.None` when the body does not start with a tree line or has no empty line.
+priv fn header_span(body: [u8]) -> Option<(u64, u64)> {
+    let at: u64 = 0
+    for word in ["tree ", "parent "] {
+        while body.len() >= at + word.len() + 41 && body[at..at + word.len()] == std.bytes.of_str(word) && body[at + word.len() + 40] == '\n' {
+            at += word.len() + 41
+            if word == "tree " { break }
+        }
+        if at == 0 { return .None }
+    }
+    let i = at
+    while i + 1 < body.len() {
+        if body[i] == '\n' && body[i + 1] == '\n' { return .Some((at, i + 1)) }
+        i += 1
+    }
+    .None
+}
+
+/// `set`, made from commit `sha` with at most one parent whose body is `body`, keeping the bytes of
+/// its header lines as `raw_headers` when the mirror would not write them again from `set`, such as
+/// an author that is not UTF-8, when git fsck takes them ([[bloodline.fits_raw_headers]]) and the
+/// mirror would write the commit byte for byte from them. Unfit when the changeset is then refused.
+pub fn keep_header_bytes(move set: bloodline.Changeset, r: bloodline.git.Read, body: [u8], sha: str) -> bloodline.Changeset fails { NotImported } {
+    if r.commit.parents.len() > 1 { return set }
+    let parent: Option<bloodline.git.Oid> = if r.commit.parents.is_empty() { .None } else { .Some(r.commit.parents[0]) }
+    if bloodline.git_commit_body(set, r.commit.tree, parent) == body { return set }
+    let .Some((from, to)) = header_span(body) else { return set }
+    if !bloodline.fits_raw_headers(body[from..to]) { return set }
+    let .Some(g) = set.git.clone() else { return set }
+    let hex = ""
+    std.enc.push_hex(mut hex, body[from..to], to - from)
+    let kept = bloodline.Changeset { git: .Some(bloodline.GitOrigin { raw_headers: hex, ..g }), ..set.clone() }
+    if bloodline.git_commit_body(kept, r.commit.tree, parent) != body { return set }
+    kept.check() catch { bloodline.Invalid { kind, paths } => fail NotImported { kind: .Unfit, commit: sha.clone(), detail: "${bloodline.Invalid { kind, paths: paths.clone() }.problem().why}" } }
+    kept
+}

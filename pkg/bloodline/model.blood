@@ -28,24 +28,6 @@ pub struct Committer {
     @std.Json(omit_empty) pub signed_time: Option<i64> = .None
 }
 
-/// A header of a git commit that Bloodline does not model, such as `gpgsig`, kept verbatim.
-@derive(std.Json, Eq, Show)
-pub struct GitHeader {
-    pub name: str
-    pub value: str
-}
-
-/// The git commit an imported changeset was made from: its SHA-1, the parents dropped when its
-/// history was made a line, and its other headers in their order. `raw_message` is set only when
-/// the commit message was not UTF-8: its bytes in lowercase hex, `message` then shows it readably.
-@derive(std.Json, Eq, Show)
-pub struct GitOrigin {
-    pub sha: str
-    @std.Json(omit_empty) pub dropped: Vec<str> = []
-    @std.Json(omit_empty) pub headers: Vec<GitHeader> = []
-    @std.Json(omit_empty) pub raw_message: str = ""
-}
-
 /// Only the files that differ from `parent`, at least one unless imported from git, where a commit
 /// may change nothing. `parent` is "" for the empty root.
 /// `origin` is the draft a main changeset was rebased from. `author_tz` is the author's time zone
@@ -144,7 +126,7 @@ priv fn Change.mode(ch: Change) -> str ensures { r => ch.kind is .Some(_) || (r.
 pub fn Changeset.is_plain(c: Changeset) -> bool { c.author_tz.is_empty() && c.committer is .None && c.git is .None && c.signed_time is .None }
 
 /// After the changes: the author zone, then the committer and the git origin, each `0` when
-/// unset or `1` and its fields, lists after their length. Only when a time is before 1970 do
+/// unset or `1` and its fields, lists after their length, and `h` and `raw_headers` when set. Only when a time is before 1970 do
 /// `t` and the author's and committer's signed times follow, empty where unset.
 priv fn push_git_fields(mut out: str, c: Changeset) {
     push_field(mut out, c.author_tz)
@@ -170,6 +152,7 @@ priv fn push_git_fields(mut out: str, c: Changeset) {
                 push_field(mut out, h.value)
             }
             push_field(mut out, g.raw_message)
+            if !g.raw_headers.is_empty() { for field in ["h", g.raw_headers.clone()] { push_field(mut out, field) } }
         },
     }
     let committed: Option<i64> = if c.committer is .Some(k) { k.signed_time } else { .None }
@@ -184,7 +167,7 @@ pub fn is_id(s: str) -> bool { s.len() == 64 && is_lower_hex(s) }
 /// Whether `s` is a git object name: SHA-1 in 40 lowercase hex.
 pub fn is_git_sha(s: str) -> bool { s.len() == 40 && is_lower_hex(s) }
 
-priv fn is_lower_hex(s: str) -> bool {
+pub fn is_lower_hex(s: str) -> bool {
     for i in 0..s.len() {
         let c = s.byte(i)
         if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
@@ -259,13 +242,6 @@ priv fn fits_zone(tz: str) -> bool {
     true
 }
 
-/// A header git writes itself, so an imported one may not repeat it, or one git could not read.
-priv fn is_header_name(name: str) -> bool {
-    if name.is_empty() || name.len() > 64 || name == "tree" || name == "parent" || name == "author" || name == "committer" { return false }
-    for i in 0..name.len() { if name.byte(i) <= 32 || name.byte(i) >= 127 { return false } }
-    true
-}
-
 /// Whether `k` names someone as [[is_name]] allows, in a zone as `author_tz` is written, with a
 /// signed time only before 1970.
 pub fn Committer.fits(k: Committer) -> bool { is_name(k.name) && fits_zone(k.tz) && fits_signed(k.time, k.signed_time) }
@@ -282,13 +258,5 @@ priv fn Changeset.check_git(c: Changeset) fails { Invalid } {
         if !fits_zone(k.tz) { fail Invalid { kind: .BadZone } }
     }
     let .Some(g) = c.git else { return }
-    if !is_git_sha(g.sha) || g.dropped.len() > MAX_DROPPED { fail Invalid { kind: .BadGitOrigin } }
-    for p in g.dropped { if !is_git_sha(p) { fail Invalid { kind: .BadGitOrigin } } }
-    let size: u64 = 0
-    for h in g.headers {
-        if !is_header_name(h.name) { fail Invalid { kind: .BadGitOrigin } }
-        size += h.name.len() + h.value.len()
-    }
-    if size > MAX_HEADERS { fail Invalid { kind: .BadGitOrigin } }
-    if g.raw_message.len() % 2 == 1 || g.raw_message.len() > 2 * MAX_MESSAGE || !is_lower_hex(g.raw_message) { fail Invalid { kind: .BadGitOrigin } }
+    if !g.fits() { fail Invalid { kind: .BadGitOrigin } }
 }

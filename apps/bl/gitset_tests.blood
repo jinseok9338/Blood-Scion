@@ -44,3 +44,27 @@ test "a commit whose path Bloodline refuses is unfit, naming the commit and the 
     let refused: Option<(NotImported.Kind, str, bool)> = try { let _ = imported_set(r, sha, "", bad)?; .None } catch { NotImported { kind, commit, detail } => .Some((kind, commit, detail.contains("a/../b"))) }
     assert refused == .Some((NotImported.Kind.Unfit, sha.clone(), true))
 }
+
+/// The body `text` spells, with each `%` a byte 0xe9: latin1 for é.
+priv fn latin(text: str) -> Vec<u8> { [if text.byte(i) == '%' { 0xe9u8 } else { text.byte(i) } for i in 0..text.len()] }
+
+test "a commit whose headers the mirror would write otherwise keeps their bytes when git fsck takes them, so the mirror writes the commit byte for byte" {
+    let sha = std.text.repeat("c", 40)
+    let parent = "parent ${std.text.repeat("1", 40)}\n"
+    let bodies: Vec<(Vec<u8>, bool)> = [
+        (latin("${TREE}author Jos% <j@example.com> 2 +0000\ncommitter Jos% <j@example.com> 2 +0000\n\nm\n"), true),
+        (latin("$TREE${parent}author $ANN 2 +0000\ncommitter Ren% <r@example.com> 3 +0100\ngpgsig x\n y%\n\ncaf%\n"), true),
+        (std.bytes.of_str("${TREE}author $ANN 2 +0000\ncommitter $ANN 2 +0000\nnovalue\n\nm\n"), true),
+        (std.bytes.of_str("${TREE}author Ann<ann@example.com> 2 +0000\ncommitter $ANN 2 +0000\n\nm\n"), false),
+        (std.bytes.of_str("$TREE${parent}author $ANN 2 +0000\ncommitter $ANN 2 +0000\n\nm\n"), false),
+        (latin("$TREE${parent}parent ${std.text.repeat("2", 40)}\nauthor Jos% <j@example.com> 2 +0000\ncommitter $ANN 2 +0000\n\nm\n"), false),
+    ]
+    for (body, kept) in bodies {
+        let r = bloodline.git.read_commit(body) ?? fail std.Malformed { at: 0 }
+        let set = keep_header_bytes(imported_set(r, sha, "", [])?, r, body, sha)?
+        let g = set.git.clone() ?? fail std.Malformed { at: 0 }
+        assert g.raw_headers.is_empty() != kept
+        let first: Option<bloodline.git.Oid> = if r.commit.parents.is_empty() { .None } else { .Some(r.commit.parents[0]) }
+        if kept || g.raw_headers.is_empty() && r.exact(body) && r.commit.parents.len() <= 1 { assert bloodline.git_commit_body(set, r.commit.tree, first) == body }
+    }
+}

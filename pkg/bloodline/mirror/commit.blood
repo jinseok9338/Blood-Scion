@@ -30,18 +30,12 @@ pub fn git_person(name: str, secs: i64, tz: str) -> bloodline.git.Person {
 /// Whether git can write header `h` after the committer line.
 priv fn writable_header(h: GitHeader) -> bool { !h.name.is_empty() && !has_angle(h.name) && !h.name.contains(" ") && !h.value.contains("\u{0}") }
 
-priv fn hex_val(c: u8) -> u8 { if c <= '9' { c - '0' } else { c - 'a' + 10 } }
-
-/// The bytes `hex`, lowercase hex of even length, spells.
-priv fn unhex(hex: str) -> Vec<u8> {
-    [hex_val(hex.byte(2 * i)) * 16 + hex_val(hex.byte(2 * i + 1)) for i in 0..hex.len() / 2]
-}
-
 /// The body of the commit main changeset `c` mirrors as, holding `tree` with `parent`, the commit
 /// of the position before, if any. An imported changeset keeps the headers and message bytes of
-/// the git commit it came from; a native one has no other headers. A header git cannot write is
-/// left out.
+/// the git commit it came from, its header lines as they were when it kept them raw; a native one
+/// has no other headers. A header git cannot write is left out.
 pub fn git_commit_body(c: Changeset, tree: bloodline.git.Oid, parent: Option<bloodline.git.Oid>) -> Vec<u8> {
+    if c.git is .Some(g) && !g.raw_headers.is_empty() { return raw_commit_body(c, g, tree, parent) }
     let author = git_person(c.author, git_secs(c.time, c.signed_time), c.author_tz)
     let committer = match c.committer {
         .Some(k) => git_person(k.name, git_secs(k.time, k.signed_time), k.tz),
@@ -63,4 +57,16 @@ pub fn git_commit_body(c: Changeset, tree: bloodline.git.Oid, parent: Option<blo
 /// The body of `c`, whose people and headers [[git_commit_body]] made fit for git.
 priv fn commit_bytes(c: bloodline.git.Commit) -> Option<Vec<u8>> ensures { r => r.is_some() } {
     try { .Some(c.body()?) } catch { Invalid { .. } => .None }
+}
+
+/// [[git_commit_body]] of `c`, imported with the raw header lines of `g`: `tree`, `parent`, those
+/// lines, an empty line and the message.
+priv fn raw_commit_body(c: Changeset, g: GitOrigin, tree: bloodline.git.Oid, parent: Option<bloodline.git.Oid>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("tree ${tree.hex()}\n")
+    if parent is .Some(p) { out.push_str("parent ${p.hex()}\n") }
+    out.push_bytes(unhex(g.raw_headers))
+    out.push_byte('\n')
+    if g.raw_message.is_empty() { out.push_str(c.message) } else { out.push_bytes(unhex(g.raw_message)) }
+    out.into_vec()
 }
