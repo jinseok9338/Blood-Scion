@@ -27,7 +27,7 @@ test "a reopen reads the pack only past the blob table's mark, so a header spoil
     for after in ["", "after the mark"] {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let ids = {
-            let r = Repo.open("/r")?
+            let r = Repo.open_with("/r", ROOT_EVERY, 0)?
             defer Repo.close(move r)
             let ids: Vec<str> = [put_text(r, "first")?, put_text(r, "second")?]
             mark_now(r)?
@@ -40,7 +40,7 @@ test "a reopen reads the pack only past the blob table's mark, so a header spoil
             defer std.sys.Fs.close_quiet(move fd)
             let _ = std.sys.Fs.write_at(fd, 0, std.bytes.of_str("BAD!"))?
         }
-        let r = Repo.open("/r")?
+        let r = Repo.open_with("/r", ROOT_EVERY, 0)?
         defer Repo.close(move r)
         assert torn_tails("/r")? == []
         assert std.sys.Fs.read("/r/blobs.pack")?.len() == size
@@ -64,7 +64,7 @@ test "a pack or mark that no longer agree are read again from the pack's start" 
             std.sys.Fs.make_dir_all("/r")?
             std.sys.Fs.write("/r/blobs.pack", joined([raw_record("aaaa"), raw_record("bbbb")]))?
             {
-                let r = Repo.open("/r")?
+                let r = Repo.open_with("/r", ROOT_EVERY, 0)?
                 defer Repo.close(move r)
                 mark_now(r)?
             }
@@ -74,7 +74,7 @@ test "a pack or mark that no longer agree are read again from the pack's start" 
                 defer scion.table.IdTable.close(move t)
                 try { t.put(mark_key(), mark_bytes(end, last).view_of())? } catch { scion.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: name.clone() }, _ => ? }
             }
-            let r = Repo.open("/r")?
+            let r = Repo.open_with("/r", ROOT_EVERY, 0)?
             defer Repo.close(move r)
             assert torn_tails("/r")? == []
             for text in kept { assert r.get_blob(hex_id(std.bytes.of_str(text)))? == std.bytes.of_str(text) }
@@ -86,7 +86,7 @@ test "a pack or mark that no longer agree are read again from the pack's start" 
 test "a repack spoils the blob table's mark before it replaces the pack" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let ids = {
-            let r = Repo.open("/r")?
+            let r = Repo.open_with("/r", ROOT_EVERY, 0)?
             defer Repo.close(move r)
             land_versions(r, 3, true)?
         }
@@ -97,7 +97,7 @@ test "a repack spoils the blob table's mark before it replaces the pack" {
             let got = try { t.get(mark_key())? } catch { scion.table.Corrupt { .. } => .None, _ => ? }
             assert got == .Some([0u8 for _ in 0..BLOB_WIDTH])
         }
-        let r = Repo.open("/r")?
+        let r = Repo.open_with("/r", ROOT_EVERY, 0)?
         defer Repo.close(move r)
         for n in 0..3 { assert r.get_blob(ids[n])? == version(n) }
     }
@@ -203,4 +203,28 @@ test "ordering the tables that fails at any disk operation breaks the repository
         }
     }
     assert failed >= 3
+}
+
+test "a write's sync moves the blob table's mark once mark_every pack bytes lie past it, not before" {
+    for (more, moved) in [(0u64, true), (1, false)] {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            {
+                let r = Repo.open_with("/r", ROOT_EVERY, 1 << 30)?
+                defer Repo.close(move r)
+                for i in 0..3u64 { let _ = put_text(r, "blob number $i")? }
+            }
+            let size = std.sys.Fs.read("/r/blobs.pack")?.len()
+            {
+                let r = Repo.open_with("/r", ROOT_EVERY, size + more)?
+                defer Repo.close(move r)
+                mark_now(r)?
+            }
+            assert std.sys.Fs.read("/r/blobs.pack")?.len() == size
+            let t = open_blob_table("/r")?
+            defer scion.table.IdTable.close(move t)
+            let mark = try { t.get(mark_key())? } catch { scion.table.Corrupt { .. } => .None, _ => ? }
+            let end = if mark is .Some(m) { std.bytes.load_u64_le(m, 0) } else { 0 }
+            assert (end == size) == moved
+        }
+    }
 }
