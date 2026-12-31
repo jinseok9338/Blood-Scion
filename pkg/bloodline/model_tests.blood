@@ -79,16 +79,16 @@ test "stored blobs come back as their original bytes, compressed or written befo
     assert pack_blob(long).len() < long.len() / 10
 }
 
-test "an author must be 1 to 256 bytes without control characters, and a message at most 64 KiB" {
+test "an author must be 1 to 256 bytes without control characters, and a message at most 256 KiB" {
     let ok = Change { path: "a", blob: "" }
     let cases: Vec<(str, str, bool)> = [
         ("alice", "fine", true),
-        (std.text.repeat("a", 256), std.text.repeat("m", 65_536), true),
+        (std.text.repeat("a", 256), std.text.repeat("m", 262_144), true),
         ("", "m", false),
         (std.text.repeat("a", 257), "m", false),
         ("al\nice", "m", false),
         ("al\u{7f}ice", "m", false),
-        ("alice", std.text.repeat("m", 65_537), false),
+        ("alice", std.text.repeat("m", 262_145), false),
         ("alice", "line one\nline two", true),
     ]
     for (author, message, valid) in cases {

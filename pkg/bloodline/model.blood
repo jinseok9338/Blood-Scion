@@ -215,8 +215,9 @@ pub fn dirs_above(path: str) -> Vec<str> {
 
 /// The longest `author` a changeset may carry, in bytes.
 pub const MAX_AUTHOR: u64 = 256
-/// The longest `message` a changeset may carry, in bytes.
-pub const MAX_MESSAGE: u64 = 65_536
+/// The longest `message` a changeset may carry, in bytes: 256 KiB, over three times the longest
+/// commit message of the Linux kernel's history (74,204 bytes).
+pub const MAX_MESSAGE: u64 = 262_144
 /// The most parents an imported changeset may list as dropped.
 pub const MAX_DROPPED: u64 = 1024
 /// The most bytes an imported changeset's git headers may hold, names and values together.
