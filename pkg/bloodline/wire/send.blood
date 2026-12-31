@@ -1,6 +1,8 @@
 /// A fetch's pack, sent in steps so no step holds more than [[SEND_STEP]] bytes of it: what it
 /// holds is listed and counted first, as a pack's head names its object count, then each step
-/// compresses the next objects onto sideband 1 and the last adds the pack's SHA-1.
+/// adds the next objects onto sideband 1 and the last adds the pack's SHA-1. When the client takes
+/// `ofs-delta`, history the export in [[Repo.git_packs]] holds goes as its stored entries, already
+/// compressed and deltified, and only what came after is compressed while sending.
 namespace bloodline
 
 /// Pack bytes one step gathers before it frames them on sideband 1.
@@ -34,7 +36,7 @@ priv fn BlobKey.before(a: BlobKey, b: BlobKey) -> bool {
 /// What a pack send does next: the answer's start, the mirror's objects in a range of its file,
 /// listed trees and commits, blobs, annotated tags, the closing sum, or nothing.
 @derive(Copy, Eq, Show)
-pub enum SendStage { Head, Range, Stored, Blobs, Tags, Sum, Done }
+pub enum SendStage { Head, Packs, Range, Stored, Blobs, Tags, Sum, Done }
 
 /// A pack being sent: the answer's start, where it is, the objects left, how many the head counts
 /// and how many went, and the SHA-1 of the pack so far.
@@ -44,6 +46,8 @@ pub struct PackSend {
     priv at: u64 = 0
     priv end: u64 = 0
     priv i: u64 = 0
+    priv packs: Vec<StoredPack> = []
+    priv off: u64 = 0
     priv stored: Vec<bloodline.git.Oid> = []
     priv blobs: Vec<BlobKey> = []
     priv tags: Vec<Vec<u8>> = []
@@ -55,16 +59,25 @@ pub struct PackSend {
 /// How many objects the pack's head counts.
 pub fn PackSend.count(s: PackSend) -> u64 { s.count }
 
+/// The directory whose export packs fetches send as they are: `bl export <repository>
+/// <repository>/git.export` with the server stopped.
+pub fn Repo.git_packs(r: Repo) -> str { std.path.join(r.dir, "git.export") }
+
 /// The send of the pack plan `p` makes, from mirror `m` holding its last position, with the
-/// annotated tag objects `tags`, after the answer's start `head`.
-pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8>>, move head: Vec<u8>) -> PackSend needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires p.to >= 1 && p.to <= m.len() ensures { s => s.count() >= s.end_count() } {
+/// annotated tag objects `tags`, after the answer's start `head`; with stored packs when the
+/// client takes deltas (`ofs`).
+pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8>>, move head: Vec<u8>, ofs: bool = false) -> PackSend needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires p.to >= 1 && p.to <= m.len() ensures { s => s.count() >= s.end_count() } {
     let s = PackSend { head: move head, tags: move tags, sha: std.crypto.Sha1.new() }
     let seen: Set<bloodline.git.Oid> = Set.new()
     let first = p.first()
     let snapshot = p.sends is .Snapshot { .. }
     if p.sends is .Since { from } && from < p.to {
-        s.at = if from == 0 { GIT_HEAD } else { m.store.end_of(m.commit(from)?)? ?? fail Broken { kind: .CorruptDerived, at: from, detail: "the mirror lost a commit" } }
-        s.end = m.store.end_of(m.commit(p.to)?)? ?? fail Broken { kind: .CorruptDerived, at: p.to, detail: "the mirror lost a commit" }
+        let start = if ofs { s.reuse(m, r.git_packs(), from, p.to)? } else { from }
+        first = start + 1
+        if start < p.to {
+            s.at = if start == 0 { GIT_HEAD } else { m.store.end_of(m.commit(start)?)? ?? fail Broken { kind: .CorruptDerived, at: start, detail: "the mirror lost a commit" } }
+            s.end = m.store.end_of(m.commit(p.to)?)? ?? fail Broken { kind: .CorruptDerived, at: p.to, detail: "the mirror lost a commit" }
+        }
     }
     let ranged = s.at < s.end
     for pos in first..p.to + 1 {
@@ -77,8 +90,47 @@ pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8
         if whole { r.listed_blobs(pos, mut s.blobs)? } else { r.changed_blobs(pos, mut s.blobs)? }
     }
     sort_unique(mut s.blobs)
-    s.count = s.stored.len() + s.blobs.len() + s.tags.len() + if ranged { m.store.count_records(s.at, s.end)? } else { 0 }
+    if !s.packs.is_empty() { r.drop_packed(m, first, p.to, mut s)? }
+    let packed: u64 = 0
+    for k in s.packs { packed += k.count }
+    s.count = packed + s.stored.len() + s.blobs.len() + s.tags.len() + if ranged { m.store.count_records(s.at, s.end)? } else { 0 }
     s
+}
+
+/// Takes the stored packs in `dir` that answer positions after `from`, one after another from
+/// the start, and answers the position they reach.
+priv fn PackSend.reuse(mut s: PackSend, m: GitMirror, dir: str, from: u64, to: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires from < to ensures { r => r >= from && r <= to } {
+    let at = from
+    for part in plan_reuse(m.stored_packs(dir)?, from, to) {
+        let .Stored { p } = part else { return at }
+        if p.entry_bytes() == 0 { return at }
+        s.packs.push(p.clone())
+        at = p.to
+    }
+    at
+}
+
+/// Drops from the blobs of positions `first` through `to` each a stored pack of `s` already holds
+/// (bytes a path had before), so the pack never holds an object twice.
+priv fn Repo.drop_packed(r: Repo, m: GitMirror, first: u64, to: u64, mut s: PackSend) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let held: Vec<BlobKey> = []
+    for pos in first..to + 1 {
+        let set = r.state.with { mut st => read_set(r.log, st.index.main_ids.place(pos)?)? }
+        for ch in set.changes {
+            if ch.blob.is_empty() || ch.kind is .Some(.Gitlink { .. }) || !is_id(ch.blob) { continue }
+            let .Some(id) = m.blob_at(pos, ch.path)? else { continue }
+            for k in s.packs { if k.holds(id)? { held.push(BlobKey.of(ch.blob)) } }
+        }
+    }
+    sort_unique(mut held)
+    let (w, j) = (0u64, 0u64)
+    for i in 0..s.blobs.len() {
+        while j < held.len() && held[j].before(s.blobs[i]) { j += 1 }
+        if j < held.len() && held[j] == s.blobs[i] { continue }
+        s.blobs[w] = s.blobs[i]
+        w += 1
+    }
+    s.blobs.truncate(w)
 }
 
 /// The objects the head counts that lie outside the range of the mirror's file.
@@ -132,7 +184,7 @@ pub fn Repo.send_step(r: Repo, m: GitMirror, mut s: PackSend, mut out: std.bytes
         .Head => {
             out.push_bytes(s.head)
             pack.push_bytes(bloodline.git.pack_head(s.count))
-            s.stage = if s.at < s.end { .Range } else { .Stored }
+            s.stage = if !s.packs.is_empty() { .Packs } else if s.at < s.end { .Range } else { .Stored }
         },
         .Sum => {
             if s.sent != s.count { fail Broken { kind: .CorruptDerived, at: s.sent, detail: "a pack would not hold the objects its head counts" } }
@@ -151,13 +203,21 @@ pub fn Repo.send_step(r: Repo, m: GitMirror, mut s: PackSend, mut out: std.bytes
 
 /// Adds the next objects of `s` to `pack`, or moves `s` to its next stage when its list is done.
 priv fn Repo.send_object(r: Repo, m: GitMirror, mut s: PackSend, mut pack: std.bytes.Bytes) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
-    let more = match s.stage { .Range => s.at < s.end, .Stored => s.i < s.stored.len(), .Blobs => s.i < s.blobs.len(), .Tags => s.i < s.tags.len(), _ => false }
+    let more = match s.stage { .Packs => s.i < s.packs.len(), .Range => s.at < s.end, .Stored => s.i < s.stored.len(), .Blobs => s.i < s.blobs.len(), .Tags => s.i < s.tags.len(), _ => false }
     if !more {
         s.i = 0
-        s.stage = match s.stage { .Range => .Stored, .Stored => .Blobs, .Blobs => .Tags, _ => .Sum }
+        s.stage = match s.stage { .Packs => if s.at < s.end { .Range } else { .Stored }, .Range => .Stored, .Stored => .Blobs, .Blobs => .Tags, _ => .Sum }
         return
     }
     match s.stage {
+        .Packs => {
+            let chunk = s.packs[s.i].entries(s.off, SEND_STEP)?
+            s.off += chunk.len()
+            pack.push_bytes(chunk)
+            if s.off < s.packs[s.i].entry_bytes() { return }
+            s.sent += s.packs[s.i].count
+            s.off = 0
+        },
         .Range => {
             let (objects, next) = m.store.records(s.at, s.end, SEND_STEP)?
             for (k, _, body) in objects { s.add(mut pack, k, body) }

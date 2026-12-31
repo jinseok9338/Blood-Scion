@@ -111,6 +111,35 @@ priv fn GitMirror.first_held(m: GitMirror, index: [u8], to: u64) -> u64 needs { 
     lo - 1
 }
 
+/// Whether the pack's index lists `id`, read from disk a few ids at a time.
+pub fn StoredPack.holds(p: StoredPack, id: bloodline.git.Oid) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("${p.pack[0..p.pack.len() - 5]}.idx", std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let first = id.raw[0].to_u64()
+    let lo = if first == 0 { 0 } else { std.bytes.load_u32_be(std.sys.Fs.read_exact_at(fd, 4 + 4 * first, 4)?, 0).to_u64() }
+    let hi = std.bytes.load_u32_be(std.sys.Fs.read_exact_at(fd, 8 + 4 * first, 4)?, 0).to_u64()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let x = bloodline.git.Oid.from_raw(std.sys.Fs.read_exact_at(fd, 8 + 256 * 4 + 20 * mid, 20)?)
+        if x == id { return true }
+        if x.before(id) { lo = mid + 1 } else { hi = mid }
+    }
+    false
+}
+
+/// The git id of the file or symlink at `path` in main position `pos`'s tree, if there is one.
+pub fn GitMirror.blob_at(m: GitMirror, pos: u64, path: str) -> Option<bloodline.git.Oid> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires pos >= 1 && pos <= m.len() {
+    let tree = m.tree(pos)?
+    let names = path.split("/")
+    for i in 0..names.len() {
+        let .Some(e) = m.store.tree_of(tree)?.find { e => e.name == names[i] } else { return .None }
+        if i + 1 == names.len() { return if e.mode == .Dir || e.mode == .Gitlink { .None } else { .Some(e.id) } }
+        if e.mode != .Dir { return .None }
+        tree = e.id
+    }
+    .None
+}
+
 /// Bytes of the pack's entries: all of it but its head and trailing sum.
 pub fn StoredPack.entry_bytes(p: StoredPack) -> u64 {
     if p.bytes < bloodline.git.PACK_HEAD + bloodline.git.PACK_SUM { 0 } else { p.bytes - bloodline.git.PACK_HEAD - bloodline.git.PACK_SUM }

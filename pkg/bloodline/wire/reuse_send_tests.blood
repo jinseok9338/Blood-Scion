@@ -1,0 +1,75 @@
+namespace bloodline
+
+/// The ids of the objects in the pack the answer `b` carries on sideband 1 after its `packfile`
+/// line, each delta rebuilt from its base, and how many entries were deltas; `.None` when an id
+/// repeats, an entry or delta does not rebuild, or the head's count or the sum does not check out.
+priv fn served(b: [u8]) -> Option<(Vec<str>, u64)> fails { bloodline.git.Refused, std.compress.deflate.Error } {
+    let pack: Vec<u8> = []
+    let started = false
+    for p in bloodline.git.read_pkts(b)? {
+        if p is .Data(d) {
+            if started && d[0] == 1 { pack.append_move(d[1..d.len()].to_vec()) } else if d == std.bytes.of_str("packfile\n") { started = true }
+        }
+    }
+    if pack.len() < 32 { return .None }
+    let objects: Map<u64, (bloodline.git.Kind, Vec<u8>)> = Map.new()
+    let ids: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let (at, deltas) = (12u64, 0u64)
+    for _ in 0..std.bytes.load_u32_be(pack, 8).to_u64() {
+        let whole = bloodline.git.entry_head(pack[at..pack.len()])
+        let framed: Option<(u64, u64, u64)> = if whole is .Some((_, n, h)) { .Some((0u64, n, h)) } else { bloodline.git.delta_head(pack[at..pack.len()]) }
+        let .Some((back, size, head)) = framed else { return .None }
+        let body: Vec<u8> = []
+        let got = std.compress.deflate.inflate_zlib_consumed_into(pack[at + head..pack.len() - 20], std.compress.deflate.Options.default(), mut body)?
+        if body.len() != size { return .None }
+        let (k, full) = match whole {
+            .Some((k, _, _)) => (k, body),
+            .None => {
+                deltas += 1
+                let .Some((k, base)) = objects.lookup(at - back) else { return .None }
+                let .Some(rebuilt) = bloodline.git.apply_delta(base, body) else { return .None }
+                (k, rebuilt)
+            },
+        }
+        let id = bloodline.git.Oid.of(k, full).hex()
+        if !seen.insert(id.clone()) { return .None }
+        ids.push(id)
+        objects.insert(at, (k, full))
+        at += head + got.consumed
+    }
+    if at + 20 != pack.len() || std.crypto.sha1(pack[0..at])[..] != pack[at..pack.len()] { return .None }
+    .Some((ids, deltas))
+}
+
+test "a fetch that takes deltas gets the export's stored packs as they are and fresh objects after, each object once" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        let lines: Vec<str> = ["line $i of a file that changes a little each time\n" for i in 0..60u64]
+        let versions: Vec<str> = []
+        for v in 0..3u64 {
+            lines[v * 20] = "version $v\n"
+            versions.push(std.text.join(lines, ""))
+            land_sent(r, [("doc/big.txt", versions[v].clone())])?
+        }
+        let _ = r.export_git(mut m, r.git_packs())?
+        sent_five(r)?
+        land_sent(r, [("doc/big.txt", versions[0].clone()), ("doc/new.txt", versions[1].clone())])?
+        r.mirror_all(mut m)?
+        let cases: Vec<(u64, bool, bool)> = [(0, false, false), (0, true, true), (3, true, false), (5, true, false)]
+        for (from, ofs, reused) in cases {
+            let s = r.pack_send(m, FetchPlan { to: 9, sends: .Since { from } }, [], std.bytes.of_str("000dpackfile\n"), ofs)?
+            let out = std.bytes.Bytes.new()
+            while !r.send_step(m, mut s, mut out)? {}
+            let .Some((ids, deltas)) = served(out.view_of())? else { assert false; continue }
+            let reach = sent_reach(m, from + 1, 9)?
+            let had = sent_reach(m, 1, from)?
+            for id in ids { assert reach.contains(id) }
+            for id in reach.items_view() { assert ids.contains(id) || had.contains(id) }
+            assert ids.len() == s.count() && (deltas > 0) == reused
+        }
+    }
+}

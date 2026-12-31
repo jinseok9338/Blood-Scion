@@ -3,7 +3,9 @@
 # authenticated with a read token: git ls-remote lists HEAD, main, env/<name> and tags and never
 # refs/bloodline/*; git clone and git clone --depth 1 pass git fsck --strict; after more lands,
 # git fetch, git fetch --tags, git fetch --deepen and git fetch --unshallow follow; and every
-# git log is, oldest first, the commits GET /git/sha/<N> answers. Older protocols, pushes and
+# git log is, oldest first, the commits GET /git/sha/<N> answers. After bl export into the
+# repository's git.export, a clone gets the stored pack as it is (its deltas show it) plus fresh
+# objects after it, each once (git fsck with transfer.fsckObjects). Older protocols, pushes and
 # requests without a token are refused.
 # Usage: scripts/check-git-protocol.sh  (BLOODLINE_PROTOCOL_PORT changes the port, 18991)
 set -eu
@@ -18,14 +20,18 @@ fail() { echo "check-git-protocol: $*" >&2; exit 1; }
 
 cd "$root"
 blood build bloodline_server.main --release -o "$tmp/bloodline-server" >/dev/null
+blood build bl.main --release -o "$tmp/bl" >/dev/null
 
 sha256() { printf %s "$1" | shasum -a 256 | cut -d' ' -f1; }
 writer=bl_protocol_writer_token
 reader=bl_protocol_reader_token
 printf '%s write w 9999999999\n%s read r 9999999999\n' "$(sha256 $writer)" "$(sha256 $reader)" > "$tmp/tokens"
-BLOODLINE_TOKENS_FILE="$tmp/tokens" "$tmp/bloodline-server" "$tmp/repo" "$port" 2>>"$tmp/server.err" &
-pid=$!
-for _ in $(seq 1 200); do curl -s -o /dev/null "$url/health" && break; sleep 0.05; done
+start() {
+  BLOODLINE_TOKENS_FILE="$tmp/tokens" "$tmp/bloodline-server" "$tmp/repo" "$port" 2>>"$tmp/server.err" &
+  pid=$!
+  for _ in $(seq 1 200); do curl -s -o /dev/null "$url/health" && break; sleep 0.05; done
+}
+start
 
 w() { curl -fsS -H "Authorization: Bearer $writer" "$@"; }
 blob() { printf "$1" | w -X PUT --data-binary @- "$url/blobs"; }
@@ -100,6 +106,17 @@ check "$tmp/shallow" 1 origin/main
 g clone -q --depth 2 --branch env/prod "$url" "$tmp/prod"
 git -C "$tmp/prod" fsck --strict --full >/dev/null 2>&1 || fail "git fsck --strict failed on a clone of env/prod"
 [ "$(git -C "$tmp/prod" log --reverse --format=%H | tr '\n' ' ')" = "$(sha 3) $(sha 4) " ] || fail "a clone of env/prod at depth 2 is not main@3 and main@4"
+
+notes() { seq -f 'line %g of a file every landing edits once' 1 60 | sed "s/^line $(($1 * 10)) .*/edited by landing $1/" | w -X PUT --data-binary @- "$url/blobs"; }
+land 'notes one\n' 1700000006 "{\"path\":\"notes.txt\",\"blob\":\"$(notes 1)\"}"
+land 'notes two\n' 1700000007 "{\"path\":\"notes.txt\",\"blob\":\"$(notes 2)\"}"
+kill "$pid"; wait "$pid" 2>/dev/null || true
+"$tmp/bl" export "$tmp/repo" "$tmp/repo/git.export" >/dev/null
+start
+land 'notes back, README again\n' 1700000008 "{\"path\":\"notes.txt\",\"blob\":\"$(notes 1)\"},{\"path\":\"again.txt\",\"blob\":\"$(blob 'hello\n')\"}"
+g clone -q "$url" "$tmp/reused"
+check "$tmp/reused"
+git verify-pack -v "$tmp"/reused/.git/objects/pack/*.idx | grep -q '^chain length = ' || fail "the clone did not get the stored pack's deltas"
 
 ! git ls-remote "$url" >/dev/null 2>&1 || fail "git read without a token"
 g -c protocol.version=0 ls-remote "$url" 2>"$tmp/v0" && fail "protocol version 0 was served"

@@ -58,7 +58,8 @@ test "ls-refs refuses an argument it does not take" {
 
 test "fetch reads wants, haves, shallows, done and its options" {
     let f = fetch_args(["thin-pack", "ofs-delta", "no-progress", "include-tag", "want $A", "want $B", "have $B", "shallow $A", "done"])?
-    assert f == Fetch { wants: [Oid.parse(A), Oid.parse(B)], haves: [Oid.parse(B)], shallows: [Oid.parse(A)], done: true, include_tag: true, no_progress: true }
+    assert f == Fetch { wants: [Oid.parse(A), Oid.parse(B)], haves: [Oid.parse(B)], shallows: [Oid.parse(A)], done: true, include_tag: true, no_progress: true, ofs_delta: true }
+    assert !fetch_args(["thin-pack", "want $A"])?.ofs_delta
 }
 
 test "deepen counts from the wants, or past the shallow commits with deepen-relative" {
