@@ -75,13 +75,15 @@ pub struct Provenance {
 /// A landing names its drafts in `lands` instead of repeating them: each lands on the main
 /// before it, which is all a landed changeset changes. Logs written before `lands` carry the
 /// landed changesets in `sets`, and replay still reads them. `by` is who wrote it, when known;
-/// logs written before it, and builds that do not read it, take a record without it.
+/// logs written before it, and builds that do not read it, take a record without it. A record
+/// with `naming` changes a tag ([[Naming]]) and nothing else: `main` false, no sets, no lands.
 @derive(std.Json)
 pub struct Entry {
     pub main: bool
     pub sets: Vec<Changeset> = []
     pub lands: Vec<str> = []
     @std.Json(omit_empty) pub by: Option<Provenance> = .None
+    @std.Json(omit_empty) pub naming: Option<Naming> = .None
 }
 
 /// The JSON a log record is written as: without a `by` field when no one is known.
@@ -260,11 +262,14 @@ priv fn is_header_name(name: str) -> bool {
     true
 }
 
+/// Whether `k` names someone as [[is_name]] allows, in a zone as `author_tz` is written.
+pub fn Committer.fits(k: Committer) -> bool { is_name(k.name) && fits_zone(k.tz) }
+
 priv fn Changeset.check_git(c: Changeset) fails { Invalid } {
     if !fits_zone(c.author_tz) { fail Invalid { kind: .BadZone } }
     if c.committer is .Some(k) {
         if !is_name(k.name) { fail Invalid { kind: .BadCommitter } }
-        if !fits_zone(k.tz) { fail Invalid { kind: .BadZone } }
+        if !k.fits() { fail Invalid { kind: .BadZone } }
     }
     let .Some(g) = c.git else { return }
     if !is_git_sha(g.sha) || g.dropped.len() > MAX_DROPPED { fail Invalid { kind: .BadGitOrigin } }

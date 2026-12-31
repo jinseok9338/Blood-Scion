@@ -1,0 +1,40 @@
+/// Tags on a repository: made and deleted through its log, read as reads see main.
+namespace bloodline
+
+/// Tags the main position `rev` names (`main`, `main@N` or a changeset id on main) as `name`,
+/// with `note` for an annotated git tag, written by `by`, and answers the tag. A tag never moves:
+/// the same tag again writes nothing, and another position or note under its name is refused.
+pub fn Repo.tag(r: Repo, name: str, rev: str, note: Option<TagNote>, by: Option<Provenance>) -> Tagged needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, NameConflict, Broken } {
+    check_name(name)?
+    let pos = r.state.with { mut s => position(s, rev)? }
+    if name_record(r, Naming.Tag { name: name.clone(), pos, note: note.clone() }, by)? is .Some(c) { fail c }
+    r.tag_named(name)?
+}
+
+/// An admin's deletion of tag `name`, for `why`, written by `by`. Its record stays in the log,
+/// and the name is never given again. Deleting it again writes nothing.
+pub fn Repo.untag(r: Repo, name: str, why: str, by: Option<Provenance>) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+    check_name(name)?
+    let _ = name_record(r, Naming.Untag { name: name.clone(), why: why.clone() }, by)?
+}
+
+/// The tag `name` as reads see the log: standing, or deleted by an admin.
+pub fn Repo.tag_named(r: Repo, name: str) -> Tagged fails { Invalid, Missing } {
+    check_name(name)?
+    r.state.with { mut s => s.index.names.tag(name, s.shown.upto().end) } ?? fail Missing { kind: .Tag, name: name.clone() }
+}
+
+/// The tags standing as reads see the log, by name: what a git mirror shows as `refs/tags/*`.
+pub fn Repo.tags(r: Repo) -> Vec<Tagged> { r.state.with { mut s => s.index.names.tags(s.shown.upto().end) } }
+
+/// The main position `rev` names as reads see main: `main`, `main@N` or a changeset id on main.
+priv fn position(s: State, rev: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+    let shown = s.shown.upto().main
+    if rev == "main" { return shown }
+    if rev.starts_with("main@") {
+        return std.num.parse_u64(rev[5..rev.len()]) catch { std.Malformed { .. } | std.Overflow { .. } => fail Missing { kind: .Revision, name: rev.clone() } }
+    }
+    let .Some(pos) = s.index.main_ids.find(rev)? else { fail Missing { kind: .Revision, name: rev.clone() } }
+    if pos > shown { fail Missing { kind: .Revision, name: rev.clone() } }
+    pos
+}
