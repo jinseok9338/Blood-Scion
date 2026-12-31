@@ -166,7 +166,7 @@ test "an export directory whose main is not a commit of this mirror is refused" 
     }
 }
 
-test "an export writes each new version of a file as a delta against the version before, and every delta rebuilds its object" {
+test "an export writes each version of a file but the newest as a delta against the next, so the newest is whole, and every delta rebuilds its object" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
@@ -184,6 +184,9 @@ test "an export writes each new version of a file as a delta against the version
         let base = "/x/objects/pack/pack-${m.commit(3)?.hex()}"
         assert same_set(pack_ids(base)? ?? [], reaches(m, 3)?) && x.objects == 12
         assert deltas_in(base)? == 2
+        let ids = [(m.blob_at(v, "doc/big.txt")? ?? bloodline.git.Oid.of(.Blob, [])) for v in 1..4u64]
+        let packs = m.stored_packs("/x")?
+        assert [whole_entries(packs, [id])?[0].is_some() for id in ids] == [false, false, true]
     }
 }
 

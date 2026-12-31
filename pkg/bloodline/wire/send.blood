@@ -34,13 +34,14 @@ priv fn BlobKey.before(a: BlobKey, b: BlobKey) -> bool {
 }
 
 /// What a pack send does next: the answer's start, the mirror's objects in a range of its file,
-/// listed trees and commits, blobs, annotated tags, the closing sum, or nothing.
+/// listed trees and commits, whole entries of the export's packs, blobs, annotated tags, the
+/// closing sum, or nothing.
 @derive(Copy, Eq, Show)
-pub enum SendStage { Head, Packs, Range, Stored, Blobs, Tags, Sum, Done }
+pub enum SendStage { Head, Packs, Range, Stored, Reused, Blobs, Tags, Sum, Done }
 
-/// A pack being sent: the answer's start, where it is, the objects left, how many the head counts
-/// and how many went, the pack bytes made past a step and how many of them went, and the SHA-1
-/// of the pack so far.
+/// A pack being sent: the answer's start, where it is, the objects left (`reused`: entries of the
+/// packs `holders`), how many the head counts and how many went, the pack bytes made past a step
+/// and how many of them went, and the SHA-1 of the pack so far.
 pub struct PackSend {
     priv head: Vec<u8>
     priv stage: SendStage = .Head
@@ -50,6 +51,8 @@ pub struct PackSend {
     priv packs: Vec<StoredPack> = []
     priv off: u64 = 0
     priv stored: Vec<bloodline.git.Oid> = []
+    priv holders: Vec<StoredPack> = []
+    priv reused: Vec<WholeAt> = []
     priv blobs: Vec<BlobKey> = []
     priv tags: Vec<Vec<u8>> = []
     priv count: u64 = 0
@@ -85,6 +88,7 @@ pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8
     let ranged = s.at < s.end
     for pos in first..p.to + 1 {
         let whole = snapshot && pos == first
+        if whole && first == p.to && !ranged && r.list_snapshot(m, pos, mut seen, mut s)? { continue }
         if !ranged {
             let was: Option<bloodline.git.Oid> = if whole || pos == 1 { .None } else { .Some(m.tree(pos - 1)?) }
             m.new_trees(was, m.tree(pos)?, mut seen, mut s.stored)?
@@ -96,7 +100,7 @@ pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8
     if !s.packs.is_empty() { r.drop_packed(m, first, p.to, mut s)? }
     let packed: u64 = 0
     for k in s.packs { packed += k.count }
-    s.count = packed + s.stored.len() + s.blobs.len() + s.tags.len() + if ranged { m.store.count_records(s.at, s.end)? } else { 0 }
+    s.count = packed + s.stored.len() + s.reused.len() + s.blobs.len() + s.tags.len() + if ranged { m.store.count_records(s.at, s.end)? } else { 0 }
     s
 }
 
@@ -140,7 +144,7 @@ priv fn Repo.drop_packed(r: Repo, m: GitMirror, first: u64, to: u64, mut s: Pack
 }
 
 /// The objects the head counts that lie outside the range of the mirror's file.
-priv fn PackSend.end_count(s: PackSend) -> u64 { s.stored.len() + s.blobs.len() + s.tags.len() }
+priv fn PackSend.end_count(s: PackSend) -> u64 { s.stored.len() + s.reused.len() + s.blobs.len() + s.tags.len() }
 
 /// Sorts `keys` and drops repeats.
 priv fn sort_unique(mut keys: Vec<BlobKey>) {
@@ -219,10 +223,10 @@ pub fn Repo.send_step(r: Repo, m: GitMirror, mut s: PackSend, mut out: std.bytes
 
 /// Adds the next objects of `s` to `pack`, or moves `s` to its next stage when its list is done.
 priv fn Repo.send_object(r: Repo, m: GitMirror, mut s: PackSend, mut pack: std.bytes.Bytes) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
-    let more = match s.stage { .Packs => s.i < s.packs.len(), .Range => s.at < s.end, .Stored => s.i < s.stored.len(), .Blobs => s.i < s.blobs.len(), .Tags => s.i < s.tags.len(), _ => false }
+    let more = match s.stage { .Packs => s.i < s.packs.len(), .Range => s.at < s.end, .Stored => s.i < s.stored.len(), .Reused => s.i < s.reused.len(), .Blobs => s.i < s.blobs.len(), .Tags => s.i < s.tags.len(), _ => false }
     if !more {
         s.i = 0
-        s.stage = match s.stage { .Packs => if s.at < s.end { .Range } else { .Stored }, .Range => .Stored, .Stored => .Blobs, .Blobs => .Tags, _ => .Sum }
+        s.stage = match s.stage { .Packs => if s.at < s.end { .Range } else { .Stored }, .Range => .Stored, .Stored => .Reused, .Reused => .Blobs, .Blobs => .Tags, _ => .Sum }
         return
     }
     match s.stage {
@@ -243,6 +247,12 @@ priv fn Repo.send_object(r: Repo, m: GitMirror, mut s: PackSend, mut pack: std.b
             let id = s.stored[s.i]
             let .Some((k, body)) = m.store.get(id)? else { fail Broken { kind: .CorruptDerived, detail: "git object ${id.hex()} is not stored" } }
             s.add(mut pack, k, body)
+        },
+        .Reused => {
+            let k = s.reused[s.i].pack
+            let n = s.holders[k].push_whole(k, s.reused, s.i, SEND_STEP, mut pack)?
+            s.sent += n
+            s.i += n - 1
         },
         .Blobs => {
             let id = s.blobs[s.i].id()

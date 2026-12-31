@@ -11,8 +11,9 @@ grow() {
   done
 }
 
-# bl export adds one pack of what is new, storing a file's later versions as deltas; an export with
-# nothing new writes nothing, and a fresh export of the whole history names the same commits.
+# bl export adds one pack of what is new, storing a file's older versions as deltas against its
+# newest; an export with nothing new writes nothing, and a fresh export of the whole history names
+# the same commits.
 # Exported into the repository's git.export, the stored pack goes to a clone as it is, deltas and
 # all, with the commits landed after it.
 case_export() {
@@ -26,9 +27,10 @@ case_export() {
   same_objects src HEAD out.git main
   [ "$(ls out.git/objects/pack | grep -c '\.pack$')" -eq 2 ] || fail "the second export did not add exactly one pack"
   git -C out.git verify-pack -v "objects/pack/pack-$(tail -1 want).idx" > verify
-  for rev in main main~1; do
+  for rev in main~1 main~2; do
     awk -v id="$(git -C out.git rev-parse "$rev:notes.txt")" '$1 == id && NF == 7' verify | grep -q . || fail "notes.txt at $rev is not a delta"
   done
+  awk -v id="$(git -C out.git rev-parse main:notes.txt)" '$1 == id && NF == 5' verify | grep -q . || fail "notes.txt at main, its newest version in the pack, is not whole"
   "$bl" export repo out.git | grep -q 'main@6..main@6: 0 objects' || fail "an export with nothing new wrote something"
   "$bl" export repo whole.git > /dev/null
   same_history whole.git want main
@@ -53,6 +55,8 @@ case_export_return() {
   line src > want; serve
   g clone -q "$url" reused 2> clone.err || { cat clone.err; fail "a clone of packs holding bytes a path went back to was refused"; }
   same_history reused want; same_objects src HEAD reused HEAD
+  g clone -q --depth 1 "$url" shallow 2> clone.err || { cat clone.err; fail "a depth-1 clone sent from whole entries of the export's packs was refused"; }
+  [ "$(git -C shallow rev-parse HEAD^{tree})" = "$(git -C src rev-parse HEAD^{tree})" ] || fail "a depth-1 clone from the export's packs has another tree"
   halt
   x=repo/git.export; head=$(git -C "$x" rev-parse main)
   { echo "$head"; git -C "$x" rev-parse "$head^{tree}"; git -C "$x" ls-tree -r -t "$head" | awk '$2 != "commit" { print $3 }'; } | git -C "$x" pack-objects -q --delta-base-offset --stdout > older.pack

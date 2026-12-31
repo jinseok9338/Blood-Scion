@@ -1,0 +1,37 @@
+namespace bloodline
+
+test "a depth-1 fetch after an export sends the entries its packs hold whole as they are, builds the rest, and holds each object of the position once" {
+    for most in [EXPORT_OBJECTS, 3u64] {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let m = GitMirror.open(r)?
+            defer GitMirror.close(move m)
+            let lines: Vec<str> = ["line $i of a file that changes a little each time\n" for i in 0..60u64]
+            for v in 0..3u64 {
+                lines[v * 20] = "version $v\n"
+                land_sent(r, [("doc/big.txt", std.text.join(lines, ""))])?
+            }
+            sent_five(r)?
+            let _ = r.export_git(mut m, r.git_packs(), most)?
+            land_sent(r, [("new/deep/d", "d\n"), ("README", "")])?
+            r.mirror_all(mut m)?
+            let to = m.len()
+            let s = r.pack_send(m, FetchPlan { to, sends: .Snapshot { at: to } }, [], std.bytes.of_str("000dpackfile\n"))?
+            assert !s.reused.is_empty() && !s.blobs.is_empty() && s.holders.len() >= 1
+            let out = std.bytes.Bytes.new()
+            while !r.send_step(m, mut s, mut out)? {}
+            let .Some((ids, deltas)) = served(out.view_of())? else { assert false; continue }
+            let reach = sent_reach(m, to, to)?
+            assert deltas == 0 && ids.len() == s.count() && ids.len() == reach.len()
+            for id in ids { assert reach.contains(id) }
+        }
+    }
+}
+
+test "ids rise strictly only when each comes before the next" {
+    let (a, b) = (bloodline.git.Oid.of(.Blob, std.bytes.of_str("a")), bloodline.git.Oid.of(.Blob, std.bytes.of_str("b")))
+    let (lo, hi) = if a.before(b) { (a, b) } else { (b, a) }
+    let cases: Vec<(Vec<bloodline.git.Oid>, bool)> = [([], true), ([lo], true), ([lo, hi], true), ([hi, lo], false), ([lo, lo], false)]
+    for (ids, rise) in cases { assert ids_rise_strictly(ids) == rise }
+}
