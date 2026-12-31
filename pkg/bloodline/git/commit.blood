@@ -1,0 +1,106 @@
+/// Git commits and annotated tags: header lines, a blank line, then the message as given.
+namespace bloodline.git
+
+/// Who and when, as an author, committer or tagger line writes it: `Name <email> secs zone`.
+/// `zone` is git's offset text, `+hhmm` or `-hhmm`, kept as given so `-0000` stays itself.
+@derive(Eq, Show)
+pub struct Person {
+    pub name: str
+    pub email: str
+    pub secs: i64
+    pub zone: str
+}
+
+/// An extra commit header kept as git had it, such as `gpgsig` or `mergetag`. `value` may hold
+/// newlines: each continues on a line that starts with a space.
+@derive(Eq, Show)
+pub struct Header {
+    pub key: str
+    pub value: str
+}
+
+/// A commit: its tree, parents in order (none for a root), who and when, extra headers in order,
+/// and the message byte for byte.
+@derive(Eq, Show)
+pub struct Commit {
+    pub tree: Oid
+    pub parents: Vec<Oid> = []
+    pub author: Person
+    pub committer: Person
+    pub extra: Vec<Header> = []
+    pub message: str
+}
+
+/// An annotated tag: the object it names and that object's kind, the tag's name, who and when,
+/// and the message byte for byte.
+@derive(Eq, Show)
+pub struct Tag {
+    pub object: Oid
+    pub kind: Kind
+    pub name: str
+    pub tagger: Person
+    pub message: str
+}
+
+/// Whether `s` has no newline, so it cannot end a header line early.
+pub fn is_line(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) == '\n' { return false } }
+    true
+}
+
+priv fn bad(s: str, extra: u8) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '\n' || c == 0 || c == '<' || c == '>' || c == extra { return true }
+    }
+    false
+}
+
+priv fn is_zone(z: str) -> bool {
+    if z.len() != 5 || (z.byte(0) != '+' && z.byte(0) != '-') { return false }
+    for i in 1..5u64 { if z.byte(i) < '0' || z.byte(i) > '9' { return false } }
+    true
+}
+
+/// The text after `author `, `committer ` or `tagger `. Refuses `<`, `>`, newlines and NUL in
+/// the name or email, and a zone that is not `+hhmm` or `-hhmm`.
+pub fn Person.line(p: Person) -> str fails { bloodline.Invalid } ensures { r => is_line(r) } {
+    if bad(p.name, 0) || bad(p.email, 0) || !is_zone(p.zone) { fail bloodline.Invalid { kind: .BadGitHeader } }
+    "${p.name} <${p.email}> ${p.secs} ${p.zone}"
+}
+
+priv fn push_header(mut out: str, key: str, value: str) {
+    out.push(key)
+    out.push(" ")
+    out.push(value.replace("\n", "\n "))
+    out.push("\n")
+}
+
+/// The body of the commit object.
+pub fn Commit.body(c: Commit) -> Vec<u8> fails { bloodline.Invalid } {
+    let out = ""
+    push_header(mut out, "tree", c.tree.hex())
+    for p in c.parents { push_header(mut out, "parent", p.hex()) }
+    push_header(mut out, "author", c.author.line()?)
+    push_header(mut out, "committer", c.committer.line()?)
+    for h in c.extra {
+        if h.key.is_empty() || bad(h.key, ' ') || h.value.contains("\u{0}") { fail bloodline.Invalid { kind: .BadGitHeader, paths: [h.key.clone()] } }
+        push_header(mut out, h.key, h.value)
+    }
+    out.push("\n")
+    out.push(c.message)
+    std.bytes.of_str(out)
+}
+
+/// The body of the tag object. Refuses an empty name and one with a newline or NUL.
+pub fn Tag.body(t: Tag) -> Vec<u8> fails { bloodline.Invalid } {
+    if t.name.is_empty() || !is_line(t.name) || t.name.contains("\u{0}") { fail bloodline.Invalid { kind: .BadGitHeader, paths: [t.name.clone()] } }
+    let out = ""
+    push_header(mut out, "object", t.object.hex())
+    push_header(mut out, "type", t.kind.word())
+    push_header(mut out, "tag", t.name)
+    push_header(mut out, "tagger", t.tagger.line()?)
+    out.push("\n")
+    out.push(t.message)
+    std.bytes.of_str(out)
+}

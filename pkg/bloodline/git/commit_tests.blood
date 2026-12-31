@@ -1,0 +1,79 @@
+namespace bloodline.git
+
+priv fn ada() -> Person { Person { name: "Ada Lovelace", email: "ada@example.com", secs: 1700000000, zone: "+0900" } }
+
+priv fn bob() -> Person { Person { name: "Bob Byte", email: "bob@example.com", secs: 1700000100, zone: "-0130" } }
+
+priv const EMPTY: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+priv const SORTED: str = "170fce1a2e2cbf6366992aee91ab6f4a07cc2dac"
+priv const FIRST: str = "3ded091bc73492e320093754e3a2988bcf619e12"
+priv const SECOND: str = "ed1b0ae32026ea8013c9aa3b521f038a60ef3c3c"
+
+priv fn commit_id(tree: str, parents: [str], extra: [Header], message: str) -> str fails { bloodline.Invalid } {
+    let c = Commit { tree: Oid.parse(tree), parents: [Oid.parse(p) for p in parents], author: ada(), committer: bob(), extra: [h.clone() for h in extra], message: message.clone() }
+    Oid.of(.Commit, c.body()?).hex()
+}
+
+test "commit ids match what git commit-tree and hash-object print for 0, 1 and 2 parents and a signature" {
+    let sig = Header { key: "gpgsig", value: "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCAAdFiEE\n=abcd\n-----END PGP SIGNATURE-----" }
+    let cases: Vec<(str, Vec<str>, Vec<Header>, str, str)> = [
+        (EMPTY, [], [], "first\n", FIRST),
+        (SORTED, [FIRST], [], "second\n\nbody line\n", SECOND),
+        (SORTED, [SECOND, FIRST], [], "merge\n", "a61ca2983f59f1bae35cffca070f010006208c95"),
+        (EMPTY, [FIRST], [sig], "signed\n", "5cd2525c04c74eb6a98cbaa594e5e2cfcbe8d201"),
+    ]
+    for (tree, parents, extra, message, want) in cases { assert commit_id(tree, parents, extra, message)? == want }
+}
+
+test "a commit writes headers in git's order and continues a multi-line header with a space" {
+    let c = Commit { tree: Oid.parse(EMPTY), author: ada(), committer: bob(), extra: [Header { key: "k", value: "a\n\nb" }], message: "m" }
+    let want = "tree $EMPTY\nauthor Ada Lovelace <ada@example.com> 1700000000 +0900\ncommitter Bob Byte <bob@example.com> 1700000100 -0130\nk a\n \n b\n\nm"
+    assert c.body()? == std.bytes.of_str(want)
+}
+
+test "an annotated tag id matches what git mktag prints" {
+    let t = Tag {
+        object: Oid.parse(SECOND),
+        kind: .Commit,
+        name: "v1.0.0",
+        tagger: Person { name: "Bob Byte", email: "bob@example.com", secs: 1700000200, zone: "+0000" },
+        message: "first release\n",
+    }
+    assert Oid.of(.Tag, t.body()?).hex() == "b944ff6e63e88778499c9dc649bb7cce896aa9e7"
+}
+
+test "a person line refuses angle brackets, newlines and NUL in the name or email, and a bad zone" {
+    let cases: Vec<(str, str, str, bool)> = [
+        ("Ada", "ada@example.com", "+0900", true),
+        ("", "", "-0000", true),
+        ("A<da", "ada@example.com", "+0900", false),
+        ("Ada", "ada>@example.com", "+0900", false),
+        ("Ada\n", "ada@example.com", "+0900", false),
+        ("Ada", "ada\u{0}", "+0900", false),
+        ("Ada", "ada@example.com", "0900", false),
+        ("Ada", "ada@example.com", "+09:0", false),
+        ("Ada", "ada@example.com", "*0900", false),
+    ]
+    for (name, email, zone, ok) in cases {
+        let got = try { Person { name: name.clone(), email: email.clone(), secs: 0, zone: zone.clone() }.line()?; true } catch { bloodline.Invalid { kind, .. } => kind != .BadGitHeader }
+        assert got == ok
+    }
+}
+
+test "a commit refuses an extra header with an empty or spaced key or a NUL, and a tag a bad name" {
+    let tree = Oid.parse(EMPTY)
+    let keys: Vec<(str, str)> = [("", "v"), ("a b", "v"), ("a\nb", "v"), ("k", "v\u{0}")]
+    for (key, value) in keys {
+        let c = Commit { tree, author: ada(), committer: bob(), extra: [Header { key: key.clone(), value: value.clone() }], message: "" }
+        assert try { c.body()?; false } catch { bloodline.Invalid { kind, .. } => kind == .BadGitHeader }
+    }
+    for name in ["", "v1\nx", "v\u{0}"] {
+        let t = Tag { object: tree, kind: .Tree, name: name.clone(), tagger: ada(), message: "" }
+        assert try { t.body()?; false } catch { bloodline.Invalid { kind, .. } => kind == .BadGitHeader }
+    }
+}
+
+test "is_line is false only when the text has a newline" {
+    let cases: Vec<(str, bool)> = [("", true), ("a <b> 1 +0000", true), ("a\n", false), ("\nb", false)]
+    for (s, want) in cases { assert is_line(s) == want }
+}
