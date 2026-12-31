@@ -1,0 +1,57 @@
+namespace bl
+
+priv fn read_of(body: str) -> bloodline.git.Read fails { std.Malformed } { bloodline.git.read_commit(std.bytes.of_str(body)) ?? fail std.Malformed { at: 0 } }
+
+priv const TREE: str = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"
+priv const ANN: str = "Ann <ann@example.com>"
+
+test "a git commit becomes a changeset with its author, committer, times, zones, headers and dropped parents" {
+    let sha = std.text.repeat("c", 40)
+    let p1 = std.text.repeat("1", 40)
+    let p2 = std.text.repeat("2", 40)
+    let cases: Vec<(str, str, str, Option<bloodline.Committer>, u64, Option<i64>, Vec<str>, u64)> = [
+        ("plain", "author $ANN 1700000000 +0000\ncommitter $ANN 1700000000 +0000\n\nm\n", "", .None, 1_700_000_000, .None, [], 0),
+        ("zones", "author $ANN 1700000000 +0530\ncommitter Bob <b@example.com> 1700000100 -0000\n\nm\n", "+0530", .Some(bloodline.Committer { name: "Bob <b@example.com>", time: 1_700_000_100, tz: "-0000" }), 1_700_000_000, .None, [], 0),
+        ("same person, other time", "author $ANN 1 +0000\ncommitter $ANN 2 +0000\n\nm\n", "", .Some(bloodline.Committer { name: ANN, time: 2 }), 1, .None, [], 0),
+        ("before 1970", "author $ANN -86400 +0100\ncommitter $ANN -86400 +0100\n\nm\n", "+0100", .None, 0, .Some(-86_400), [], 0),
+        ("merge", "parent $p1\nparent $p2\nauthor $ANN 5 +0000\ncommitter $ANN 5 +0000\n\nm\n", "", .None, 5, .None, [p2.clone()], 0),
+        ("signed", "author $ANN 5 +0000\ncommitter $ANN 5 +0000\ngpgsig -----BEGIN-----\n line\n -----END-----\n\nm\n", "", .None, 5, .None, [], 1),
+    ]
+    for (name, rest, tz, committer, time, signed, dropped, headers) in cases {
+        let set = imported_set(read_of("$TREE$rest")?, sha, "", [])?
+        let g = set.git.clone() ?? fail std.Malformed { at: 0 }
+        assert set.author == ANN && set.message == "m\n" && set.author_tz == tz && set.committer == committer
+        assert set.time == time && set.signed_time == signed && g.sha == sha && g.dropped == dropped && g.headers.len() == headers && g.raw_message.is_empty()
+    }
+}
+
+test "a message that is not UTF-8 keeps its bytes as hex, and one over the cap is refused naming the commit" {
+    let sha = std.text.repeat("c", 40)
+    let latin = std.bytes.of_str("${TREE}author $ANN 1 +0000\ncommitter $ANN 1 +0000\nencoding latin1\n\ncaf")
+    latin.push(0xe9)
+    let r = bloodline.git.read_commit(latin) ?? fail std.Malformed { at: 0 }
+    let set = imported_set(r, sha, "", [])?
+    assert set.git.clone().map { move g => g.raw_message } == .Some("636166e9") && set.message == "caf\u{fffd}"
+    let long = read_of("${TREE}author $ANN 1 +0000\ncommitter $ANN 1 +0000\n\n${std.text.repeat("x", bloodline.MAX_MESSAGE + 1)}")?
+    let refused: Option<(NotImported.Kind, str)> = try { let _ = imported_set(long, sha, "", [])?; .None } catch { NotImported { kind, commit, .. } => .Some((kind, commit)) }
+    assert refused == .Some((NotImported.Kind.LongMessage, sha.clone()))
+}
+
+test "a commit whose path Bloodline refuses is unfit, naming the commit and the path" {
+    let sha = std.text.repeat("c", 40)
+    let r = read_of("${TREE}author $ANN 1 +0000\ncommitter $ANN 1 +0000\n\nm\n")?
+    let bad: Vec<bloodline.Change> = [bloodline.Change { path: "a/../b", blob: std.text.repeat("b", 64) }]
+    let refused: Option<(NotImported.Kind, str, bool)> = try { let _ = imported_set(r, sha, "", bad)?; .None } catch { NotImported { kind, commit, detail } => .Some((kind, commit, detail.contains("a/../b"))) }
+    assert refused == .Some((NotImported.Kind.Unfit, sha.clone(), true))
+}
+
+test "git diff-tree raw output reads as paths with their old and new objects and new mode, and other output is refused" {
+    let a = std.text.repeat("a", 40)
+    let z = std.text.repeat("0", 40)
+    let ok = std.bytes.of_str(":100644 100755 $a $a M\u{0}run.sh\u{0}:100644 000000 $a $z D\u{0}dir/gone\u{0}")
+    let want: Vec<GitDiff> = [GitDiff { path: std.bytes.of_str("run.sh"), mode: "100755", was: a.clone(), now: a.clone() }, GitDiff { path: std.bytes.of_str("dir/gone"), mode: "000000", was: a.clone(), now: z.clone() }]
+    assert raw_diffs(ok) == .Some(want)
+    assert raw_diffs([]) == .Some([])
+    let bad: Vec<str> = ["100644 100755 $a $a M\u{0}x\u{0}", ":100644 100755 $a M\u{0}x\u{0}", ":100644 100755 abc $a M\u{0}x\u{0}", ":100644 100755 $a $a M\u{0}x"]
+    for b in bad { assert raw_diffs(std.bytes.of_str(b)) is .None }
+}

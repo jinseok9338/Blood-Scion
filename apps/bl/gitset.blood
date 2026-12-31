@@ -1,0 +1,63 @@
+/// The changeset a git commit becomes when `bl import` brings it over. No IO.
+namespace bl
+
+/// Why `bl import` stopped: what went wrong, at which git commit, and the detail git or the
+/// changeset check gave.
+@derive(Eq, Show)
+pub struct NotImported {
+    pub kind: NotImported.Kind
+    pub commit: str = ""
+    pub detail: str = ""
+}
+
+/// `OtherHistory`: main holds changesets that are not this repository's first-parent line up to
+/// `commit`. `GitFailed`: git failed or printed what it does not. `LongMessage`: the commit's
+/// message is over [[bloodline.MAX_MESSAGE]]. `Unfit`: the commit cannot be a changeset, such as a
+/// path or author Bloodline refuses.
+@derive(Copy, Eq, Show)
+pub enum NotImported.Kind { OtherHistory, GitFailed, LongMessage, Unfit }
+
+pub fn NotImported.why(e: NotImported) -> str {
+    let at = if e.commit.is_empty() { "" } else { " at commit ${e.commit}" }
+    let more = if e.detail.is_empty() { "" } else { ": ${e.detail}" }
+    match e.kind {
+        .OtherHistory => "main holds history that is not this repository's first-parent line$at; import into an empty repository, or the one this import started$more",
+        .GitFailed => "git failed$at$more",
+        .LongMessage => "the message$at is over ${bloodline.MAX_MESSAGE} bytes, more than a changeset may carry",
+        .Unfit => "the commit$at cannot be a changeset$more",
+    }
+}
+
+/// How `p` is written as a changeset's `author`: `Name <email>`, which the mirror splits again.
+pub fn git_author(p: bloodline.git.Person) -> str { "${p.name} <${p.email}>" }
+
+/// Git's seconds as a changeset's `time` and `signed_time`.
+priv fn unix_time(secs: i64) -> (u64, Option<i64>) { if secs < 0 { (0, .Some(secs)) } else { (secs.to_u64(), .None) } }
+
+/// Git's zone as a changeset's `author_tz` or committer's `tz`: `+0000` is left empty.
+priv fn zone_of(z: str) -> str { if z == "+0000" { "" } else { z.clone() } }
+
+/// The changeset commit `sha`, read as `r`, becomes on `parent` with `changes`: its author,
+/// committer when not the author, times, zones and message, and as its git origin `sha`, the
+/// parents after the first, the other headers and, when not UTF-8, the message bytes.
+pub fn imported_set(r: bloodline.git.Read, sha: str, parent: str, move changes: Vec<bloodline.Change>) -> bloodline.Changeset fails { NotImported } {
+    if r.message.len() > bloodline.MAX_MESSAGE { fail NotImported { kind: .LongMessage, commit: sha.clone() } }
+    let a = r.commit.author.clone()
+    let (time, signed_time) = unix_time(a.secs)
+    let committer: Option<bloodline.Committer> = if r.commit.committer == a { .None } else {
+        let k = r.commit.committer.clone()
+        let (t, s) = unix_time(k.secs)
+        .Some(bloodline.Committer { name: git_author(k), time: t, tz: zone_of(k.zone), signed_time: s })
+    }
+    let raw = ""
+    if !r.utf8 { std.enc.push_hex(mut raw, r.message, r.message.len()) }
+    let dropped = [p.hex() for p in r.commit.parents[std.num.min(1, r.commit.parents.len())..]]
+    let headers = [bloodline.GitHeader { name: h.key.clone(), value: h.value.clone() } for h in r.commit.extra]
+    let message = if r.utf8 { r.commit.message.clone() } else { std.text.from_utf8_lossy(r.message) }
+    let set = bloodline.Changeset {
+        parent: parent.clone(), author: git_author(a), message, time, changes, author_tz: zone_of(a.zone), committer,
+        git: .Some(bloodline.GitOrigin { sha: sha.clone(), dropped, headers, raw_message: raw }), signed_time,
+    }
+    set.check() catch { bloodline.Invalid { kind, paths } => fail NotImported { kind: .Unfit, commit: sha.clone(), detail: "${bloodline.Invalid { kind, paths: paths.clone() }.problem().why} ${std.text.join(paths, ", ")}".trim().clone() } }
+    set
+}
