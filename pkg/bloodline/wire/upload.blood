@@ -82,5 +82,5 @@ pub fn Repo.git_fetch(r: Repo, mut m: GitMirror, f: bloodline.git.Fetch) -> GitA
     }
     let (head, follows) = fetch_preamble(if f.done { .None } else { .Some(acks) }, info)
     if !follows { return .Whole(head) }
-    .Pack(r.pack_send(m, plan, bodies, head)?)
+    .Pack(r.pack_send(m, plan, bodies, head, f.ofs_delta)?)
 }

@@ -40,6 +40,7 @@ pub struct Fetch {
     pub deepen: Deepen = .All
     pub include_tag: bool = false
     pub no_progress: bool = false
+    pub ofs_delta: bool = false
 }
 
 priv fn line_of(data: [u8]) -> str fails { Refused } {
@@ -102,8 +103,9 @@ priv fn oid_arg(a: str, from: u64) -> Oid fails { Refused } {
 /// The arguments this server does not take though git may send them, each with what follows it.
 pub const UNSUPPORTED: [str; 7] = ["deepen-since ", "deepen-not ", "filter ", "want-ref ", "packfile-uris ", "sideband-all", "wait-for-done"]
 
-/// The `fetch` arguments `args` give. `thin-pack` and `ofs-delta` are taken and change nothing:
-/// every object is sent whole. Any other argument is refused.
+/// The `fetch` arguments `args` give. `ofs-delta` lets the answer hold deltas against an earlier
+/// entry; `thin-pack` is taken and changes nothing (no delta names an object outside the pack).
+/// Any other argument is refused.
 pub fn fetch_args(args: [str]) -> Fetch fails { Refused } {
     let out = Fetch {}
     let depth: u64 = 0
@@ -112,7 +114,7 @@ pub fn fetch_args(args: [str]) -> Fetch fails { Refused } {
         if a.starts_with("want ") { out.wants.push(oid_arg(a, 5)?) } else if a.starts_with("have ") { out.haves.push(oid_arg(a, 5)?) } else if a.starts_with("shallow ") { out.shallows.push(oid_arg(a, 8)?) } else if a.starts_with("deepen ") {
             depth = std.num.parse_u64(a[7..a.len()]) catch { std.Malformed { .. } | std.Overflow { .. } => fail Refused { kind: .Argument, what: a.clone() } }
             if depth == 0 { fail Refused { kind: .Argument, what: a.clone() } }
-        } else if a == "deepen-relative" { relative = true } else if a == "done" { out.done = true } else if a == "include-tag" { out.include_tag = true } else if a == "no-progress" { out.no_progress = true } else if a != "thin-pack" && a != "ofs-delta" {
+        } else if a == "deepen-relative" { relative = true } else if a == "done" { out.done = true } else if a == "include-tag" { out.include_tag = true } else if a == "no-progress" { out.no_progress = true } else if a == "ofs-delta" { out.ofs_delta = true } else if a != "thin-pack" {
             for u in UNSUPPORTED { if a.starts_with(u) { fail Refused { kind: .Unsupported, what: a.clone() } } }
             fail Refused { kind: .Argument, what: a.clone() }
         }
