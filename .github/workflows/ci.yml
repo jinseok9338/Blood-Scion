@@ -26,8 +26,7 @@ jobs:
       - run: ./scripts/check-proofs.sh
       - run: ./scripts/check-resources.sh
       - run: ./scripts/check-restore.sh
-      - run: ./scripts/check-git-export.sh
-      - run: ./scripts/check-git-protocol.sh
+      - run: ./scripts/check-git-conformance.sh
 
   emails:
     runs-on: ubuntu-24.04
