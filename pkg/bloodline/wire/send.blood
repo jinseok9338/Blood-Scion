@@ -101,12 +101,15 @@ pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8
 }
 
 /// Takes the stored packs in `dir` that answer positions after `from`, one after another from
-/// the start, and answers the position they reach.
+/// the start while they hold no object twice ([[GitMirror.disjoint_through]]), and answers the
+/// position they reach: the rest is built fresh.
 priv fn PackSend.reuse(mut s: PackSend, m: GitMirror, dir: str, from: u64, to: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires from < to ensures { r => r >= from && r <= to } {
     let at = from
-    for part in plan_reuse(m.stored_packs(dir)?, from, to) {
+    let packs = m.stored_packs(dir)?
+    let apart = m.disjoint_through(dir, packs)?
+    for part in plan_reuse(packs, from, to) {
         let .Stored { p } = part else { return at }
-        if p.entry_bytes() == 0 { return at }
+        if p.entry_bytes() == 0 || (!s.packs.is_empty() && p.to > apart) { return at }
         s.packs.push(p.clone())
         at = p.to
     }

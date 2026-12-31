@@ -40,7 +40,8 @@ case_export() {
 
 # A file and its directory going back to bytes an earlier export packed: each export packs only
 # what no earlier pack holds, so a clone gets the three stored packs together, each object once
-# (transfer.fsckObjects).
+# (transfer.fsckObjects). A last pack as an older build wrote it (every object of its head, from
+# git pack-objects), with no bloodline-disjoint, is not sent with the packs before it.
 case_export_return() {
   git init -q src; mkdir src/d
   for v in one two one; do
@@ -52,6 +53,14 @@ case_export_return() {
   line src > want; serve
   g clone -q "$url" reused 2> clone.err || { cat clone.err; fail "a clone of packs holding bytes a path went back to was refused"; }
   same_history reused want; same_objects src HEAD reused HEAD
+  halt
+  x=repo/git.export; head=$(git -C "$x" rev-parse main)
+  { echo "$head"; git -C "$x" rev-parse "$head^{tree}"; git -C "$x" ls-tree -r -t "$head" | awk '$2 != "commit" { print $3 }'; } | git -C "$x" pack-objects -q --delta-base-offset --stdout > older.pack
+  rm "$x/objects/pack/pack-$head.idx" "$x/objects/pack/pack-$head.pack" "$x/bloodline-disjoint"
+  mv older.pack "$x/objects/pack/pack-$head.pack"; git index-pack -o "$x/objects/pack/pack-$head.idx" "$x/objects/pack/pack-$head.pack" > /dev/null
+  serve
+  g clone -q "$url" older 2> clone.err || { cat clone.err; fail "a clone of packs an older build wrote, overlapping, was refused"; }
+  same_history older want; same_objects src HEAD older HEAD
 }
 
 # git clone, clone --depth 1 and --depth 2, fetch, fetch --deepen and --unshallow, and ls-remote,

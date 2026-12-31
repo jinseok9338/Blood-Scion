@@ -1,10 +1,15 @@
 /// Packs an export published, as the source of fetch answers: a fetch sends them as they are,
 /// without building a pack per client, and builds objects fresh only for positions no such pack
 /// holds. Their entries are self-contained (a delta's base is in the same pack), so the entries of
-/// several packs, one after another under one pack head, are a pack git indexes. Two exports may
-/// each hold an object (bytes a path returns to), which `git index-pack --strict` (a client with
-/// `transfer.fsckObjects`) refuses within one pack; such a client needs the packs sent apart.
+/// several packs, one after another under one pack head, are a pack git indexes when no object is
+/// in two of them: `git index-pack --strict` (a client with `transfer.fsckObjects`) refuses an
+/// object twice. An export leaves out what earlier packs hold and then names its head in
+/// [[DISJOINT_FILE]]; packs an older build wrote may overlap, so only those it names go together.
 namespace bloodline
+
+/// The file in an export directory naming the head commit through whose position the published
+/// packs hold no object twice. Only an export that made sure of it writes it.
+pub const DISJOINT_FILE: str = "bloodline-disjoint"
 
 /// A pack an export published (synced, then its index written whole), holding the objects main
 /// positions after `from` through `to` first need: `count` entries in a pack of `bytes` bytes.
@@ -109,6 +114,45 @@ priv fn GitMirror.first_held(m: GitMirror, index: [u8], to: u64) -> u64 needs { 
         if bloodline.git.idx_holds(index, m.commit(mid)?) { hi = mid } else { lo = mid + 1 }
     }
     lo - 1
+}
+
+/// The main position through which the export in `dir` with published packs `packs` holds no
+/// object twice: the one [[DISJOINT_FILE]] names, but never before the first pack's end (a pack
+/// alone holds each object once), and 0 without packs.
+pub fn GitMirror.disjoint_through(m: GitMirror, dir: str, packs: [StoredPack]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires packs_by_from(packs) {
+    let first = if packs.is_empty() { 0 } else { packs[0].to }
+    let path = std.path.join(dir, DISJOINT_FILE)
+    if !std.sys.Fs.exists(path)? { return first }
+    let line = std.sys.Fs.read(path)?
+    let text: Option<str> = try std.bytes.Bytes.from_vec(line[0..std.num.min(line.len(), 40)].to_vec()).to_str()
+    let sha = text ?? ""
+    if line.len() != 41 || line[40] != '\n' || !is_git_sha(sha) { return first }
+    match m.position(bloodline.git.Oid.parse(sha))? {
+        .Some(at) => std.num.max(at, first),
+        .None => first,
+    }
+}
+
+/// Whether a pack of `packs` holds `id`, read from each index a few ids at a time.
+pub fn packs_hold(packs: [StoredPack], id: bloodline.git.Oid) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for p in packs { if p.holds(id)? { return true } }
+    false
+}
+
+/// Whether a pack of `packs` holds an object the index at `idx` lists, read 4,096 ids at a time.
+pub fn idx_overlaps(idx: str, packs: [StoredPack]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if packs.is_empty() { return false }
+    let fd = std.sys.Fs.open(idx, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let n = std.bytes.load_u32_be(std.sys.Fs.read_exact_at(fd, 8 + 255 * 4, 4)?, 0).to_u64()
+    let at: u64 = 0
+    while at < n {
+        let k = std.num.min(n - at, 4096)
+        let ids = std.sys.Fs.read_exact_at(fd, 8 + 256 * 4 + 20 * at, 20 * k)?
+        for i in 0..k { if packs_hold(packs, bloodline.git.Oid.from_raw(ids[20 * i..20 * i + 20]))? { return true } }
+        at += k
+    }
+    false
 }
 
 /// Whether the pack's index lists `id`, read from disk a few ids at a time.
