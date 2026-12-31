@@ -130,6 +130,13 @@ pub fn published(path: str) -> Option<PackPublished> needs { std.sys.Fs } fails 
     if std.sys.Fs.exists(path)? { .Some(PackPublished { idx: path.clone() }) } else { .None }
 }
 
+/// Spends the proof once the pack it covers is listed to be sent as it is, and answers its
+/// index's path.
+pub fn reused(move p: PackPublished) -> str {
+    let PackPublished { idx } = move p
+    idx
+}
+
 /// Points the git ref file `path` at `line`, whole or not at all, once `p` proves the pack it
 /// needs is on disk, and spends the proof.
 pub fn point_ref(path: str, line: str, move p: PackPublished) needs { std.sys.Fs } fails { std.sys.IoError } {

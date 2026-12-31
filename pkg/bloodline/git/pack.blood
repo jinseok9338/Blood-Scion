@@ -162,6 +162,28 @@ pub fn by_id(packed: [Packed]) -> Vec<Packed> ensures { r => r.len() == packed.l
     out
 }
 
+/// How many objects `index` lists.
+pub fn idx_count(index: [u8]) -> u64 {
+    if index.len() < 8 + 256 * 4 { 0 } else { std.bytes.load_u32_be(index, 8 + 255 * 4).to_u64() }
+}
+
+/// Whether `index` lists `id`: its fan-out narrows the search to ids with the same first byte;
+/// `false` for an index too short for its tables.
+pub fn idx_holds(index: [u8], id: Oid) -> bool {
+    if index.len() < 8 + 256 * 4 { return false }
+    let first = id.raw[0].to_u64()
+    let lo = if first == 0 { 0 } else { std.bytes.load_u32_be(index, 8 + 4 * (first - 1)).to_u64() }
+    let hi = std.bytes.load_u32_be(index, 8 + 4 * first).to_u64()
+    if lo > hi || index.len() < 8 + 256 * 4 + 20 * hi { return false }
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let x = Oid.from_raw(index[8 + 256 * 4 + 20 * mid..8 + 256 * 4 + 20 * mid + 20])
+        if x == id { return true }
+        if x.before(id) { lo = mid + 1 } else { hi = mid }
+    }
+    false
+}
+
 /// The length of the index of `packed`.
 pub fn idx_size(packed: [Packed]) -> u64 {
     let big: u64 = 0

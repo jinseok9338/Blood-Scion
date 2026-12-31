@@ -100,3 +100,14 @@ test "ids_rise holds only when each id sorts strictly before the next" {
 test "crc32 is the CRC-32 git keeps for each entry" {
     assert std.hash.crc32(std.bytes.of_str("123456789")) == 0xcbf43926
 }
+
+test "idx_holds finds every id an index lists and no other, and idx_count counts them" {
+    let (_, sum, packed) = pack_of(fixture()?)
+    let index = idx(by_id(packed), sum)
+    assert idx_count(index) == 4
+    for p in packed { assert idx_holds(index, p.id) }
+    let others = ["0000000000000000000000000000000000000000", "ce013625030ba8dba906f756967f9e9ca394464b", "ffffffffffffffffffffffffffffffffffffffff", "4163036efa65bd4a469e752267498f01ea36a55b"]
+    for id in others { assert !idx_holds(index, Oid.parse(id)) }
+    assert !idx_holds(index[0..1000], packed[0].id) && idx_count(index[0..1000]) == 0
+    assert !idx_holds(idx([], sum), packed[0].id)
+}
