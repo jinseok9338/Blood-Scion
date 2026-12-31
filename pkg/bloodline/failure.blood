@@ -77,7 +77,7 @@ pub struct Problem {
 
 pub fn Invalid.problem(e: Invalid) -> Problem {
     let why = match e.kind {
-        .EmptyChangeset => "empty changeset",
+        .EmptyChangeset => "empty changeset: only one imported from git may change nothing",
         .BadPath => "bad path",
         .BadBlobId => "bad blob id",
         .DuplicatePath => "path listed twice",

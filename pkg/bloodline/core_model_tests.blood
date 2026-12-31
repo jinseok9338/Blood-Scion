@@ -3,6 +3,7 @@ namespace bloodline
 /// One draft as the model sees it: written on main (`on` 0, at main position `base`) or on draft
 /// `on - 1`, setting `path` to `content` (0 deletes, [[MODEL_LINK]] puts a gitlink), and the main
 /// position it `landed` at (0: not yet).
+/// Path [[MODEL_NONE]] changes nothing: a commit imported from git that changed no file.
 @derive(Copy, Eq, Hash, Show)
 priv struct MDraft {
     on: u8
@@ -31,11 +32,14 @@ priv enum MAct {
 
 /// Pushrebase on two files, stated without the index: a stack lands when no file it changes
 /// moved on main since its base, other than by its own landed drafts, and it deletes only live
-/// files, a gitlink counting as one. Landing appends one position per unlanded draft. A restart changes nothing.
+/// files, a gitlink counting as one. A draft that changes nothing lands wherever it is and takes a position all the same. Landing appends one position per unlanded draft. A restart changes nothing.
 @derive(Copy)
 priv struct CoreModel {
     max_drafts: u64
 }
+
+/// The path that stands for no change at all.
+priv const MODEL_NONE: u8 = 2
 
 priv fn model_path(p: u8) -> str { if p == 0 { "a" } else { "b" } }
 
@@ -73,7 +77,7 @@ priv fn model_land(s: MState, k: u64) -> MState {
     let over: Vec<u8> = [2, 2]
     for j in chain {
         let d = s.drafts[j]
-        if d.landed > 0 { continue }
+        if d.landed > 0 || d.path == MODEL_NONE { continue }
         let p = d.path.to_u64()
         let last = s.touched[p]
         let live = if over[p] == 2 { s.files[p] != 0 } else { over[p] == 1 }
@@ -84,9 +88,10 @@ priv fn model_land(s: MState, k: u64) -> MState {
         if next.drafts[j].landed > 0 { continue }
         let p = next.drafts[j].path.to_u64()
         next.len += 1
+        next.drafts[j].landed = next.len
+        if p == MODEL_NONE.to_u64() { continue }
         next.files[p] = next.drafts[j].content
         next.touched[p] = next.len
-        next.drafts[j].landed = next.len
     }
     next
 }
@@ -99,6 +104,7 @@ impl verify.Model<MState, MAct> for CoreModel {
                 for path in 0..2u64 {
                     for content in 0..MODEL_LINK.to_u64() + 1 { out.push(MAct.Commit { on: on.to_u8(), path: path.to_u8(), content: content.to_u8() }) }
                 }
+                out.push(MAct.Commit { on: on.to_u8(), path: MODEL_NONE, content: 0 })
             }
         }
         for k in 0..s.drafts.len() { out.push(MAct.Land { k: k.to_u8() }) }
@@ -149,6 +155,7 @@ priv fn observe_repo(r: Repo, made: [MDraft], ids: [str]) -> MState needs { std.
 /// The changeset a client sends for `Commit { on, path, content }` as its `n`th draft.
 priv fn model_changeset(head: str, ids: [str], n: u64, on: u8, path: u8, content: u8) -> Changeset {
     let parent = if on == 0 { head.clone() } else { ids[on.to_u64() - 1].clone() }
+    if path == MODEL_NONE { return Changeset { parent, author: "m", message: "d$n", time: 1, changes: [], git: .Some(GitOrigin { sha: std.text.repeat("a", 40) }) } }
     Changeset { parent, author: "m", message: "d$n", time: 1, changes: [model_change(path, content)] }
 }
 

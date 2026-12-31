@@ -1,0 +1,34 @@
+namespace bloodline
+
+priv fn empty_import(r: Repo, n: u64) -> Changeset { Changeset { parent: r.head(), author: "a", message: "empty $n", time: n, changes: [], git: .Some(GitOrigin { sha: std.text.repeat("${n % 10}", 40) }) } }
+
+test "only a changeset imported from git may change nothing" {
+    let plain = Changeset { parent: "", author: "a", message: "m", time: 1, changes: [] }
+    let refused = try { plain.check()?; false } catch { Invalid { kind, .. } => kind == .EmptyChangeset }
+    assert refused
+    Changeset { git: .Some(GitOrigin { sha: std.text.repeat("a", 40) }), ..plain }.check()?
+}
+
+test "imported changesets that change nothing take main positions, fill whole roots, and leave main's files as they were after a restart" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        {
+            let r = Repo.open_with("/r", 2)?
+            defer Repo.close(move r)
+            for n in 0..3u64 { let _ = r.land(r.commit(empty_import(r, n))?)? }
+            let blob = r.put_blob(std.bytes.of_str("x\n"), "")?
+            let _ = r.land(r.commit(Changeset { parent: r.head(), author: "a", message: "f", time: 9, changes: [Change { path: "f", blob }] })?)?
+            for n in 3..6u64 { let _ = r.land(r.commit(empty_import(r, n))?)? }
+        }
+        let r = Repo.open_with("/r", 2)?
+        defer Repo.close(move r)
+        assert r.state.with { mut s => s.index.main_ids.len() } == 7
+        assert [f.path.clone() for f in r.list("main", "")?] == ["f"]
+        assert [l.message.clone() for l in r.log("f", 5)?] == ["f"]
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        m.advance(r, r.shown())?
+        let trees = [m.rows.get(p - 1)?[20..40].to_vec() for p in 1..8u64]
+        assert trees[0] == trees[1] && trees[1] == trees[2] && trees[2] != trees[3] && trees[3] == trees[6]
+        assert bloodline.git.Oid.from_raw(trees[0]).hex() == "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    }
+}
