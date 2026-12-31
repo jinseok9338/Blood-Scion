@@ -151,7 +151,7 @@ priv struct CoreSut {
 
 /// [[Squeeze]] on the calling thread, each blob alone: a `verify.Sut` step can start no thread for
 /// a lane, and the model's blobs are a few bytes, so only `pack` is asked and a delta never pays.
-priv layer Squeeze.Inline: Squeeze {
+pub layer Squeeze.Inline: Squeeze {
     fn pack(move _base: Vec<Stored>, bytes: [u8]) -> Packed fails { Damaged, Broken } { Packed { stored: std.compress.zstd.compress(bytes), delta: false } }
     fn measure(_base: [Stored], _bytes: [u8]) -> u64 fails { Damaged, Broken } { fail Broken { kind: .WriteFailed } }
     fn write(_fd: std.os.Fd, _at: u64, _base: [Stored], _bytes: [u8]) -> u64 fails { std.sys.IoError, Damaged, Broken } { fail Broken { kind: .WriteFailed } }
