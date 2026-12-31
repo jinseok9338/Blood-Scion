@@ -1,0 +1,49 @@
+/// How [[Live]] answers the git read protocol: it turns each failure into an answer once, here.
+namespace bloodline.server
+
+/// The answer to git request `body`, or `.None` once its pack waits in `packs` under `flight`.
+/// A refused request answers an `ERR` line git prints; a failure of the stores answers as the API's do.
+priv fn git_upload_answer(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>, packs: Mutex<Map<u64, bloodline.PackSend>>, flight: u64, body: [u8], encoding: str) -> Option<http.Response> needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+    let op = "git_upload_pack"
+    let answer = try {
+        fresh(repo, op)?
+        try { git.with { mut m => repo.git_upload(mut m, body, encoding)? } } catch {
+            bloodline.git.Refused { kind, what } => {
+                let e = bloodline.git.Refused { kind, what }
+                Audit.record(Event { event: "refused", route: op, status: 200, detail: e.line() })
+                return .Some(git_body("result", bloodline.git_error(e)))
+            },
+            bloodline.Damaged { id: bad, at } => fail answer_damaged(op, bad, at),
+            bloodline.Broken { kind, at, detail } => fail answer_broken(op, kind, at, detail),
+            std.sys.IoError { kind, path } => fail internal(op, "${std.text.show(kind)} $path"),
+        }
+    } catch { http.Answered { answer } => return .Some(answer) }
+    match answer {
+        .Whole(b) => .Some(git_body("result", b)),
+        .Pack(s) => {
+            packs.with { mut p => p.insert(flight, s) }
+            .None
+        },
+    }
+}
+
+/// Adds the next part of pack `flight` to `out`, true once it is whole or gone. A failure ends the
+/// answer with an error on sideband 3, which git prints, and goes to the audit log.
+priv fn git_pull_answer(repo: bloodline.Repo, git: Mutex<bloodline.GitMirror>, packs: Mutex<Map<u64, bloodline.PackSend>>, flight: u64, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, bloodline.BlobStore, Audit } {
+    let .Some(s) = packs.with { mut p => p.remove(flight) } else { return true }
+    let detail = try {
+        let done = git.with { mut m => repo.send_step(m, mut s, mut out)? }
+        if !done {
+            packs.with { mut p => p.insert(flight, s) }
+            return false
+        }
+        return true
+    } catch {
+        bloodline.Damaged { id, at } => "damaged blob $id: $at",
+        bloodline.Broken { detail, .. } => detail.clone(),
+        std.sys.IoError { kind, path } => "${std.text.show(kind)} $path",
+    }
+    Audit.record(Event { event: "failed", route: "git_upload_pack", status: 200, detail })
+    bloodline.git.push_band(mut out, 3, std.bytes.of_str("the server could not read its storage\n"))
+    true
+}

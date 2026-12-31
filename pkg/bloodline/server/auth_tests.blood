@@ -25,6 +25,9 @@ test "a token reaches only what its role allows, and anything else is refused be
         (http.Method.Delete, "/tags/{name}", .Some("Bearer $admin"), Access.Allowed { name: "root" }),
         (http.Method.Post, "/env/{name}", .Some("Bearer $admin"), Access.Allowed { name: "root" }),
         (http.Method.Post, "/tags", .Some("Bearer $writer"), Access.Allowed { name: "alice" }),
+        (http.Method.Post, "/git-upload-pack", .Some("Bearer $reader"), Access.Allowed { name: "ci" }),
+        (http.Method.Post, "/git-upload-pack", .None, Access.Unauthenticated),
+        (http.Method.Get, "/info/refs", .Some("Bearer $reader"), Access.Allowed { name: "ci" }),
     ]
     for (method, pattern, auth, want) in cases { assert access(t, method, pattern, auth, 1000) == want }
     assert access(t, http.Method.Get, "/head", .Some("Bearer $reader"), 2000) == Access.Allowed { name: "ci" }
