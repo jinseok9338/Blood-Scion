@@ -1,0 +1,229 @@
+/// The derived path tree as runs. Each root's batch of main positions writes one run: the paths it
+/// changed, sorted, each with twice the offset of its newest version plus one when it is a live
+/// file there, in nodes of at most [[NODE_FANOUT]]. [[MERGE_RUNS]] runs of one level merge into one
+/// run a level up that keeps each path's newest value. A root names the runs it reads in a cover
+/// node, oldest first. No run is rewritten, so every root reads as it did when it was made.
+namespace bloodline
+
+/// Runs of one level a cover holds before they merge into one run a level up.
+pub const MERGE_RUNS: u64 = 8
+
+/// The most entries a merge or a listing reads from one run at a time.
+priv const RUN_PAGE: u64 = 1024
+
+/// What a cover node names: its runs, oldest first, with their levels, and the top of the tree
+/// that counts live files under each directory.
+priv struct RunSet {
+    priv levels: Vec<u64>
+    priv runs: Vec<u64>
+    priv dirs: u64
+}
+
+/// The cover at `top`; the cover at 0 has no runs.
+priv fn cover_at(mut d: Derived, top: u64) -> RunSet needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if top == 0 { return RunSet { levels: [], runs: [], dirs: 0 } }
+    match d.get(top)? {
+        .Cover { levels, runs, dirs } => RunSet { levels, runs, dirs },
+        _ => fail Broken { kind: .CorruptDerived, at: top },
+    }
+}
+
+priv fn below(key: str, hi: Option<str>) -> bool {
+    match hi {
+        .Some(h) => key < h,
+        .None => true,
+    }
+}
+
+/// The value `path` holds in the newest of `runs` that names it.
+priv fn newest_in(mut d: Derived, runs: [u64], path: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let i = runs.len()
+    while i > 0 {
+        i -= 1
+        if val_in(mut d, runs[i], path)? is .Some(v) { return .Some(v) }
+    }
+    .None
+}
+
+/// The value `path` holds in the cover at `top`: twice its newest version's offset, plus one when
+/// it is a live file there.
+pub fn Derived.newest(mut d: Derived, top: u64, path: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let c = cover_at(mut d, top)?
+    newest_in(mut d, c.runs, path)?
+}
+
+/// How many live files lie under the directory `name` in the cover at `top`.
+pub fn Derived.under(mut d: Derived, top: u64, name: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let c = cover_at(mut d, top)?
+    (val_in(mut d, c.dirs, name)? ?? 0) / 2
+}
+
+/// Appends to `out` the entries of the run at `at` with paths from `lo` up to, not including,
+/// `hi`, dead ones too, until `out` holds `max`.
+priv fn run_entries(mut d: Derived, at: u64, lo: str, hi: Option<str>, max: u64, mut out: Vec<(str, u64)>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    if out.len() >= max { return }
+    match d.get(at)? {
+        .Leaf { keys, vals } => {
+            for i in 0..keys.len() {
+                if out.len() < max && keys[i] >= lo && below(keys[i], hi) { out.push((keys[i].clone(), vals[i])) }
+            }
+        },
+        .Inner { keys, kids, .. } => {
+            for i in 0..keys.len() {
+                if (i + 1 == keys.len() || keys[i + 1] > lo) && below(keys[i], hi) { run_entries(mut d, kids[i], lo, hi, max, mut out)? }
+            }
+        },
+        _ => fail Broken { kind: .CorruptDerived, at },
+    }
+}
+
+/// Up to `max` paths of `runs` (oldest first) from `lo` up to, not including, `hi`, in path order,
+/// each with its value in the newest run that names it; only live files when `live`. Each run is
+/// read a page at a time, and paths are taken only up to the last one every full page reached.
+priv fn merged(mut d: Derived, runs: [u64], lo: str, hi: Option<str>, max: u64, live: bool) -> Vec<(str, u64)> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let out: Vec<(str, u64)> = []
+    let from = lo.clone()
+    while out.len() < max {
+        let page = std.num.max(16, std.num.min(RUN_PAGE, max - out.len()))
+        let all: Vec<(str, u64, u64)> = []
+        let edge: Option<str> = .None
+        for i in 0..runs.len() {
+            let got: Vec<(str, u64)> = []
+            run_entries(mut d, runs[i], from, hi, page, mut got)?
+            if got.len() == page {
+                let last = got[got.len() - 1].0.clone()
+                edge = .Some(if edge is .Some(e) && e < last { e } else { last })
+            }
+            for (k, v) in move got { all.push((k, v, runs.len() - i)) }
+        }
+        all.sort_by { a, b => a.0.cmp(b.0).then(a.2.cmp(b.2)) }
+        let i: u64 = 0
+        while i < all.len() && out.len() < max {
+            if edge is .Some(e) && all[i].0 > e { break }
+            if !live || all[i].1 % 2 == 1 { out.push((all[i].0.clone(), all[i].1)) }
+            let j = i + 1
+            while j < all.len() && all[j].0 == all[i].0 { j += 1 }
+            i = j
+        }
+        match edge {
+            .Some(e) => from = "$e\u{0}",
+            .None => return out,
+        }
+    }
+    out
+}
+
+/// Every path of the cover at `top` with its value, dead ones too, in path order.
+pub fn Derived.entries(mut d: Derived, top: u64) -> Vec<(str, u64)> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let c = cover_at(mut d, top)?
+    merged(mut d, c.runs, "", .None, std.u64.MAX, false)?
+}
+
+/// The first `limit` files in the cover at `top` that are `prefix` or lie under it as a
+/// directory, and sort after `after` ("" for from the first), in path order.
+pub fn Derived.list(mut d: Derived, top: u64, prefix: str, after: str, limit: u64) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let out: Vec<File> = []
+    let from = if after.is_empty() { "" } else { "$after\u{0}" }
+    let c = cover_at(mut d, top)?
+    if prefix.is_empty() {
+        files_of(mut d, c.runs, from, .None, limit, mut out)?
+        return out
+    }
+    if limit > 0 && prefix > after {
+        if d.file(top, prefix)? is .Some(f) { out.push(f) }
+    }
+    let lo = "$prefix/"
+    files_of(mut d, c.runs, if from > lo { from } else { lo }, .Some("${prefix}0"), limit, mut out)?
+    out
+}
+
+priv fn files_of(mut d: Derived, runs: [u64], lo: str, hi: Option<str>, limit: u64, mut out: Vec<File>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires out.len() <= limit {
+    let page = merged(mut d, runs, lo, hi, limit - out.len(), true)?
+    for (path, val) in move page {
+        let v = version_node(mut d, val / 2)?
+        out.push(File { path, blob: v.blob.hex(), exec: v.exec })
+    }
+}
+
+/// [[Derived.grow_flips]] without the flips.
+pub fn Derived.grow(mut d: Derived, top: u64, edits: Vec<Edit>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires !edits.is_empty() {
+    let flips: Vec<Edit> = []
+    d.grow_flips(top, edits, mut flips)?
+}
+
+/// Writes the run that `edits` make over the cover at `top`, merges every level that is full, and
+/// returns the new cover. A path edited at several positions gets a version for each, linked in
+/// position order. Appends to `flips` an edit for each edit that makes its path a live file or
+/// stops it being one, with blob "1" or "", and counts those in the directory tree.
+pub fn Derived.grow_flips(mut d: Derived, top: u64, edits: Vec<Edit>, mut flips: Vec<Edit>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires !edits.is_empty() {
+    let c = cover_at(mut d, top)?
+    let sorted = edits.clone()
+    sorted.sort_by { a, b => a.change.path.cmp(b.change.path).then(a.pos.cmp(b.pos)) }
+    let ks: Vec<str> = []
+    let vs: Vec<u64> = []
+    let mine: Vec<Edit> = []
+    for e in sorted {
+        let ch = e.change
+        let had: u64 = 0
+        if !ks.is_empty() && ks[ks.len() - 1] == ch.path {
+            had = vs[vs.len() - 1]
+            ks.truncate(ks.len() - 1)
+            vs.truncate(vs.len() - 1)
+        } else {
+            had = newest_in(mut d, c.runs, ch.path)? ?? 0
+        }
+        let gone = ch.blob.is_empty()
+        if (had % 2 == 1) == gone { mine.push(Edit { pos: e.pos, change: Change { path: ch.path.clone(), blob: if gone { "" } else { "1" } } }) }
+        let blob = if gone { Id.none() } else { Id.parse(ch.blob) }
+        let v = d.put(Node.Version { v: Version { pos: e.pos, blob, exec: ch.exec, gone, prev: had / 2 } })?
+        ks.push(ch.path.clone())
+        vs.push(2 * v + (if gone { 0 } else { 1 }))
+    }
+    c.runs.push(top_of(mut d, put_leaves(mut d, ks, vs)?)?)
+    c.levels.push(0)
+    merge_full(mut d, mut c)?
+    let under: Vec<Edit> = []
+    for f in mine {
+        for dir in dirs_above(f.change.path) { under.push(Edit { pos: f.pos, change: Change { path: dir.clone(), blob: f.change.blob.clone() } }) }
+    }
+    if !under.is_empty() { c.dirs = d.tally(c.dirs, under)? }
+    flips.append_move(mine)
+    d.put(Node.Cover { levels: c.levels, runs: c.runs, dirs: c.dirs })?
+}
+
+/// The top of the run whose lowest nodes are `kids`.
+priv fn top_of(mut d: Derived, kids: Vec<Kid>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } requires !kids.is_empty() {
+    let k = kids.clone()
+    while k.len() > 1 { k = put_inners(mut d, k)? }
+    k[0].at
+}
+
+/// Merges the last [[MERGE_RUNS]] runs of `c` into one run a level up while they are all of one
+/// level.
+priv fn merge_full(mut d: Derived, mut c: RunSet) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    loop {
+        let n = c.runs.len()
+        if n < MERGE_RUNS { return }
+        let level = c.levels[n - 1]
+        for i in n - MERGE_RUNS..n { if c.levels[i] != level { return } }
+        let run = merge_runs(mut d, c.runs[n - MERGE_RUNS..n])?
+        c.runs.truncate(n - MERGE_RUNS)
+        c.levels.truncate(n - MERGE_RUNS)
+        c.runs.push(run)
+        c.levels.push(level + 1)
+    }
+}
+
+/// One run holding every path of `runs` (oldest first) with its value in the newest run naming it,
+/// written a page at a time.
+priv fn merge_runs(mut d: Derived, runs: [u64]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires !runs.is_empty() {
+    let kids: Vec<Kid> = []
+    let from = ""
+    loop {
+        let page = merged(mut d, runs, from, .None, RUN_PAGE, false)?
+        if page.is_empty() { break }
+        from = "${page[page.len() - 1].0}\u{0}"
+        kids.append_move(put_leaves(mut d, [p.0.clone() for p in page], [p.1 for p in page])?)
+    }
+    top_of(mut d, kids)?
+}

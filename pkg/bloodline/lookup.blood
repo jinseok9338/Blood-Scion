@@ -1,5 +1,5 @@
-/// Point reads of the derived trees: one path, its versions, and how many live keys a range
-/// holds. They look at cached nodes in place instead of copying them.
+/// Point reads of the derived trees and runs: one path, its versions, and how many live keys a
+/// range of a counting tree holds. They look at cached nodes in place instead of copying them.
 namespace bloodline
 
 /// Runs `f` on the node at `at`: in place when the cache holds it, else on the node read from
@@ -12,16 +12,16 @@ priv fn peek<R>(mut d: Derived, at: u64, f: Node -> R) -> R needs { std.sys.Fs }
     f(n)
 }
 
-/// What one node says about a path: look in this child next, the path's newest version is at
-/// this offset, the path is not in the tree, or the node is of a kind that cannot be here.
+/// What one node says about a path: look in this child next, the path holds this value, the
+/// path is not in the tree, or the node is of a kind that cannot be here.
 @derive(Copy)
-priv enum Step { Next { at: u64 }, Found { at: u64 }, Absent, Bad }
+priv enum Step { Next { at: u64 }, Found { val: u64 }, Absent, Bad }
 
 priv fn step_to(n: Node, path: str) -> Step {
     match n {
         .Leaf { keys, vals } => {
             for i in 0..keys.len() {
-                if keys[i] == path { return Step.Found { at: vals[i] / 2 } }
+                if keys[i] == path { return Step.Found { val: vals[i] } }
             }
             Step.Absent
         },
@@ -30,7 +30,7 @@ priv fn step_to(n: Node, path: str) -> Step {
             while i > 0 && keys[i] > path { i -= 1 }
             Step.Next { at: kids[i] }
         },
-        .Version { .. } => Step.Bad,
+        .Version { .. } | .Cover { .. } => Step.Bad,
     }
 }
 
@@ -40,19 +40,28 @@ priv fn version_node(mut d: Derived, at: u64) -> Version needs { std.sys.Fs } fa
     v ?? fail Broken { kind: .CorruptDerived, at }
 }
 
-/// The newest version of `path` in the tree at `top`; `.None` when no change named the path.
-pub fn Derived.find(mut d: Derived, top: u64, path: str) -> Option<Version> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+/// The value `path` holds in the tree or run at `top`; `.None` when it holds none.
+priv fn val_in(mut d: Derived, top: u64, path: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let at = top
     while at != 0 {
         let step = peek(mut d, at) { n => step_to(n, path) }?
         match step {
             .Next { at: kid } => at = kid,
-            .Found { at: v } => return .Some(version_node(mut d, v)?),
+            .Found { val } => return .Some(val),
             .Absent => return .None,
             .Bad => fail Broken { kind: .CorruptDerived, at },
         }
     }
     .None
+}
+
+/// The newest version of `path` in the runs of the cover at `top`; `.None` when no change named
+/// the path.
+pub fn Derived.find(mut d: Derived, top: u64, path: str) -> Option<Version> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    match d.newest(top, path)? {
+        .Some(val) => .Some(version_node(mut d, val / 2)?),
+        .None => .None,
+    }
 }
 
 /// `path` in the tree at `top`, unless it is deleted or was never there.
@@ -93,7 +102,7 @@ priv fn part_of(n: Node, lo: str, hi: str) -> Part {
                 if keys[i] >= lo && !last && keys[i + 1] <= hi { out.counted += lives[i] } else { out.edges.push(kids[i]) }
             }
         },
-        .Version { .. } => out.bad = true,
+        .Version { .. } | .Cover { .. } => out.bad = true,
     }
     out
 }
