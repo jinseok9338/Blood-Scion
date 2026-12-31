@@ -43,8 +43,10 @@ case_old_mode() {
   grep -q 'gives each the id it has in src, up to' import.out || fail "bl import did not say the ids are kept: $(cat import.out)"
 }
 
-# A non-UTF-8 author, a non-UTF-8 committer with a signature and a latin1 message, and a header
-# with no value keep their commit ids and objects through GET /git/sha, a clone and an export. A non-UTF-8 path stops bl import as Unfit and main does not move.
+# A non-UTF-8 author, a non-UTF-8 committer with a signature and a latin1 message, a header with
+# no value, and then latin1 paths (one a directory) keep their commit ids and objects through GET
+# /git/sha, a clone and an export. Bloodline shows such a path with U+F700 plus each byte that is
+# not UTF-8. The paths are compared as git trees, not checked out: some file systems refuse them.
 case_non_utf8() {
   git init -q src; cd src
   x=$(printf 'x\n' | git hash-object -w --stdin); p='A <a@example.com> 1 +0000'; j='Jos\0351 <j@example.com> 2 +0000'
@@ -54,12 +56,13 @@ case_non_utf8() {
   c=$(raw "tree $t\nparent $c\nauthor $p\ncommitter Ren\0351 <r@example.com> 3 +0100\nencoding latin1\ngpgsig -----BEGIN-----\n \n -----END-----\n\ncaf\0351\n")
   c=$(raw "tree $t\nparent $c\nauthor $p\ncommitter $p\nnovalue\n\nheader without a value\n")
   git update-ref refs/heads/main "$c"
-  git update-ref refs/heads/bad "$(raw "tree $(printf '100644 blob %s\tcaf\351\n' "$x" | git mktree)\nparent $c\nauthor $p\ncommitter $p\n\nlatin1 path\n")"; cd ..
+  d=$(printf '100644 blob %s\tna\357ve\n' "$x" | git mktree)
+  git update-ref refs/heads/latin "$(raw "tree $(printf '100644 blob %s\tcaf\351\n100644 blob %s\ta\303\n040000 tree %s\td\351j\340\n' "$x" "$x" "$d" | git mktree)\nparent $c\nauthor $p\ncommitter $p\n\nlatin1 paths\n")"; cd ..
   roundtrip src
   while read -r c; do same_objects src "$c" clone "$c"; same_objects src "$c" out.git "$c"; done < want
-  serve
-  ! "$bl" import src "$url" --rev bad > bad.out 2>&1 || fail "a non-UTF-8 path was imported"
-  grep -q 'a path is not UTF-8' bad.out || fail "bl import did not say why: $(cat bad.out)"
-  [ "$(shas | wc -l | tr -d ' ')" -eq 4 ] || fail "main moved"
-  echo "reported: a non-UTF-8 path stops bl import as unfit (#198)"
+  serve; import src latin; line src latin > want; shas > mirrored
+  cmp -s mirrored want || { diff mirrored want || true; fail "GET /git/sha does not give the commits of the latin1 paths"; }
+  api "$url/list/main" | grep -q 'caf\\uf7e9' || api "$url/list/main" | grep -q "caf$(printf '\357\237\251')" || fail "main does not show caf\\xe9 as caf U+F7E9: $(api "$url/list/main")"
+  g clone -q --no-checkout "$url" latin; same_history latin want; same_objects src latin latin HEAD; halt
+  "$bl" export repo latin.git > /dev/null; same_history latin.git want main; same_objects src latin latin.git main
 }
