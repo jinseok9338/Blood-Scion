@@ -1,0 +1,128 @@
+namespace bloodline
+
+test "a name is taken only when git could use it as one part of a ref name" {
+    let cases: Vec<(str, bool)> = [
+        ("v1.2.0", true), ("prod", true), ("release-1.x", true), ("a@b", true), ("v1_rc+2", true),
+        ("", false), ("@", false), ("a/b", false), ("a..b", false), ("a@{1}", false), (".hidden", false),
+        ("-rf", false), ("end.", false), ("v1.lock", false), ("a b", false), ("a\tb", false), ("a\u{7f}", false),
+        ("a~1", false), ("a^", false), ("a:b", false), ("a?", false), ("a*", false), ("a[0", false), ("a\\b", false),
+        ("x".repeat(MAX_NAME), true), ("x".repeat(MAX_NAME + 1), false),
+    ]
+    for (name, ok) in cases { assert is_ref_name(name) == ok }
+}
+
+priv fn test_key() -> std.crypto.SipKey { std.crypto.SipKey.from_bytes([1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) }
+
+/// What folding `n` into names that went through `before`, main holding `main` positions, answers:
+/// `ok`, or the failure's kind.
+priv fn fold_answer(before: [Naming], n: Naming, main: u64) -> str fails { Invalid, Missing, NameConflict } {
+    let x = Names.new(test_key())
+    for b in before { x.apply(b, .None, x.records().len(), main)? }
+    try { x.apply(n, .None, 99, main)?; "ok" } catch {
+        Invalid { kind, .. } => "invalid ${std.text.show(kind)}",
+        Missing { kind, .. } => "missing ${std.text.show(kind)}",
+        NameConflict { kind, .. } => "conflict ${std.text.show(kind)}",
+    }
+}
+
+priv fn tag(name: str, pos: u64) -> Naming { Naming.Tag { name: name.clone(), pos, note: .None } }
+
+test "a tag goes once on a position main has, and an admin deletion keeps its name taken" {
+    let note = TagNote { tagger: Committer { name: "Ann <ann@example.com>", time: 7, tz: "+0900" }, message: "release" }
+    let cases: Vec<(Vec<Naming>, Naming, str)> = [
+        ([], tag("v1", 1), "ok"),
+        ([], tag("v1", 3), "ok"),
+        ([], tag("v1", 0), "missing Kind.Revision"),
+        ([], tag("v1", 4), "missing Kind.Revision"),
+        ([], tag("a/b", 1), "invalid Kind.BadName"),
+        ([], Naming.Tag { name: "v1", pos: 1, note: .Some(note.clone()) }, "ok"),
+        ([], Naming.Tag { name: "v1", pos: 1, note: .Some(TagNote { tagger: Committer { name: "", time: 1 }, message: "" }) }, "invalid Kind.BadCommitter"),
+        ([], Naming.Tag { name: "v1", pos: 1, note: .Some(TagNote { tagger: Committer { name: "a", time: 1, tz: "+0000" }, message: "" }) }, "invalid Kind.BadCommitter"),
+        ([], Naming.Tag { name: "v1", pos: 1, note: .Some(TagNote { tagger: note.tagger.clone(), message: "m".repeat(MAX_MESSAGE + 1) }) }, "invalid Kind.LongMessage"),
+        ([tag("v1", 1)], tag("v1", 1), "conflict Kind.TagExists"),
+        ([tag("v1", 1)], tag("v1", 2), "conflict Kind.TagExists"),
+        ([tag("v1", 1)], tag("v2", 1), "ok"),
+        ([tag("v1", 1)], Naming.Untag { name: "v1", why: "wrong build" }, "ok"),
+        ([tag("v1", 1)], Naming.Untag { name: "v1", why: " " }, "invalid Kind.NoReason"),
+        ([], Naming.Untag { name: "v1", why: "wrong build" }, "missing Kind.Tag"),
+        ([tag("v1", 1), Naming.Untag { name: "v1", why: "w" }], Naming.Untag { name: "v1", why: "w" }, "missing Kind.Tag"),
+        ([tag("v1", 1), Naming.Untag { name: "v1", why: "w" }], tag("v1", 1), "conflict Kind.TagDeleted"),
+    ]
+    for (before, n, want) in cases { assert fold_answer(before, n, 3)? == want }
+}
+
+test "only the same tag again, or a deletion of a deleted tag, is in effect already" {
+    let x = Names.new(test_key())
+    x.apply(tag("v1", 1), .None, 0, 2)?
+    assert x.holds(tag("v1", 1))
+    assert !x.holds(tag("v1", 2))
+    assert !x.holds(Naming.Tag { name: "v1", pos: 1, note: .Some(TagNote { tagger: Committer { name: "a", time: 1 } }) })
+    assert !x.holds(Naming.Untag { name: "v1", why: "w" })
+    x.apply(Naming.Untag { name: "v1", why: "w" }, .None, 1, 2)?
+    assert x.holds(Naming.Untag { name: "v1", why: "w" })
+    assert !x.holds(tag("v1", 1))
+    assert x.records() == [0u64, 1]
+}
+
+test "a read sees a tag and its deletion only once their records are before where it reads to" {
+    let x = Names.new(test_key())
+    x.apply(tag("v2", 1), .None, 10, 2)?
+    x.apply(tag("v1", 2), .None, 20, 2)?
+    x.apply(Naming.Untag { name: "v2", why: "w" }, .None, 30, 2)?
+    let cases: Vec<(u64, Vec<str>, bool)> = [(10, [], false), (11, ["v2"], false), (21, ["v1", "v2"], false), (31, ["v1"], true)]
+    for (end, standing, gone) in cases {
+        assert [t.name.clone() for t in x.tags(end)] == standing
+        assert (x.tag("v2", end) is .Some(t) && t.gone is .Some(_)) == gone
+    }
+}
+
+test "a naming record keeps its fields through the log's JSON, and a record without one is written as before" {
+    let e = Entry { main: false, naming: .Some(Naming.Tag { name: "v1", pos: 3, note: .Some(TagNote { tagger: Committer { name: "a", time: 5, tz: "-0000" }, message: "m" }) }), by: .Some(Provenance { actor: "alice" }) }
+    let back = std.json.decode<Entry>(e.encode())?
+    assert back.naming == e.naming && back.by == e.by && !back.main && back.sets.is_empty()
+    assert !Entry { main: true }.encode().contains("naming")
+}
+
+/// A repository at `/r` with three landings and tags `v1` on 1 and `v2` on 3, `v2` then deleted.
+priv fn tagged_repo(every: u64) needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, Conflict, NameConflict, AlreadyOpen, Unsupported } {
+    let r = Repo.open_with("/r", every)?
+    defer Repo.close(move r)
+    for i in 0..3u64 { let _ = r.land(edit(r, r.head(), "f", "$i")?)? }
+    let first = r.log("", 10)?[2].id.clone()
+    let _ = r.tag("v1", first, .None, .Some(Provenance { actor: "alice" }))?
+    let _ = r.tag("v2", "main", .None, .None)?
+    r.untag("v2", "built from the wrong commit", .Some(Provenance { actor: "admin" }))?
+}
+
+test "tags and their deletions read the same after a restart from a checkpoint and from the whole log" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        tagged_repo(1)?
+        for whole in [false, true] {
+            if whole { std.sys.Fs.remove("/r/$CHECK_FILE")? }
+            let r = Repo.open_with("/r", 1)?
+            defer Repo.close(move r)
+            assert (r.state.with { mut s => s.from } == 0) == whole
+            assert [(t.name.clone(), t.pos, t.by.clone()) for t in r.tags()] == [("v1", 1u64, Option.Some(Provenance { actor: "alice" }))]
+            let gone = r.tag_named("v2")?
+            assert gone.pos == 3 && gone.gone is .Some(g) && g.why == "built from the wrong commit" && g.by == .Some(Provenance { actor: "admin" })
+            let again: Option<NameConflict.Kind> = try { let _ = r.tag("v2", "main@3", .None, .None)?; .None } catch { NameConflict { kind, .. } => .Some(kind), _ => ? }
+            assert again == .Some(NameConflict.Kind.TagDeleted)
+        }
+    }
+}
+
+test "a tag written before a landing is read from the checkpoint the landing saved" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        tagged_repo(1)?
+        {
+            let r = Repo.open_with("/r", 1)?
+            defer Repo.close(move r)
+            let _ = r.land(edit(r, r.head(), "g", "x")?)?
+        }
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        let (from, end) = r.state.with { mut s => (s.from, s.end) }
+        assert from > 0 && read_checkpoint("/r")? is .Some(c) && c.log_end == end
+        assert [t.name.clone() for t in r.tags()] == ["v1"] && r.tag_named("v2")?.gone is .Some(_)
+    }
+}

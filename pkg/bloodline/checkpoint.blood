@@ -1,6 +1,6 @@
 /// Restart points. With each save of the derived roots the server writes down what its index held
-/// once the log up to some byte was folded in: main's length, the record count and the drafts not
-/// landed yet. A restart reads the newest whole one and folds in only the log after it.
+/// once the log up to some byte was folded in: main's length, the record count, the drafts not
+/// landed yet and the records that made the tags. A restart reads the newest whole one and folds in only the log after it.
 namespace bloodline
 
 /// One restart point. `gen` counts saves from 1; it picks the slot of [[CHECK_FILE]] and the
@@ -18,10 +18,15 @@ pub struct Checkpoint {
 pub const CHECK_FILE: str = "derived.check"
 /// A checkpoint on disk: its five numbers as 8 bytes little-endian each, then their CRC-32C.
 pub const CHECK_SIZE: u64 = 44
-/// A row of a drafts file: the [[Place]] of one draft not landed yet.
+/// A row of a drafts file: the [[Place]] of one draft not landed yet, or, with slot
+/// [[NAMING_SLOT]], the offset of a record with a [[Naming]].
 priv const DRAFT_ROW: u64 = 16
+/// The slot of a drafts file row that names a naming record. No record holds that many sets, and
+/// a build that does not know it passes the checkpoint over and folds in the whole log.
+priv const NAMING_SLOT: u64 = 0xFFFF_FFFF_FFFF_FFFF
 
-/// The file that holds the places of the drafts not landed yet as of checkpoint `gen`.
+/// The file that holds the places of the drafts not landed yet as of checkpoint `gen`, then the
+/// naming records, oldest first; the checkpoint's `drafts` counts both.
 pub fn drafts_file(gen: u64) -> str { "drafts.open.${gen % 2}" }
 
 pub fn check_bytes(c: Checkpoint) -> Vec<u8> ensures { b => b.len() == CHECK_SIZE } {
@@ -60,8 +65,8 @@ pub fn read_checkpoint(dir: str) -> Option<Checkpoint> needs { std.sys.Fs } fail
     best
 }
 
-/// Writes the places of the drafts not landed yet to [[drafts_file]] of `gen`, ordered on disk,
-/// and answers how many there are.
+/// Writes the places of the drafts not landed yet, then of the naming records, to [[drafts_file]]
+/// of `gen`, ordered on disk, and answers how many rows that is.
 pub fn Index.write_drafts(x: Index, held: bloodline.held.Writable, gen: u64) -> (bloodline.table.Ordered, u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let rows = open_drafts(held, gen)?
     defer bloodline.table.Rows.close(move rows)
@@ -69,10 +74,11 @@ pub fn Index.write_drafts(x: Index, held: bloodline.held.Writable, gen: u64) -> 
     for id in x.drafts.keys_view() {
         if x.drafts.get_view(id) is .Some(d) { rows.push(place_row(d.place))? }
     }
+    for at in x.names.records() { rows.push(place_row(Place { at, slot: NAMING_SLOT }))? }
     (rows.order()?, rows.len())
 }
 
-/// Puts back the drafts checkpoint `c` names, reading each from the log at its place.
+/// Puts back the drafts and the names checkpoint `c` names, reading each from the log at its place.
 pub fn Index.restore_drafts(mut x: Index, held: bloodline.held.Writable, log: std.os.Fd, c: Checkpoint) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let rows = open_drafts(held, c.gen)?
     defer bloodline.table.Rows.close(move rows)
@@ -80,6 +86,12 @@ pub fn Index.restore_drafts(mut x: Index, held: bloodline.held.Writable, log: st
     for i in 0..c.drafts {
         let row = rows.get(i)?
         let place = Place { at: std.bytes.load_u64_le(row, 0), slot: std.bytes.load_u64_le(row, 8) }
+        if place.slot == NAMING_SLOT {
+            let e = read_entry(log, place.at)?
+            let .Some(n) = e.naming else { fail Broken { kind: .CorruptDerived, detail: drafts_file(c.gen) } }
+            x.names.apply(n, e.by, place.at, c.main) catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => fail Broken { kind: .CorruptDerived, detail: drafts_file(c.gen) } }
+            continue
+        }
         let set = read_set(log, place)?
         x.drafts.insert(set.id(), Draft { c: set, place })
     }

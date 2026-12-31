@@ -1,0 +1,147 @@
+/// Tags: names on main positions, kept as log records and folded in with the rest of the log. No IO.
+namespace bloodline
+
+/// The longest tag name, in bytes.
+pub const MAX_NAME: u64 = 255
+
+/// What an annotated tag says besides where it points: who tagged it, when and in which zone, as
+/// a [[Committer]] has them, and the message, at most [[MAX_MESSAGE]] bytes.
+@derive(std.Json, Eq, Show)
+pub struct TagNote {
+    pub tagger: Committer
+    pub message: str = ""
+}
+
+/// A record's change to the names; who wrote it is the record's `by`. `Tag` names main position
+/// `pos` for good. `Untag` is an admin's deletion: the name stays taken and is never given again.
+@derive(std.Json, Eq, Show)
+pub enum Naming {
+    Tag { name: str, pos: u64, note: Option<TagNote> },
+    Untag { name: str, why: str },
+}
+
+/// A tag as the log made it: where it points, its note, who made it and the log offset of that
+/// record, and the admin deletion, if any, with its offset.
+@derive(Eq, Show)
+pub struct Tagged {
+    pub name: str
+    pub pos: u64
+    pub note: Option<TagNote> = .None
+    pub by: Option<Provenance> = .None
+    pub at: u64
+    pub gone: Option<Untagged> = .None
+}
+
+/// An admin's deletion of a tag: who, why, and the log offset of its record.
+@derive(Eq, Show)
+pub struct Untagged {
+    pub by: Option<Provenance> = .None
+    pub why: str
+    pub at: u64
+}
+
+/// The names the log holds so far, keyed with a per-process secret like the index's drafts, and
+/// the offsets of the records that made them, oldest first.
+pub struct Names {
+    priv tags: std.SecureMap<str, Tagged>
+    priv records: Vec<u64>
+}
+
+pub fn Names.new(key: std.crypto.SipKey) -> Names { Names { tags: std.SecureMap.with_key(key), records: [] } }
+
+/// Offsets of the log records that changed the names, oldest first: what a restart point keeps
+/// so a restart reads them again.
+pub fn Names.records(x: Names) -> Vec<u64> { x.records.clone() }
+
+/// The tag `name` as a read that sees the log before offset `end` finds it, deleted or not.
+pub fn Names.tag(x: Names, name: str, end: u64) -> Option<Tagged> {
+    let .Some(t) = x.tags.get_cloned(name) else { return .None }
+    if t.at >= end { return .None }
+    if t.gone is .Some(g) && g.at >= end { return .Some(Tagged { gone: .None, ..t }) }
+    .Some(t)
+}
+
+/// The tags standing as a read that sees the log before offset `end` finds them, by name.
+pub fn Names.tags(x: Names, end: u64) -> Vec<Tagged> {
+    let out = [t for k in x.tags.keys_view() if (x.tag(k, end) is .Some(t) && t.gone is .None)]
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// Whether `n` is in effect already, so writing it again changes nothing: the same tag at the
+/// same position with the same note, or a deletion of a deleted tag.
+pub fn Names.holds(x: Names, n: Naming) -> bool {
+    match n {
+        Naming.Tag { name, pos, note } => x.tags.get_cloned(name) is .Some(t) && t.gone is .None && t.pos == pos && t.note == note,
+        Naming.Untag { name, .. } => x.tags.get_cloned(name) is .Some(t) && t.gone is .Some(_),
+    }
+}
+
+/// Whether `n` is well formed while main holds `main` positions: a valid name, a tag on a
+/// position main has, a deletion of a tag that stands, for a reason.
+pub fn Names.check(x: Names, n: Naming, main: u64) fails { Invalid, Missing } {
+    match n {
+        Naming.Tag { name, pos, note } => {
+            check_name(name)?
+            if note is .Some(t) {
+                if !t.tagger.fits() { fail Invalid { kind: .BadCommitter } }
+                if t.message.len() > MAX_MESSAGE { fail Invalid { kind: .LongMessage } }
+            }
+            if pos == 0 || pos > main { fail Missing { kind: .Revision, name: "main@$pos" } }
+        },
+        Naming.Untag { name, why } => {
+            check_why(why)?
+            let .Some(t) = x.tags.get_cloned(name) else { fail Missing { kind: .Tag, name: name.clone() } }
+            if t.gone is .Some(_) { fail Missing { kind: .Tag, name: name.clone() } }
+        },
+    }
+}
+
+/// Why `n` may not take its name: a tag on a name taken before. Only a tag is refused so.
+pub fn Names.conflict(x: Names, n: Naming) -> Option<NameConflict> ensures { c => c is .None || n is Naming.Tag { .. } } {
+    let Naming.Tag { name, .. } = n else { return .None }
+    let .Some(t) = x.tags.get_cloned(name) else { return .None }
+    .Some(NameConflict { kind: if t.gone is .Some(_) { .TagDeleted } else { .TagExists }, name: name.clone() })
+}
+
+/// Folds in `n`, which [[Names.check]] takes and nothing [[Names.conflict]]s with, written by `by` in the record at log offset `at`.
+pub fn Names.apply(mut x: Names, n: Naming, by: Option<Provenance>, at: u64, main: u64) fails { Invalid, Missing, NameConflict } {
+    x.check(n, main)?
+    if x.conflict(n) is .Some(c) { fail c }
+    let start = x.records.len()
+    x.apply_from(n, by, at, start)
+}
+
+/// [[Names.apply]] once checked, to names made by `start` records: one record more, never fewer.
+priv fn Names.apply_from(mut x: Names, n: Naming, by: Option<Provenance>, at: u64, start: u64) requires start == x.records.len() ensures { _ => x.records.len() == start + 1 } {
+    match n {
+        Naming.Tag { name, pos, note } => x.tags.insert(name.clone(), Tagged { name: name.clone(), pos, note: note.clone(), by: by.clone(), at }),
+        Naming.Untag { name, why } => {
+            let .Some(t) = x.tags.get_cloned(name) else { return }
+            x.tags.insert(name.clone(), Tagged { gone: .Some(Untagged { by: by.clone(), why: why.clone(), at }), ..t })
+        },
+    }
+    x.records.push(at)
+}
+
+/// Refuses a name git could not use as one part of a ref name, or one over [[MAX_NAME]] bytes.
+pub fn check_name(name: str) fails { Invalid } {
+    if !is_ref_name(name) { fail Invalid { kind: .BadName, paths: [name.clone()] } }
+}
+
+/// Refuses a reason that is empty or over [[MAX_MESSAGE]] bytes.
+pub fn check_why(why: str) fails { Invalid } {
+    if why.trim().is_empty() || why.len() > MAX_MESSAGE { fail Invalid { kind: .NoReason } }
+}
+
+/// Whether `s` is one part of a git ref name, as `git check-ref-format` takes it, without `/`,
+/// not starting with `-` and at most [[MAX_NAME]] bytes.
+pub fn is_ref_name(s: str) -> bool {
+    if s.is_empty() || s.len() > MAX_NAME || s == "@" || s.starts_with(".") || s.starts_with("-") || s.ends_with(".") || s.ends_with(".lock") { return false }
+    if s.contains("..") || s.contains("@{") { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c <= 32 || c == 127 || c == '/' || c == '~' || c == '^' || c == ':' || c == '?' || c == '*' || c == '[' || c == '\\' { return false }
+    }
+    true
+}

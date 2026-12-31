@@ -214,6 +214,24 @@ pub fn Repo.commit_by(r: Repo, move c: Changeset, by: Option<Provenance>) -> str
     id
 }
 
+/// Writes `n` in a record of its own once the names, as the log folds them so far, take it, and returns
+/// once reads see it. One in effect already writes nothing, nor one that conflicts: the conflict is the answer.
+priv fn name_record(r: Repo, n: Naming, by: Option<Provenance>) -> Option<NameConflict> needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+    errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
+    let (refused, end) = r.state.with { mut s =>
+        catch_up(r.log, mut s)?
+        let refused: Option<NameConflict> = .None
+        while refused.is_none() && !s.index.names.holds(n) {
+            s.index.names.check(n, s.index.main_ids.len())?
+            refused = s.index.names.conflict(n)
+            if refused.is_none() && !record(r.log, mut s, Entry { main: false, naming: .Some(n.clone()), by: by.clone() })? { catch_up(r.log, mut s)? }
+        }
+        (refused, s.end)
+    }
+    r.wait_synced(end)?
+    refused
+}
+
 /// Rebases the draft and its unlanded parents onto main and moves main, all or nothing.
 pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
     r.land_by(id, .None)?
