@@ -15,8 +15,8 @@ priv enum KeptAct { Land, Export, Reopen, Cut }
 /// Positions the kept export may stand behind in the model.
 priv const KEPT_LAG: u64 = 2
 
-/// Landing the next of [[land_step]]'s four, export steps until one does nothing, reopening, and,
-/// once main has a position, a power cut after the last acknowledged write. The export moves to
+/// Landing the next of [[land_step]]'s four, export steps until one does nothing, reopening, and a
+/// power cut after the last acknowledged write. The export moves to
 /// main once it is [[KEPT_LAG]] behind, and nothing else moves it.
 @derive(Copy)
 priv struct KeptModel {}
@@ -27,8 +27,7 @@ impl verify.Model<KeptState, KeptAct> for KeptModel {
         if s.main < 4 { out.push(KeptAct.Land) }
         out.push(KeptAct.Export)
         out.push(KeptAct.Reopen)
-        // shortcut: no cut before the first landing, where a cut can tear a new table's head (#245); allow it once that is fixed
-        if s.main >= 1 { out.push(KeptAct.Cut) }
+        out.push(KeptAct.Cut)
     }
     fn step(_m: Self, s: KeptState, a: KeptAct) -> Option<KeptState> {
         match a {
