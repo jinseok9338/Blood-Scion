@@ -39,7 +39,8 @@ priv fn BlobKey.before(a: BlobKey, b: BlobKey) -> bool {
 pub enum SendStage { Head, Packs, Range, Stored, Blobs, Tags, Sum, Done }
 
 /// A pack being sent: the answer's start, where it is, the objects left, how many the head counts
-/// and how many went, and the SHA-1 of the pack so far.
+/// and how many went, the pack bytes made past a step and how many of them went, and the SHA-1
+/// of the pack so far.
 pub struct PackSend {
     priv head: Vec<u8>
     priv stage: SendStage = .Head
@@ -53,6 +54,8 @@ pub struct PackSend {
     priv tags: Vec<Vec<u8>> = []
     priv count: u64 = 0
     priv sent: u64 = 0
+    priv spill: Vec<u8> = []
+    priv spilled: u64 = 0
     priv sha: std.crypto.Sha1
 }
 
@@ -174,9 +177,9 @@ priv fn Repo.listed_blobs(r: Repo, pos: u64, mut out: Vec<BlobKey>) needs { std.
     }
 }
 
-/// Adds the next part of the answer to `out`: its start and the pack's head, about
-/// [[SEND_STEP]] bytes of objects, or the pack's sum and the closing flush. True once the answer
-/// is whole. A pack whose objects do not come to the count its head gave is broken, not sent.
+/// Adds the next part of the answer to `out`: its start and the pack's head, at most
+/// [[SEND_STEP]] bytes of pack, or the pack's sum and the closing flush. True once the answer
+/// is whole. An object larger than a step goes over several steps. A pack whose objects do not come to the count its head gave is broken, not sent.
 pub fn Repo.send_step(r: Repo, m: GitMirror, mut s: PackSend, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } ensures { done => done == (s.stage == .Done) } {
     let pack = std.bytes.Bytes.with_capacity(SEND_STEP + 64)
     match s.stage {
@@ -186,7 +189,7 @@ pub fn Repo.send_step(r: Repo, m: GitMirror, mut s: PackSend, mut out: std.bytes
             pack.push_bytes(bloodline.git.pack_head(s.count))
             s.stage = if !s.packs.is_empty() { .Packs } else if s.at < s.end { .Range } else { .Stored }
         },
-        .Sum => {
+        .Sum => if s.spilled == s.spill.len() {
             if s.sent != s.count { fail Broken { kind: .CorruptDerived, at: s.sent, detail: "a pack would not hold the objects its head counts" } }
             bloodline.git.push_band(mut out, 1, s.sha.finish())
             bloodline.git.push_flush(mut out)
@@ -195,7 +198,17 @@ pub fn Repo.send_step(r: Repo, m: GitMirror, mut s: PackSend, mut out: std.bytes
         },
         _ => (),
     }
+    if s.spilled < s.spill.len() {
+        let n = std.num.min(SEND_STEP, s.spill.len() - s.spilled)
+        pack.push_bytes(s.spill[s.spilled..s.spilled + n])
+        s.spilled += n
+    }
     while pack.len() < SEND_STEP && s.stage != .Sum { r.send_object(m, mut s, mut pack)? }
+    if pack.len() > SEND_STEP {
+        s.spill = pack.view_of()[SEND_STEP..pack.len()].to_vec()
+        s.spilled = 0
+        pack.truncate(SEND_STEP)
+    }
     s.sha.update(pack.view_of())
     bloodline.git.push_band(mut out, 1, pack.view_of())
     false
