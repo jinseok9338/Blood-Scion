@@ -1,0 +1,75 @@
+/// Commit objects read back from the bytes git stores. No IO.
+namespace bloodline.git
+
+/// A commit object read back. `commit` holds its tree, parents, people and other headers in
+/// order, and its message when that is UTF-8, else "". `message` is the message byte for byte.
+@derive(Eq, Show)
+pub struct Read {
+    pub commit: Commit
+    pub message: Vec<u8>
+    pub utf8: bool
+}
+
+/// Whether `body` is exactly what [[Commit.body]] writes for `r`: so a commit made again from it
+/// gets the same id.
+pub fn Read.exact(r: Read, body: [u8]) -> bool {
+    let made: Option<Vec<u8>> = try { .Some(Commit { message: "", ..r.commit.clone() }.body()?) } catch { bloodline.Invalid { .. } => .None }
+    let .Some(head) = made else { return false }
+    head.len() + r.message.len() == body.len() && body[0..head.len()] == head.view_of() && body[head.len()..] == r.message.view_of()
+}
+
+/// The person a line after `author `, `committer ` or `tagger ` names: the name before ` <`, the
+/// email up to the last `>`, then seconds and zone. `.None` for any other shape.
+pub fn Person.parse(line: str) -> Option<Person> {
+    let lt = line.len()
+    let gt = line.len()
+    for i in 0..line.len() {
+        if line.byte(i) == '<' && lt == line.len() { lt = i }
+        if line.byte(i) == '>' { gt = i }
+    }
+    if lt >= gt || gt + 8 > line.len() || line.byte(gt + 1) != ' ' { return .None }
+    let when = line[gt + 2..].clone()
+    let space = when.len() - 6
+    if when.byte(space) != ' ' { return .None }
+    let secs: Option<i64> = try { .Some(std.num.parse_i64(when[0..space])?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+    let name = if lt > 0 && line.byte(lt - 1) == ' ' { line[0..lt - 1].clone() } else { line[0..lt].clone() }
+    .Some(Person { name, email: line[lt + 1..gt].clone(), secs: secs?, zone: when[space + 1..].clone() })
+}
+
+/// The commit object whose body is `body`: headers until the first empty line, a line starting
+/// with a space continuing the header before it, then the message. `.None` without a tree, an
+/// author or a committer, with a header that is not UTF-8, or with a parent or tree that is no id.
+pub fn read_commit(body: [u8]) -> Option<Read> {
+    let tree: Option<Oid> = .None
+    let parents: Vec<Oid> = []
+    let (author, committer): (Option<Person>, Option<Person>) = (.None, .None)
+    let extra: Vec<Header> = []
+    let at: u64 = 0
+    while at < body.len() && body[at] != '\n' {
+        let end = at
+        while end < body.len() && body[end] != '\n' { end += 1 }
+        let line: Option<str> = try { .Some(std.bytes.to_str(body[at..end])?) } catch { std.Malformed { .. } => .None }
+        let line = line?
+        at = std.num.min(end + 1, body.len())
+        if line.starts_with(" ") && !extra.is_empty() {
+            let last = extra.len() - 1
+            extra[last].value = "${extra[last].value}\n${line[1..]}"
+            continue
+        }
+        let sp = line.len()
+        for i in 0..line.len() { if line.byte(i) == ' ' && sp == line.len() { sp = i } }
+        let key = line[0..sp].clone()
+        let value = if sp < line.len() { line[sp + 1..].clone() } else { "" }
+        if key == "tree" && tree.is_none() && is_hex(value) { tree = .Some(Oid.parse(value)) }
+        else if key == "parent" && is_hex(value) { parents.push(Oid.parse(value)) }
+        else if key == "author" && author.is_none() { author = .Some(Person.parse(value)?) }
+        else if key == "committer" && committer.is_none() { committer = .Some(Person.parse(value)?) }
+        else if key == "tree" || key == "parent" || key == "author" || key == "committer" { return .None }
+        else { extra.push(Header { key, value }) }
+    }
+    let message = body[std.num.min(at + 1, body.len())..].to_vec()
+    let text: Option<str> = try { .Some(std.bytes.to_str(message)?) } catch { std.Malformed { .. } => .None }
+    let utf8 = text.is_some()
+    let commit = Commit { tree: tree?, parents, author: author?, committer: committer?, extra, message: (text ?? "").clone() }
+    .Some(Read { commit, message, utf8 })
+}
