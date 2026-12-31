@@ -10,10 +10,12 @@ priv fn has_angle(s: str) -> bool {
     false
 }
 
-/// `name` at `time` in zone `tz` ("" for `+0000`) as git writes who and when. A name of the
-/// form `Name <email>` splits there; any other is the name with no email, `<` and `>` left out.
-pub fn git_person(name: str, time: u64, tz: str) -> bloodline.git.Person {
-    let secs = std.num.min(time, GIT_MAX_SECS).to_i64()
+/// Unix seconds `time`, or `signed` when set, as git writes them.
+pub fn git_secs(time: u64, signed: Option<i64>) -> i64 { signed ?? std.num.min(time, GIT_MAX_SECS).to_i64() }
+
+/// `name` at unix seconds `secs` in zone `tz` ("" for `+0000`) as git writes who and when. A name
+/// of the form `Name <email>` splits there; any other is the name with no email, `<` and `>` left out.
+pub fn git_person(name: str, secs: i64, tz: str) -> bloodline.git.Person {
     let zone = if tz.is_empty() { "+0000" } else { tz.clone() }
     let open = name.len()
     for i in 0..name.len() { if name.byte(i) == '<' { open = i } }
@@ -40,9 +42,9 @@ priv fn unhex(hex: str) -> Vec<u8> {
 /// the git commit it came from; a native one has no other headers. A header git cannot write is
 /// left out.
 pub fn git_commit_body(c: Changeset, tree: bloodline.git.Oid, parent: Option<bloodline.git.Oid>) -> Vec<u8> {
-    let author = git_person(c.author, c.time, c.author_tz)
+    let author = git_person(c.author, git_secs(c.time, c.signed_time), c.author_tz)
     let committer = match c.committer {
-        .Some(k) => git_person(k.name, k.time, k.tz),
+        .Some(k) => git_person(k.name, git_secs(k.time, k.signed_time), k.tz),
         .None => author.clone(),
     }
     let extra: Vec<bloodline.git.Header> = []

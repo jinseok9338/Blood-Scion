@@ -17,12 +17,13 @@ pub struct Change {
 }
 
 /// Who committed a changeset in git, written as `author` is, when, and in which time zone, as
-/// `author_tz` is.
+/// `author_tz` is. `signed_time` is set, as a changeset's is, only for a time before 1970.
 @derive(std.Json, Eq, Show)
 pub struct Committer {
     pub name: str
     pub time: u64
     pub tz: str = ""
+    @std.Json(omit_empty) pub signed_time: Option<i64> = .None
 }
 
 /// A header of a git commit that Bloodline does not model, such as `gpgsig`, kept verbatim.
@@ -46,7 +47,8 @@ pub struct GitOrigin {
 /// Only the files that differ from `parent`. `parent` is "" for the empty root.
 /// `origin` is the draft a main changeset was rebased from. `author_tz` is the author's time zone
 /// as git writes it, `+hhmm` or `-hhmm`, empty for `+0000`, so `-0000` stays apart. No `committer` means the author committed at `time` in
-/// `author_tz`. `git` is set only on changesets imported from git.
+/// `author_tz`. `git` is set only on changesets imported from git. `signed_time` is set only for a
+/// time before 1970, as git keeps from imported history: its negative unix seconds, with `time` 0.
 @derive(std.Json)
 pub struct Changeset {
     pub parent: str
@@ -58,6 +60,7 @@ pub struct Changeset {
     @std.Json(omit_empty) pub author_tz: str = ""
     @std.Json(omit_empty) pub committer: Option<Committer> = .None
     @std.Json(omit_empty) pub git: Option<GitOrigin> = .None
+    @std.Json(omit_empty) pub signed_time: Option<i64> = .None
 }
 
 /// Who wrote a log record, for the audit trail: the token's name, the person an agent acts for,
@@ -132,12 +135,13 @@ priv fn Change.mode(ch: Change) -> str ensures { r => ch.kind is .Some(_) || r =
     match ch.kind { .None => exec, .Some(.Symlink) => "l$exec", .Some(.Gitlink { .. }) => "g$exec" }
 }
 
-/// Whether the author zone is UTC and there is no committer or git origin: such a changeset
-/// encodes without the fields that hold them.
-pub fn Changeset.is_plain(c: Changeset) -> bool { c.author_tz.is_empty() && c.committer is .None && c.git is .None }
+/// Whether the author zone is UTC and there is no committer, git origin or time before 1970: such
+/// a changeset encodes without the fields that hold them.
+pub fn Changeset.is_plain(c: Changeset) -> bool { c.author_tz.is_empty() && c.committer is .None && c.git is .None && c.signed_time is .None }
 
 /// After the changes: the author zone, then the committer and the git origin, each `0` when
-/// unset or `1` and its fields, lists after their length.
+/// unset or `1` and its fields, lists after their length. Only when a time is before 1970 do
+/// `t` and the author's and committer's signed times follow, empty where unset.
 priv fn push_git_fields(mut out: str, c: Changeset) {
     push_field(mut out, c.author_tz)
     match c.committer {
@@ -164,6 +168,9 @@ priv fn push_git_fields(mut out: str, c: Changeset) {
             push_field(mut out, g.raw_message)
         },
     }
+    let committed: Option<i64> = if c.committer is .Some(k) { k.signed_time } else { .None }
+    if c.signed_time is .None && committed is .None { return }
+    for field in ["t", if c.signed_time is .Some(s) { "$s" } else { "" }, if committed is .Some(s) { "$s" } else { "" }] { push_field(mut out, field) }
 }
 
 priv fn push_field(mut out: str, field: str) { out.push("${field.len()}:$field\n") }
@@ -262,12 +269,18 @@ priv fn is_header_name(name: str) -> bool {
     true
 }
 
-/// Whether `k` names someone as [[is_name]] allows, in a zone as `author_tz` is written.
-pub fn Committer.fits(k: Committer) -> bool { is_name(k.name) && fits_zone(k.tz) }
+/// Whether `k` names someone as [[is_name]] allows, in a zone as `author_tz` is written, with a
+/// signed time only before 1970.
+pub fn Committer.fits(k: Committer) -> bool { is_name(k.name) && fits_zone(k.tz) && fits_signed(k.time, k.signed_time) }
+
+/// Whether `signed` is unset, or a time before 1970 with `time` left 0.
+priv fn fits_signed(time: u64, signed: Option<i64>) -> bool { if signed is .Some(s) { s < 0 && time == 0 } else { true } }
 
 priv fn Changeset.check_git(c: Changeset) fails { Invalid } {
     if !fits_zone(c.author_tz) { fail Invalid { kind: .BadZone } }
+    if !fits_signed(c.time, c.signed_time) { fail Invalid { kind: .BadTime } }
     if c.committer is .Some(k) {
+        if !fits_signed(k.time, k.signed_time) { fail Invalid { kind: .BadTime } }
         if !is_name(k.name) { fail Invalid { kind: .BadCommitter } }
         if !k.fits() { fail Invalid { kind: .BadZone } }
     }

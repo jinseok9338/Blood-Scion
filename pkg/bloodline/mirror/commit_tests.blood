@@ -41,7 +41,7 @@ test "a name splits into name and email only in the form Name <email>, and git n
         let p = git_person(name, 5, "-0000")
         assert p.name == who && p.email == email && p.secs == 5 && p.zone == "-0000"
     }
-    assert git_person("t", std.u64.MAX, "").secs == std.i64.MAX && git_person("t", 0, "").zone == "+0000"
+    assert git_secs(std.u64.MAX, .None) == std.i64.MAX && git_secs(0, .Some(-86_400)) == -86_400 && git_person("t", 0, "").zone == "+0000"
 }
 
 test "an imported header git cannot write is left out, and the others keep their order" {

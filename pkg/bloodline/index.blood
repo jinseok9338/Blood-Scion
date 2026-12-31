@@ -34,6 +34,7 @@ pub struct LogLine {
     @std.Json(omit_empty) pub author_tz: str = ""
     @std.Json(omit_empty) pub committer: Option<Committer> = .None
     @std.Json(omit_empty) pub git: Option<GitOrigin> = .None
+    @std.Json(omit_empty) pub signed_time: Option<i64> = .None
 }
 
 /// Where a changeset's content sits in the log: the record at offset `at`, `sets[slot]` in it.
