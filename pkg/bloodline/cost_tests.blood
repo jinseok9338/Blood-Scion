@@ -1,9 +1,9 @@
 namespace bloodline
 
 /// The most bytes one landing may allocate on average, counted by `std.perf.heap_bytes`, in a
-/// repository of [[COST_PATHS]] paths, three changed per landing. Measured at 54,559 early and
-/// 57,854 late with main's ids, landed drafts and blobs in tables on disk.
-priv const HEAP_PER_LANDING: u64 = 60_000
+/// repository of [[COST_PATHS]] paths, three changed per landing. Measured at 60,791 early and
+/// 53,936 late once changes carry a kind and changesets the git fields (56,329 and 50,462 before).
+priv const HEAP_PER_LANDING: u64 = 64_000
 /// The most bytes one landing may add to `derived.pack` on average, in the same repository.
 /// Measured at 242 to 304: a root every [[ROOT_EVERY]] landings writes each touched node once.
 priv const PACK_PER_LANDING: u64 = 450

@@ -145,7 +145,7 @@ pub fn Repo.log(r: Repo, path: str, limit: u64) -> Vec<LogLine> needs { std.sys.
         let out: Vec<LogLine> = []
         for pos in main_log(mut s, path, limit, s.shown.upto().main)? {
             let c = read_set(r.log, s.index.main_ids.place(pos)?)?
-            out.push(LogLine { id: s.index.main_ids.id(pos)?, author: c.author.clone(), message: c.message.clone(), time: c.time, changes: c.changes.clone() })
+            out.push(LogLine { id: s.index.main_ids.id(pos)?, author: c.author.clone(), message: c.message.clone(), time: c.time, changes: c.changes.clone(), author_tz: c.author_tz.clone(), committer: c.committer.clone(), git: c.git.clone() })
         }
         out
     }

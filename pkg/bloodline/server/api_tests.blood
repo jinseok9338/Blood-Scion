@@ -169,3 +169,19 @@ test "a missing blob answers 404 and a damaged one 500, each naming the blob" {
         assert many.status == 400 && std.json.decode_bytes<bloodline.Problem>(many.body.as_bytes())?.why == "more than ${bloodline.BATCH_IDS} ids in one request"
     }
 }
+
+test "git fields sent with a commit over HTTP come back in the log, and a gitlink with a blob is a 400" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let blob = api.put_blob(std.bytes.of_str("target"), .None)?
+        let sub = bloodline.Change { path: "sub", kind: .Some(.Gitlink { commit: std.text.repeat("a", 40) }) }
+        let git = bloodline.GitOrigin { sha: std.text.repeat("b", 40), headers: [bloodline.GitHeader { name: "gpgsig", value: "sig\n more" }] }
+        let c = bloodline.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [bloodline.Change { path: "l", blob: blob.clone(), kind: .Some(.Symlink) }], author_tz: "+0900", git: .Some(git.clone()) }
+        let _ = api.land(api.commit(c, .None)?, .None)?
+        let line = api.log(.None, .None)?[0].clone()
+        assert line.author_tz == "+0900" && line.git == .Some(git) && line.changes[0].kind == .Some(.Symlink)
+        let bad = bloodline.Change { path: "sub", blob, kind: sub.kind.clone() }
+        let refused = try { let _ = api.commit(bloodline.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [bad] }, .None)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
+        assert refused == 400
+    }
+}

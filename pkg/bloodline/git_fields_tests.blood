@@ -1,0 +1,173 @@
+namespace bloodline
+
+/// Changesets as clients sent them before the git fields, each with the id and log record it had
+/// then, taken from main before those fields were added.
+priv fn before_git() -> Vec<(Changeset, str, str)> {
+    let blob = std.text.repeat("b", 64)
+    [
+        (
+            Changeset { parent: "", author: "ada", message: "two files", time: 1700000000, changes: [Change { path: "b.txt", blob: blob.clone(), exec: true }, Change { path: "a.txt", blob: "" }] },
+            "23f0e3f416c5902b30265451d551e6cfb8f094a3f7f21ea999b701c7b72affdc",
+            r#"{"main":true,"sets":[{"parent":"","author":"ada","message":"two files","time":1700000000,"changes":[{"path":"b.txt","blob":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","exec":true},{"path":"a.txt","blob":"","exec":false}],"origin":""}],"lands":[]}"#,
+        ),
+        (
+            Changeset { parent: std.text.repeat("c", 64), author: "Ada <ada@example.com>", message: "fix: 한글\nsecond line", time: 0, origin: std.text.repeat("d", 64), changes: [Change { path: "dir/x", blob: blob.clone() }] },
+            "fd95e33f53e8f97a058da3d18c301c3aa99922ca23bc67d9a6f376b869d507d9",
+            r#"{"main":true,"sets":[{"parent":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","author":"Ada <ada@example.com>","message":"fix: 한글\nsecond line","time":0,"changes":[{"path":"dir/x","blob":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","exec":false}],"origin":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}],"lands":[]}"#,
+        ),
+        (
+            Changeset { parent: "", author: "t", message: "", time: 18446744073709551615, changes: [Change { path: "z", blob: "" }, Change { path: "y", blob: blob.clone(), exec: true }, Change { path: "x/y", blob: blob.clone() }] },
+            "4fd6d90ed3af665ad1edeaaa90be48a7098d524a663aaf5f1bf59c6cdb5808ab",
+            r#"{"main":true,"sets":[{"parent":"","author":"t","message":"","time":18446744073709551615,"changes":[{"path":"z","blob":"","exec":false},{"path":"y","blob":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","exec":true},{"path":"x/y","blob":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","exec":false}],"origin":""}],"lands":[]}"#,
+        ),
+    ]
+}
+
+test "changesets without git fields keep the ids and log records they had before those fields" {
+    for (c, id, record) in before_git() {
+        assert c.id() == id
+        assert Entry { main: true, sets: [c.clone()] }.encode() == record
+        assert std.json.decode<Entry>(record)?.encode() == record
+    }
+}
+
+/// The encoding before the git fields, kept to compare against.
+priv fn canonical_before(c: Changeset) -> str {
+    let out = "scion.changeset.v2\n"
+    for field in [c.parent.clone(), c.author.clone(), c.message.clone(), "${c.time}", c.origin.clone(), "${c.changes.len()}"] { push_field(mut out, field) }
+    let changes = c.changes.clone()
+    changes.sort_by { a, b => a.path.cmp(b.path) }
+    for ch in changes {
+        push_field(mut out, ch.path)
+        push_field(mut out, ch.blob)
+        push_field(mut out, if ch.exec { "1" } else { "0" })
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct ChangeBefore { pub path: str, pub blob: str, pub exec: bool }
+
+@derive(std.Json)
+priv struct ChangesetBefore { pub parent: str, pub author: str, pub message: str, pub time: u64, pub changes: Vec<ChangeBefore>, pub origin: str }
+
+priv fn draw_text(mut t: std.Tape) -> str {
+    let out = ""
+    for _ in 0..t.pick(6) { out.push(["a", "1", ":", "\n", "é", "\"", "b/"][t.pick(7)]) }
+    out
+}
+
+test "a random changeset without git fields encodes and logs byte for byte as before them" (seed: u64, mut t: std.Tape) {
+    for _ in 0..50 {
+        let changes: Vec<Change> = []
+        for i in 0..t.pick(4) { changes.push(Change { path: "${draw_text(mut t)}$i", blob: if t.pick(2) == 0 { "" } else { std.text.repeat("a", 64) }, exec: t.pick(2) == 1 }) }
+        let c = Changeset { parent: draw_text(mut t), author: draw_text(mut t), message: draw_text(mut t), time: t.pick(1u64 << 40), changes, origin: draw_text(mut t) }
+        assert c.canonical() == canonical_before(c)
+        let old = ChangesetBefore { parent: c.parent.clone(), author: c.author.clone(), message: c.message.clone(), time: c.time, changes: [ChangeBefore { path: ch.path.clone(), blob: ch.blob.clone(), exec: ch.exec } for ch in c.changes], origin: c.origin.clone() }
+        assert std.json.encode(c) == std.json.encode(old)
+    }
+}
+
+priv fn with_change(c: Changeset, ch: Change) -> Changeset { Changeset { changes: [ch.clone()], ..c.clone() } }
+
+priv fn git_of(sha: str, dropped: Vec<str>, headers: Vec<(str, str)>) -> Option<GitOrigin> {
+    .Some(GitOrigin { sha: sha.clone(), dropped: dropped.clone(), headers: [GitHeader { name: n.clone(), value: v.clone() } for (n, v) in headers] })
+}
+
+test "every git field, kind and value gives a different id" {
+    let blob = std.text.repeat("b", 64)
+    let (one, two) = (std.text.repeat("1", 40), std.text.repeat("2", 40))
+    let base = Changeset { parent: "", author: "ada", message: "m", time: 5, changes: [Change { path: "a", blob: blob.clone() }] }
+    let sets = [
+        base.clone(),
+        with_change(base, Change { path: "a", blob: blob.clone(), exec: true }),
+        with_change(base, Change { path: "a", blob: blob.clone(), kind: .Some(.Symlink) }),
+        with_change(base, Change { path: "a", kind: .Some(.Gitlink { commit: one.clone() }) }),
+        with_change(base, Change { path: "a", kind: .Some(.Gitlink { commit: two.clone() }) }),
+        Changeset { author_tz: "+0900", ..base.clone() },
+        Changeset { author_tz: "-0900", ..base.clone() },
+        Changeset { author_tz: "-0000", ..base.clone() },
+        Changeset { committer: .Some(Committer { name: "ada", time: 5 }), ..base.clone() },
+        Changeset { committer: .Some(Committer { name: "bob", time: 5 }), ..base.clone() },
+        Changeset { committer: .Some(Committer { name: "ada", time: 6 }), ..base.clone() },
+        Changeset { committer: .Some(Committer { name: "ada", time: 5, tz: "+0100" }), ..base.clone() },
+        Changeset { committer: .Some(Committer { name: "ada", time: 5, tz: "-0000" }), ..base.clone() },
+        Changeset { git: .Some(GitOrigin { sha: one.clone(), raw_message: "e9" }), ..base.clone() },
+        Changeset { git: git_of(one, [], []), ..base.clone() },
+        Changeset { git: git_of(two, [], []), ..base.clone() },
+        Changeset { git: git_of(one, [two.clone()], []), ..base.clone() },
+        Changeset { git: git_of(one, [], [("gpgsig", "x")]), ..base.clone() },
+        Changeset { git: git_of(one, [], [("gpgsig", "x"), ("encoding", "y")]), ..base.clone() },
+        Changeset { git: git_of(one, [], [("encoding", "y"), ("gpgsig", "x")]), ..base.clone() },
+    ]
+    let ids = [c.id() for c in sets]
+    for i in 0..ids.len() {
+        for j in i + 1..ids.len() { assert ids[i] != ids[j] }
+    }
+}
+
+test "kinds, zones, committers and git origins are checked when a changeset comes in" {
+    let blob = std.text.repeat("b", 64)
+    let sha = std.text.repeat("a", 40)
+    let base = Changeset { parent: "", author: "ada", message: "m", time: 5, changes: [Change { path: "a", blob: blob.clone() }] }
+    let cases: Vec<(Changeset, Option<Invalid.Kind>)> = [
+        (with_change(base, Change { path: "a", blob: blob.clone(), kind: .Some(.Symlink) }), .None),
+        (with_change(base, Change { path: "a", kind: .Some(.Symlink) }), .Some(.BadKind)),
+        (with_change(base, Change { path: "a", blob: blob.clone(), exec: true, kind: .Some(.Symlink) }), .Some(.BadKind)),
+        (with_change(base, Change { path: "a", kind: .Some(.Gitlink { commit: sha.clone() }) }), .None),
+        (with_change(base, Change { path: "a", blob: blob.clone(), kind: .Some(.Gitlink { commit: sha.clone() }) }), .Some(.BadKind)),
+        (with_change(base, Change { path: "a", exec: true, kind: .Some(.Gitlink { commit: sha.clone() }) }), .Some(.BadKind)),
+        (with_change(base, Change { path: "a", kind: .Some(.Gitlink { commit: sha.upper() }) }), .Some(.BadKind)),
+        (with_change(base, Change { path: "a", kind: .Some(.Gitlink { commit: blob.clone() }) }), .Some(.BadKind)),
+        (Changeset { author_tz: "-0000", ..base.clone() }, .None),
+        (Changeset { author_tz: "+9959", ..base.clone() }, .None),
+        (Changeset { author_tz: "+0000", ..base.clone() }, .Some(.BadZone)),
+        (Changeset { author_tz: "0900", ..base.clone() }, .Some(.BadZone)),
+        (Changeset { author_tz: "+09:0", ..base.clone() }, .Some(.BadZone)),
+        (Changeset { committer: .Some(Committer { name: "bob <b@example.com>", time: 1, tz: "-0130" }), ..base.clone() }, .None),
+        (Changeset { committer: .Some(Committer { name: "", time: 1 }), ..base.clone() }, .Some(.BadCommitter)),
+        (Changeset { committer: .Some(Committer { name: "b\nob", time: 1 }), ..base.clone() }, .Some(.BadCommitter)),
+        (Changeset { committer: .Some(Committer { name: "bob", time: 1, tz: "+0000" }), ..base.clone() }, .Some(.BadZone)),
+        (Changeset { git: git_of(sha, [sha.clone()], [("gpgsig", "-----BEGIN\n x\n"), ("encoding", "latin1")]), ..base.clone() }, .None),
+        (Changeset { git: git_of(blob, [], []), ..base.clone() }, .Some(.BadGitOrigin)),
+        (Changeset { git: .Some(GitOrigin { sha: sha.clone(), raw_message: "e9ff" }), ..base.clone() }, .None),
+        (Changeset { git: .Some(GitOrigin { sha: sha.clone(), raw_message: "e9f" }), ..base.clone() }, .Some(.BadGitOrigin)),
+        (Changeset { git: .Some(GitOrigin { sha: sha.clone(), raw_message: "E9" }), ..base.clone() }, .Some(.BadGitOrigin)),
+        (Changeset { git: git_of(sha, ["x"], []), ..base.clone() }, .Some(.BadGitOrigin)),
+        (Changeset { git: git_of(sha, [sha.clone() for _ in 0..1025], []), ..base.clone() }, .Some(.BadGitOrigin)),
+        (Changeset { git: git_of(sha, [], [("parent", sha.clone())]), ..base.clone() }, .Some(.BadGitOrigin)),
+        (Changeset { git: git_of(sha, [], [("a b", "x")]), ..base.clone() }, .Some(.BadGitOrigin)),
+        (Changeset { git: git_of(sha, [], [("", "x")]), ..base.clone() }, .Some(.BadGitOrigin)),
+        (Changeset { git: git_of(sha, [], [("gpgsig", std.text.repeat("x", 1_048_570))]), ..base.clone() }, .None),
+        (Changeset { git: git_of(sha, [], [("gpgsig", std.text.repeat("x", 1_048_571))]), ..base.clone() }, .Some(.BadGitOrigin)),
+    ]
+    for (c, want) in cases {
+        let got: Option<Invalid.Kind> = try { c.check()?; .None } catch { Invalid { kind, .. } => .Some(kind) }
+        assert got == want
+    }
+}
+
+test "git fields land, read back in the log, and read the same after a restart" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let (one, two) = (std.text.repeat("1", 40), std.text.repeat("2", 40))
+        let git = git_of(one, [two.clone()], [("gpgsig", "-----BEGIN\n x\n")])
+        let committer = Committer { name: "bob", time: 8, tz: "-0000" }
+        let before = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let first = r.land(edit(r, "", "sub", "file")?)?
+            let link = Change { path: "l", blob: put_text(r, "target")?, kind: .Some(.Symlink) }
+            let sub = Change { path: "sub", kind: .Some(.Gitlink { commit: two.clone() }) }
+            let c = Changeset { parent: first, author: "ada", message: "m", time: 7, changes: [link, sub], author_tz: "-0500", committer: .Some(committer.clone()), git: git.clone() }
+            let _ = r.land(r.commit(c)?)?
+            std.json.encode(r.log("", 2)?)
+        }
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let lines = r.log("", 2)?
+        assert std.json.encode(lines) == before
+        assert lines[0].author_tz == "-0500" && lines[0].committer == .Some(committer) && lines[0].git == git
+        assert lines[0].changes[0].kind == .Some(.Symlink) && lines[0].changes[1].kind == .Some(.Gitlink { commit: two })
+        assert lines[1].git == .None && lines[1].changes[0].kind == .None
+    }
+}
