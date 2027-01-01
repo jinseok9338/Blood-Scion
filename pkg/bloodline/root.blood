@@ -85,13 +85,49 @@ priv fn names_in(dir: str) -> Vec<RepoName> needs { std.sys.Fs } fails { std.sys
     out
 }
 
-/// Makes repository `n`: built in `staging/`, then renamed into place, so it exists whole or not at
-/// all. Refused while a repository of that name exists or is being deleted.
+/// Makes repository `n`: built in `staging/` with a new [[store_key]], then renamed into place, so it
+/// exists whole or not at all. Refused while a repository of that name exists or is being deleted.
 pub fn create_repo(h: bloodline.hosts.Hosting, n: RepoName) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported, NameConflict } requires n.valid() {
     if std.sys.Fs.exists(tombstone(h.root(), n))? { fail NameConflict { kind: .RepoDeleting, name: n.text() } }
     if std.sys.Fs.exists(repo_dir(h.root(), n))? { fail NameConflict { kind: .RepoExists, name: n.text() } }
-    init_repo(std.path.join(std.path.join(std.path.join(h.root(), bloodline.hosts.STAGING), n.org), n.name))?
+    let dir = std.path.join(std.path.join(std.path.join(h.root(), bloodline.hosts.STAGING), n.org), n.name)
+    init_repo(dir)?
+    let made = ""
+    std.enc.push_hex(mut made, std.sys.Random.bytes(16)?, 16)
+    std.sys.Fs.write_durable(std.path.join(dir, STORE_KEY_FILE), std.bytes.of_str("${n.text()}/$made"), std.os.SyncMode.Stable)?
     h.publish(n.org, n.name)?
+}
+
+/// The file of a repository that names its key in the log and blob stores.
+pub const STORE_KEY_FILE: str = "store"
+
+/// The key repository `n` of the root `root` keeps its records under in the [[LogStores]] and
+/// [[BlobStores]]: the one [[create_repo]] wrote, `org/name/<32 hex>`, new for every repository
+/// made, so one made again under a deleted one's name reads none of the deleted one's records.
+/// A repository made before keys were written has none: `default/main` is "", what the stores held
+/// before they held many repositories, and any other `org/name`.
+pub fn store_key(root: str, n: RepoName) -> str needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires n.valid() ensures { k => is_store_key(k) } {
+    let path = std.path.join(repo_dir(root, n), STORE_KEY_FILE)
+    if !std.sys.Fs.exists(path)? { return if n == RepoName.first() { "" } else { n.text() } }
+    let key = std.bytes.to_str(std.sys.Fs.read(path)?) ?? ""
+    if !is_store_key(key) || key.len() < 34 || key.byte(key.len() - 33) != '/' { fail Broken { kind: .CorruptRecord, detail: "$path does not name a store key" } }
+    key
+}
+
+/// Whether `k` may be a [[store_key]]: "", `org/name`, or `org/name/` and 32 lowercase hex digits.
+pub fn is_store_key(k: str) -> bool {
+    if k.is_empty() { return true }
+    let first = k.len()
+    let second = k.len()
+    let slashes: u64 = 0
+    for i in 0..k.len() {
+        if k.byte(i) == '/' {
+            if slashes == 0 { first = i } else { second = i }
+            slashes += 1
+        }
+    }
+    if slashes < 1 || slashes > 2 || !bloodline.hosts.is_part(k[0..first]) || !bloodline.hosts.is_part(k[first + 1..second]) { return false }
+    slashes == 1 || (k.len() - second == 33 && is_lower_hex(k[second + 1..k.len()]))
 }
 
 /// Marks repository `n` deleted: once this returns, no start of the server serves it again.

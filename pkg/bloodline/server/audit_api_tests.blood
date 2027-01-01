@@ -14,7 +14,7 @@ test "over HTTP the audit trail finds users' and agents' writes by actor, owner,
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s", false), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
             let op = bloodline.permit.operator("root")
             for n in ["web", "api"] { Repos.make(bloodline.RepoName { org: "acme", name: n.clone() }, .None, op)? }
             for e in [bloodline.Enrollment.User { name: "bo", display: "" }, .User { name: "ada", display: "" }, .Grant { to: .User { name: "bo" }, org: "acme", repo: "", role: .Land }, .Grant { to: .User { name: "ada" }, org: "acme", repo: "", role: .Admin }, .Agent { name: "bot", owner: "bo", display: "", lands_per_hour: 9, bytes_per_day: 9999 }] { Repos.enroll(e, .None, "", op)? }

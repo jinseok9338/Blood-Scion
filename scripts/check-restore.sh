@@ -1,9 +1,15 @@
 #!/bin/sh
-# Restore rehearsal for the backup order in the README. Lands a history through bl, copies the
-# repository (format, then log, then blobs.pack) while a writer keeps landing, starts a second
-# server on the copy and fails unless it serves a main the first server had, no older than the one
-# it had when the copy began, with every file on it reading back byte for byte. Then it copies in
-# the wrong order (blobs.pack before log) and fails unless the same check catches that copy.
+# Restore rehearsal for the backup order in the README, over two repositories. Lands a history in
+# acme/web, then one in default/main through bl; copies each repository (format, then log, then
+# blobs.pack, and acme/web's store) while a writer keeps landing in default/main, starts a second
+# server on the copies and fails unless it serves a main of default/main the first server had, no
+# older than the one it had when the copy began, and acme/web's main, with every file on both
+# reading back byte for byte. Then it copies default/main in the wrong order (blobs.pack before log)
+# and fails unless the same check catches that copy.
+# With BLOODLINE_PG_URL and BLOODLINE_S3_* set (as CI does under scripts/test-services.sh), every
+# server keeps its log and blobs there too: acme/web is then restored from its format and store
+# files alone, so its log and blobs must come back from its own key in the stores, and the
+# wrong-order copy is not checked, since the stores make up what it lacks.
 # Usage: scripts/check-restore.sh  (BLOODLINE_RESTORE_COMMITS, BLOODLINE_RESTORE_PORT change the defaults;
 # the script uses that port and the next two)
 set -eu
@@ -42,6 +48,9 @@ land_forever() {
   done
 }
 
+external=""
+[ -n "${BLOODLINE_PG_URL:-}" ] && [ -n "${BLOODLINE_S3_BUCKET:-}" ] && external=yes
+
 landings() { wc -l < "$tmp/heads" | tr -d ' '; }
 wait_lands() {
   want=$(($(landings) + $1))
@@ -74,13 +83,33 @@ check() {
   got=$(cd "$tmp/$2.clone" && find . -type f ! -path './.bl/*' | wc -l | tr -d ' ')
   [ "$got" -eq "$files" ] || { echo "$2: the clone has $got files, main lists $files"; return 1; }
   echo "$2: main is landing $at of $(landings) (landing $from when the copy began); $files files read back"
+  same_web "$1" "$2"
 }
 
-mkdir -p "$tmp/root" "$tmp/good" "$tmp/bad"
-# The first repository of the root; each copy is served as a root of its own, which takes it as its first.
+same_web() {
+  url="http://127.0.0.1:$1/r/acme/web"
+  [ "$(curl -fsS "$url/head")" = "$web_head" ] || { echo "$2: acme/web's main is not the one landed"; return 1; }
+  curl -fsS "$url/list/main" > "$tmp/$2.web.list" || return 1
+  cmp -s "$tmp/$2.web.list" "$tmp/web.want-list" || { echo "$2: the files on acme/web's main differ"; return 1; }
+  "$tmp/bl" clone "$url" "$tmp/$2.web.clone" >/dev/null || { echo "$2: bl clone of acme/web failed"; return 1; }
+  jq -r '.[] | "\(.blob)  \(.path)"' "$tmp/$2.web.list" > "$tmp/$2.web.sums"
+  (cd "$tmp/$2.web.clone" && sha -c --quiet "$tmp/$2.web.sums") || { echo "$2: a cloned file of acme/web does not match its blob id"; return 1; }
+  echo "$2: acme/web's main and its $(jq length "$tmp/$2.web.list") files read back"
+}
+
+mkdir -p "$tmp/root" "$tmp/good/repos/default/main" "$tmp/good/repos/acme/web" "$tmp/bad/repos/default/main"
 repo="$tmp/root/repos/default/main"
+web="$tmp/root/repos/acme/web"
 serve "$tmp/root" "$port"
 export USER=ci
+"$tmp/bl" repo create "http://127.0.0.1:$port" acme/web >/dev/null
+"$tmp/bl" clone "http://127.0.0.1:$port/r/acme/web" "$tmp/webwork" >/dev/null
+(cd "$tmp/webwork" && for n in $(seq 1 20); do
+  mkdir -p "w$((n % 3))" && printf 'web %d\n' "$n" > "w$((n % 3))/f$((n % 7)).txt"
+  "$tmp/bl" commit -m "web $n" >/dev/null && "$tmp/bl" land >/dev/null || exit 1
+done) || fail "landing in acme/web failed"
+web_head=$(curl -fsS "http://127.0.0.1:$port/r/acme/web/head")
+curl -fsS "http://127.0.0.1:$port/r/acme/web/list/main" > "$tmp/web.want-list"
 "$tmp/bl" clone "http://127.0.0.1:$port/r/default/main" "$tmp/work" >/dev/null
 : > "$tmp/heads"
 land_forever > "$tmp/writer.log" 2>&1 &
@@ -89,20 +118,31 @@ pids="$pids $writer"
 wait_lands "$commits"
 
 start=$(curl -fsS "http://127.0.0.1:$port/r/default/main/head")
-cp "$repo/format" "$tmp/good/"
-cp "$repo/log" "$tmp/good/"
+cp "$repo/format" "$tmp/good/repos/default/main/"
+cp "$repo/log" "$tmp/good/repos/default/main/"
 wait_lands 2
-cp "$repo/blobs.pack" "$tmp/good/"
+cp "$repo/blobs.pack" "$tmp/good/repos/default/main/"
+if [ -n "$external" ]; then
+  cp "$web/format" "$web/store" "$tmp/good/repos/acme/web/"
+else
+  cp "$web/format" "$web/log" "$web/blobs.pack" "$web/store" "$tmp/good/repos/acme/web/"
+fi
 
-cp "$repo/format" "$tmp/bad/"
-cp "$repo/blobs.pack" "$tmp/bad/"
+cp "$repo/format" "$tmp/bad/repos/default/main/"
+cp "$repo/blobs.pack" "$tmp/bad/repos/default/main/"
 wait_lands 2
-cp "$repo/log" "$tmp/bad/"
+cp "$repo/log" "$tmp/bad/repos/default/main/"
+cp -R "$tmp/good/repos/acme" "$tmp/bad/repos/"
 touch "$tmp/stop"
 wait "$writer" || fail "the writer failed: $(cat "$tmp/writer.log")"
 
 serve "$tmp/good" $((port + 1))
 check $((port + 1)) restored || fail "the copy taken in the documented order does not restore"
+if [ -n "$external" ]; then
+  echo "wrong-order copy not checked: the stores hold what it lacks"
+  echo "restore rehearsal passed in $(($(date +%s) - began)) s"
+  exit 0
+fi
 serve "$tmp/bad" $((port + 2))
 if caught=$(check $((port + 2)) wrong-order 2>&1); then fail "a copy with blobs.pack taken before log restored cleanly, so this check cannot tell"; fi
 echo "wrong-order copy caught as it should be: $(printf '%s\n' "$caught" | tail -1)"

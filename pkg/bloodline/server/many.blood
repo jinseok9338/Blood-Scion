@@ -3,13 +3,13 @@ namespace bloodline.server
 
 /// Serves the [[Repos]] of the root `root` over [[bloodline.Host]]: the list, making and deleting
 /// them, and each one's [[bloodline.Api]] under `/r/{org}/{repo}` from a [[Live]] over its one open
-/// [[Served]]. With `one`, the stores hold one repository, so making another is refused (409).
+/// [[Served]], over its own records in the stores.
 /// An agent over its lands an hour or bytes a day gets 429 with `Retry-After` before its request reaches the store.
-pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Clock } {
+pub layer Many(root: str): bloodline.Host needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStores, bloodline.LogStores, Identity, Audit, std.sys.Clock } {
     let quotas: Quotas = Quotas.new()
     defer Quotas.close(move quotas)
     fn repos() -> Vec<bloodline.RepoName> fails { http.Answered } { Repos.names() }
-    fn make_repo(r: bloodline.RepoName, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { make_answer(r, one, authorization)? }
+    fn make_repo(r: bloodline.RepoName, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { make_answer(r, authorization)? }
     fn delete_repo(org: str, repo: str, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { delete_answer(org, repo, authorization)? }
     fn health() -> str { "ok" }
     fn users() -> Vec<bloodline.User> fails { http.Answered } { Repos.directory().users() }
@@ -78,8 +78,7 @@ priv fn kept_name(op: str, org: str, name: str) -> bloodline.RepoName needs { Au
 
 /// Makes repository `r`, sent with `authorization`: the operator makes any, and `admin` on every
 /// repository of its org, or of its owner, whose name it is, makes one there.
-priv fn make_answer(r: bloodline.RepoName, one: bool, authorization: Option<str>) -> bloodline.RepoName needs { Repos, Identity, Audit } fails { http.Answered } {
-    if one { fail answer("make_repo", 409, bloodline.Problem { error: "conflict", why: "this server keeps its blobs or log in an external store, which holds one repository", paths: [r.text()] }) }
+priv fn make_answer(r: bloodline.RepoName, authorization: Option<str>) -> bloodline.RepoName needs { Repos, Identity, Audit } fails { http.Answered } {
     let n = bloodline.RepoName.of(r.org, r.name) catch { bloodline.Invalid { kind, paths } => fail answer("make_repo", 400, bloodline.Invalid { kind, paths }.problem()) }
     let p = Identity.permit(authorization, Need.Role { role: .Admin, org: n.org.clone(), repo: "" }) ?? fail answer("make_repo", 403, bloodline.Problem { error: "forbidden", why: "this needs admin on every repository of ${n.org}, or the operator's token", paths: [n.text()] })
     let by = Identity.who(authorization)
@@ -108,7 +107,7 @@ priv fn delete_answer(org: str, name: str, authorization: Option<str>) -> bloodl
 }
 
 /// Answers `r` from repository `org/name` of the root `root`, holding it until the answer is made.
-priv fn repo_answer(root: str, org: str, name: str, quotas: Quotas, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Clock } {
+priv fn repo_answer(root: str, org: str, name: str, quotas: Quotas, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStores, bloodline.LogStores, Identity, Audit, std.sys.Clock } {
     let n = kept_name("repo", org, name) catch { http.Answered { answer } => return answer }
     let need = need_of(r.method(), (r.req.route_pattern() ?? "").to_owned(), n.org, n.name)
     let .Some(p) = Identity.permit(r.header("authorization"), need) else { return answer("repo", 403, bloodline.Problem { error: "forbidden", why: "this token may not do this here" }).answer }
@@ -116,7 +115,8 @@ priv fn repo_answer(root: str, org: str, name: str, quotas: Quotas, mut r: http.
     let .Some(s) = Repos.find(n) else { return answer("repo", 404, bloodline.Missing { kind: .Repository, name: n.text() }.problem()).answer }
     defer Served.release(move s)
     try {
-        provide { Opener.Of(s), Identity.At(n.org, n.name), Authorized.Of(p), Live(bloodline.repo_dir(root, n)) } { bloodline.Api.Http.handle(mut r) }
+        let key = Served.key(s)
+        provide { bloodline.LogStore.In(key), bloodline.BlobStore.In(key), Opener.Of(s), Identity.At(n.org, n.name), Authorized.Of(p), Live(bloodline.repo_dir(root, n)) } { bloodline.Api.Http.handle(mut r) }
     } catch {
         std.sys.IoError { .. } | std.os.Errno { .. } | bloodline.Broken { .. } | bloodline.AlreadyOpen { .. } | bloodline.Unsupported { .. } => internal("repo", "an open repository could not be served").answer,
     }

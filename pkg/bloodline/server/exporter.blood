@@ -25,15 +25,16 @@ pub shareable service Exporter {
 
 /// A step for each of the [[Repos]] in turn: `Again` when one did work, else `Failed` when one
 /// failed, else `Idle`.
-pub layer Exporter.Every: Exporter needs { Repos, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+pub layer Exporter.Every: Exporter needs { Repos, std.sys.Fs, bloodline.BlobStores, bloodline.LogStores, Audit } {
     fn export_step(lag: u64) -> ExportTurn { export_every(lag) }
 }
 
-priv fn export_every(lag: u64) -> ExportTurn needs { Repos, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+priv fn export_every(lag: u64) -> ExportTurn needs { Repos, std.sys.Fs, bloodline.BlobStores, bloodline.LogStores, Audit } {
     let turn = ExportTurn.Idle
     for n in Repos.names() {
         let .Some(s) = Repos.find(n) else { continue }
-        let t = if lag >= 1 { export_held(s, lag) } else { ExportTurn.Idle }
+        let key = Served.key(s)
+        let t = if lag >= 1 { provide { bloodline.LogStore.In(key), bloodline.BlobStore.In(key) } { export_held(s, lag) } } else { ExportTurn.Idle }
         Served.release(move s)
         if t == .Again || (t == .Failed && turn == .Idle) { turn = t }
     }

@@ -138,3 +138,13 @@ test "fits_batch holds up to one frame of a request, and a batch is full at BATC
     for _ in 1..BATCH_IDS { b.add(none, .None) }
     assert b.full(none)
 }
+
+test "is_store_key holds for the first repository's key, an org/name, and an org/name with 32 lowercase hex, and for nothing else" {
+    let hex = "0123456789abcdef0123456789abcdef"
+    let cases = [
+        ("", true), ("acme/web", true), ("acme/web/$hex", true),
+        ("acme", false), ("acme/", false), ("/web", false), ("Acme/web", false), ("acme/web/", false),
+        ("acme/web/0123456789ABCDEF0123456789ABCDEF", false), ("acme/web/${hex}0", false), ("acme/web/$hex/x", false), ("acme/.web", false),
+    ]
+    for (k, want) in cases { assert is_store_key(k) == want }
+}
