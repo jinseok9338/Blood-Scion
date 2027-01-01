@@ -197,6 +197,7 @@ priv fn dir_sessions(acts: [DirAct], breaks: Vec<u64>) -> DirState needs { std.s
 }
 
 @tag("slow")
+@tag("slow-3")
 test "long random runs of directory changes with restarts, from the checkpoint or the whole log, read as the model does, also after a power cut" (seed: u64, mut t: std.Tape) {
     let m = DirModel {}
     let s = dir_start()

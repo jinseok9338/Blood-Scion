@@ -99,6 +99,7 @@ test "a delta entry head is the delta length then the distance back as git write
 }
 
 @tag("slow")
+@tag("slow-4")
 test "a random edit of a random base is rebuilt byte for byte by its delta" (seed: u64, mut t: std.Tape) {
     for _ in 0..40 {
         let base = t.bytes(4096)

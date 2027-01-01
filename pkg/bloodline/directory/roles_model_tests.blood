@@ -191,6 +191,7 @@ impl verify.Sut<RoleState, RoleAct> for RoleSut {
 }
 
 @tag("slow")
+@tag("slow-2")
 test "roles are given, replaced, taken away, refused and added up through nested and disabled teams as the model does, every reachable step" {
     let sp = verify.spec<RoleModel, RoleState, RoleAct>(RoleModel {})
     let space = sp.explore(.{ name: "roles" })
@@ -205,6 +206,7 @@ priv fn role_send(r: Repo, e: Enrollment, key: str) needs { std.sys.Fs, LogStore
 }
 
 @tag("slow")
+@tag("slow-4")
 test "long random runs of role changes with restarts, from the checkpoint or the whole log, read and add up as the model does, also after a power cut" (seed: u64, mut t: std.Tape) {
     let m = RoleModel {}
     let s = RoleState { grants: [0, 0, 0, 0], member: 0, off: 0 }

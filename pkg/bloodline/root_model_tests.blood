@@ -109,6 +109,7 @@ test "repositories are made, marked deleted and buried as the model says, after 
 }
 
 @tag("slow")
+@tag("slow-1")
 test "long random runs of making, deleting, burying, restarts and power cuts keep the root where the model says" (seed: u64, mut t: std.Tape) {
     let s = RootState { a: .Absent, b: .Absent }
     let acts: Vec<RootAct> = []

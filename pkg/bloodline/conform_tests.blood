@@ -201,6 +201,7 @@ priv fn shown(r: Repo) -> Observed needs { std.sys.Fs } fails { std.sys.IoError,
 }
 
 @tag("slow")
+@tag("slow-2")
 test "main conforms to its model across landings, refusals and restarts, every reachable step" {
     let sp = verify.spec<MainModel, Observed, Act>(MainModel {})
     let found = sp.try_explore(.{ name: "main" })

@@ -116,6 +116,7 @@ priv layer MigrateSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std
 }
 
 @tag("slow")
+@tag("slow-2")
 test "a new root cut at any disk operation starts next time with default/main" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, FirstSweep } {
         let s = std.sim.sim_fs_cut_sweep()?
@@ -126,6 +127,7 @@ test "a new root cut at any disk operation starts next time with default/main" {
 }
 
 @tag("slow")
+@tag("slow-4")
 test "a root without a directory, cut at any disk operation while one is made, has it whole after the next start" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, DirectorySweep } {
         let s = std.sim.sim_fs_cut_sweep()?
@@ -136,6 +138,7 @@ test "a root without a directory, cut at any disk operation while one is made, h
 }
 
 @tag("slow")
+@tag("slow-4")
 test "a repository being made, cut at any disk operation, is there whole or not at all" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, CreateSweep } {
         let s = std.sim.sim_fs_cut_sweep()?
@@ -146,6 +149,7 @@ test "a repository being made, cut at any disk operation, is there whole or not 
 }
 
 @tag("slow")
+@tag("slow-3")
 test "a repository being deleted, cut at any disk operation, is there whole or not at all" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, DeleteSweep } {
         let s = std.sim.sim_fs_cut_sweep()?
@@ -156,6 +160,7 @@ test "a repository being deleted, cut at any disk operation, is there whole or n
 }
 
 @tag("slow")
+@tag("slow-3")
 test "a stage-1 repository moving into default/main, cut at any disk operation, is whole there after the next start" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, MigrateSweep } {
         let s = std.sim.sim_fs_cut_sweep()?

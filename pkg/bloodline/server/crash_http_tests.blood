@@ -66,6 +66,7 @@ priv layer HttpSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random,
 }
 
 @tag("slow")
+@tag("slow-2")
 test "a power cut at any disk operation during HTTP landings leaves a served prefix of main" {
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, HttpSweep } {
         let s = std.sim.sim_fs_cut_sweep()?

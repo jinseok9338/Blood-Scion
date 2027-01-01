@@ -16,14 +16,18 @@ jobs:
       matrix:
         include:
           - part: fast
-            select: --skip-tag slow
-          - part: slow
-            select: --tag slow
+            select: --skip-tag slow-1 --skip-tag slow-2 --skip-tag slow-3 --skip-tag slow-4
+            services: true
+          - { part: slow-1, select: --tag slow-1 }
+          - { part: slow-2, select: --tag slow-2 }
+          - { part: slow-3, select: --tag slow-3 }
+          - { part: slow-4, select: --tag slow-4 }
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: ./scripts/test-services.sh
+      - if: matrix.services
+        run: ./scripts/test-services.sh
       - env:
           BLOOD_TEST_TIMEOUT_MS: 90000
         run: blood test ${{ matrix.select }} --slowest 10
