@@ -79,3 +79,26 @@ pub fn acts_with(live: bool, cap: Option<Role>, role: Option<Role>) -> Option<Ro
     if !live { return .None }
     lower(cap, role)
 }
+
+/// The record that makes issue `fresh`, sent with request key `key`: `fresh` itself, or, when
+/// the newest record sent with that key issued the same user a token still live, a reissue that
+/// withdraws that token for this one. The client sending again after an answer it never got does
+/// not hold the first token's secret, so no one could use it.
+pub fn Directory.issue_for(x: Directory, key: str, fresh: Enrollment) -> Enrollment {
+    let .Issue { id, hash, user, expires, scopes } = fresh else { return fresh.clone() }
+    if x.keyed_issue(key) is .Some(t) && t.user == user && t.withdrawn is .None {
+        return .Reissue { replaces: t.id.clone(), id: id.clone(), hash: hash.clone(), user: user.clone(), expires, scopes: scopes.clone() }
+    }
+    fresh.clone()
+}
+
+/// The token the newest record sent with request key `key` issued, if it issued one; none for key "".
+pub fn Directory.keyed_issue(x: Directory, key: str) -> Option<Issued> {
+    if key.is_empty() { return .None }
+    for i in 0..x.done.len() {
+        let d = x.done[x.done.len() - 1 - i]
+        if d.key != key { continue }
+        return match d.change { Enrollment.Issue { id, .. } | Enrollment.Reissue { id, .. } => x.token(id), _ => .None }
+    }
+    .None
+}

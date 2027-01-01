@@ -26,7 +26,8 @@ priv fn issue_answer(name: str, t: bloodline.NewToken, authorization: Option<str
         if !bloodline.at_least(Identity.role_on(authorization, s.org, s.repo), .Some(s.role)) { fail answer("issue_token", 403, bloodline.Problem { error: "forbidden", why: "a token may not issue one that does more than it may", paths: ["${s.org}/${s.repo}"] }) }
     }
     if Identity.until(authorization) is .Some(u) && now + t.days * 86_400 > u { fail answer("issue_token", 403, bloodline.Problem { error: "forbidden", why: "a token may not issue one that outlives it" }) }
-    enroll_answer("issue_token", .Issue { id: id.clone(), hash: token_hash(secret), user: name.clone(), expires: now + t.days * 86_400, scopes }, authorization, "")?
+    let e = Repos.directory().issue_for(t.key, .Issue { id: id.clone(), hash: token_hash(secret), user: name.clone(), expires: now + t.days * 86_400, scopes })
+    enroll_answer("issue_token", e, authorization, t.key)?
     let issued = Repos.directory().token(id) ?? fail internal("issue_token", "an issued token is not in the directory")
     bloodline.IssuedToken { token: secret, issued }
 }

@@ -66,7 +66,7 @@ priv fn roles_of(op: str, org: str) -> Vec<bloodline.Granted> needs { Repos, Aud
 }
 
 /// Gives or, with no `role`, takes away the role `at` names, and answers the org's roles.
-priv fn role_change(op: str, at: RoleAt, role: Option<str>, authorization: Option<str>) -> Vec<bloodline.Granted> needs { Repos, Identity, Audit, std.sys.Fs } fails { http.Answered } {
+priv fn role_change(op: str, at: RoleAt, role: Option<str>, key: str, authorization: Option<str>) -> Vec<bloodline.Granted> needs { Repos, Identity, Audit, std.sys.Fs } fails { http.Answered } {
     let to = grantee(op, at)?
     let (org, repo) = (at.org.clone(), at.repo.clone())
     let e = if role is .Some(word) {
@@ -74,7 +74,7 @@ priv fn role_change(op: str, at: RoleAt, role: Option<str>, authorization: Optio
         if !repo.is_empty() { repo_kept(op, org, repo)? }
         bloodline.Enrollment.Grant { to, org: org.clone(), repo: repo.clone(), role: r }
     } else { bloodline.Enrollment.Revoke { to, org: org.clone(), repo: repo.clone() } }
-    provide { Identity.At(org, repo) } { enroll_answer(op, e, authorization, "")? }
+    provide { Identity.At(org, repo) } { enroll_answer(op, e, authorization, key)? }
     roles_of(op, org)?
 }
 

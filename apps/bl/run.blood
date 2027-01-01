@@ -26,7 +26,7 @@ pub fn run(cmd: Command)
             std.sys.Stdio.eprintln("Give the token above to the operator as BL_TOKEN; it is not shown again. Add this line to the server's BLOODLINE_TOKENS_FILE and restart it:\n$line")
         },
         .Token { action, at, user, id, scope, days, why } => {
-            for l in token_lines(bloodline.Host.Http.Client { base: at.clone() }, action, TokenAsk { user: user.clone(), id: id.clone(), scope: scope.clone(), days, why: why.clone() })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+            for l in token_lines(bloodline.Host.Http.Client { base: at.clone() }, action, TokenAsk { user: user.clone(), id: id.clone(), scope: scope.clone(), days, why: why.clone(), key: request_key()? })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
         .Repack { dir } => {
             let done = provide { bloodline.BlobStore.None, bloodline.LogStore.None } { bloodline.repack(dir)? }
@@ -100,7 +100,7 @@ pub fn run(cmd: Command)
             for l in team_lines(bloodline.Host.Http.Client { base: server.clone() }, action, Ask { name: name.clone(), user: user.clone(), parent: parent.clone(), display: display.clone(), why: why.clone(), key: request_key()? })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
         .Role { action, server, at, who, role, team } => {
-            for l in role_lines(bloodline.Host.Http.Client { base: server.clone() }, action, RoleAsk { at: at.clone(), who: who.clone(), role: role.clone(), team })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+            for l in role_lines(bloodline.Host.Http.Client { base: server.clone() }, action, RoleAsk { at: at.clone(), who: who.clone(), role: role.clone(), team, key: request_key()? })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
         .Log { path, limit, dir } => {
             let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }

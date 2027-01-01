@@ -21,6 +21,9 @@ priv enum RoleAct {
     DisableTeam { t: u8 },
     DisableOrg,
     Remake,
+    /// A grant answered unknown, whose record a power cut kept or dropped; then another client
+    /// takes that role away, and the first sends its grant again with the same request key.
+    Lost { slot: u8, rank: u8, kept: bool },
 }
 
 /// Which `off` bit keeps grant `slot` from being given: `a`'s for the first two, the team's else.
@@ -30,6 +33,7 @@ priv fn slot_off(slot: u8) -> u8 { if slot < 2 { 1 } else { 1u8 << (slot - 1) } 
 /// is taken away always. Only a standing user joins, and only a standing team of a standing org.
 /// What is disabled stays so. Deleting repository `r` and making it again under the same name
 /// leaves none of the roles given on it, and every role given on all of the org's repositories.
+/// A grant sent again with its request key never undoes a change made after it was written.
 @derive(Copy)
 priv struct RoleModel {}
 
@@ -49,8 +53,14 @@ impl verify.Model<RoleState, RoleAct> for RoleModel {
         out.push(RoleAct.DisableUser)
         out.push(RoleAct.DisableOrg)
         out.push(RoleAct.Remake)
+        for slot in [0u8, 3] { for kept in [true, false] { out.push(RoleAct.Lost { slot, rank: 3, kept }) } }
     }
-    fn step(_m: Self, s: RoleState, a: RoleAct) -> Option<RoleState> {
+    fn step(m: Self, s: RoleState, a: RoleAct) -> Option<RoleState> {
+        if a is RoleAct.Lost { slot, rank, kept } {
+            let first = if kept { verify.Model.step(m, s, RoleAct.Grant { slot, rank })? } else { s.clone() }
+            let other = verify.Model.step(m, first, RoleAct.Revoke { slot })?
+            return if kept && first != s { .Some(other) } else { verify.Model.step(m, other, RoleAct.Grant { slot, rank }) }
+        }
         let next = s.clone()
         match a {
             RoleAct.Grant { slot, rank } => { if s.off & (slot_off(slot) | 8) == 0 { next.grants[slot.to_u64()] = rank } },
@@ -64,6 +74,7 @@ impl verify.Model<RoleState, RoleAct> for RoleModel {
                 next.grants[0] = 0
                 next.grants[2] = 0
             },
+            RoleAct.Lost { .. } => {},
         }
         .Some(next)
     }
@@ -107,7 +118,20 @@ priv fn role_change(a: RoleAct) -> Enrollment {
         RoleAct.DisableTeam { t } => .Disable { who: .Team { org: "o", name: if t == 0 { "t0" } else { "t1" } }, why: "model" },
         RoleAct.DisableOrg => .Disable { who: .Org { name: "o" }, why: "model" },
         RoleAct.Remake => .Drop { org: "o", repo: "r" },
+        RoleAct.Lost { slot, rank, .. } => role_change(RoleAct.Grant { slot, rank }),
     }
+}
+
+/// The changes a client sends for `a`, each with its request key: a `Lost` act is its grant when
+/// the cut kept it, another client's revoke, and its grant sent again with the same key; any other
+/// act is its own change, without a key. Act `i` of a run keys its sends apart.
+priv fn role_sends(a: RoleAct, i: u64) -> Vec<(Enrollment, str)> {
+    let .Lost { slot, rank, kept } = a else { return [(role_change(a), "")] }
+    let mine = role_change(RoleAct.Grant { slot, rank })
+    let out: Vec<(Enrollment, str)> = if kept { [(mine.clone(), "lost$i")] } else { [] }
+    out.push((role_change(RoleAct.Revoke { slot }), "other$i"))
+    out.push((mine, "lost$i"))
+    out
 }
 
 /// The user, org and teams every run starts from.
@@ -135,11 +159,14 @@ priv fn role_seen(x: Directory) -> RoleState {
     s
 }
 
-/// Folds `a` in at offset `at` as a writer would: nothing when it holds, nothing when refused.
+/// Folds `a` in from offset `at` on as a writer would: nothing when it holds, nothing when refused.
 priv fn role_step(mut x: Directory, a: RoleAct, at: u64) {
-    let e = role_change(a)
-    if x.holds(e, "") { return }
-    let _: Option<()> = try { .Some(x.apply(e, .None, at, "")?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
+    let sends = role_sends(a, at)
+    for i in 0..sends.len() {
+        let (e, key) = sends[i]
+        if x.holds(e, key) { continue }
+        let _: Option<()> = try { .Some(x.apply(e, .None, at + i, key)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
+    }
 }
 
 priv struct RoleSut {
@@ -155,7 +182,7 @@ impl verify.Sut<RoleState, RoleAct> for RoleSut {
                 let x = Directory.new(std.crypto.SipKey.random()?)
                 let setup = role_setup()
                 for i in 0..setup.len() { x.apply(setup[i], .None, i + 1, "")? }
-                for i in 0..sut.acts.len() { role_step(mut x, sut.acts[i], setup.len() + i + 1) }
+                for i in 0..sut.acts.len() { role_step(mut x, sut.acts[i], setup.len() + 3 * i + 3) }
                 role_seen(x)
             }
             got ?? RoleState { grants: [], member: 0, off: 0 }
@@ -172,20 +199,20 @@ test "roles are given, replaced, taken away, refused and added up through nested
 }
 
 /// Sends `a` to the directory `r` keeps, as a client would; a refusal changes nothing.
-priv fn role_send(r: Repo, e: Enrollment) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Broken } {
-    let _: Option<()> = try { .Some(r.enroll(e, .None, "")?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None, _ => ? }
+priv fn role_send(r: Repo, e: Enrollment, key: str) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Broken } {
+    let _: Option<()> = try { .Some(r.enroll(e, .None, key)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None, _ => ? }
 }
 
 test "long random runs of role changes with restarts, from the checkpoint or the whole log, read and add up as the model does, also after a power cut" (seed: u64, mut t: std.Tape) {
     let m = RoleModel {}
     let s = RoleState { grants: [0, 0, 0, 0], member: 0, off: 0 }
-    let changes = role_setup()
+    let changes: Vec<(Enrollment, str)> = [(e.clone(), "") for e in role_setup()]
     let breaks: Vec<u64> = []
     for i in 0..40u64 {
         let options: Vec<RoleAct> = []
         verify.Model.actions(m, s, mut options)
         let a = options[t.pick(options.len())]
-        changes.push(role_change(a))
+        for send in role_sends(a, i) { changes.push(send.clone()) }
         if t.pick(6) == 0 { breaks.push(i) }
         s = verify.Model.step(m, s, a) ?? s
     }
@@ -196,7 +223,8 @@ test "long random runs of role changes with restarts, from the checkpoint or the
             let r = Repo.open_with("/r", 1)?
             defer Repo.close(move r)
             while at < changes.len() {
-                role_send(r, changes[at])?
+                let (e, key) = changes[at]
+                role_send(r, e, key)?
                 at += 1
                 if breaks.contains(at - 1) { break }
             }

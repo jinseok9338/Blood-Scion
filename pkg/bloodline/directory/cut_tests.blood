@@ -1,17 +1,19 @@
 namespace bloodline
 
-/// Three runs of five directory changes, each sent in order: make user `ada`, org `acme`, team `eng`
+/// Four runs of five directory changes, each sent in order: make user `ada`, org `acme`, team `eng`
 /// of it, put `ada` in it, disable `ada`; make `ada` and `acme`, give `ada` `land` on `acme/site`,
-/// then `admin` in its place, then take it away; and make `ada` and `acme`, issue `ada` two
-/// tokens, and withdraw the first.
+/// then `admin` in its place, then take it away; make `ada` and `acme`, issue `ada` two
+/// tokens, and withdraw the first; and make `ada` and `acme`, issue a token, reissue it in place of
+/// the first (its answer lost), and withdraw the new one.
 priv fn cut_runs() -> Vec<Vec<Enrollment>> {
     let ada = Principal.User { name: "ada" }
     let people: Vec<Enrollment> = [.Team { org: "acme", name: "eng", parent: "", display: "" }, .Join { org: "acme", team: "eng", user: "ada" }, .Disable { who: ada.clone(), why: "left" }]
     let roles: Vec<Enrollment> = [.Grant { to: ada.clone(), org: "acme", repo: "site", role: .Land }, .Grant { to: ada.clone(), org: "acme", repo: "site", role: .Admin }, .Revoke { to: ada.clone(), org: "acme", repo: "site" }]
     let scopes: Vec<Scope> = [Scope { org: "acme", repo: "site", role: .Land }]
     let tokens: Vec<Enrollment> = [.Issue { id: "00000000000000a1", hash: std.text.repeat("1", 64), user: "ada", expires: 9, scopes: scopes.clone() }, .Issue { id: "00000000000000a2", hash: std.text.repeat("2", 64), user: "ada", expires: 9, scopes }, .Withdraw { id: "00000000000000a1", why: "lost" }]
+    let lost: Vec<Enrollment> = [.Issue { id: "00000000000000b1", hash: std.text.repeat("3", 64), user: "ada", expires: 9, scopes: [Scope { org: "acme", role: .Read }] }, .Reissue { replaces: "00000000000000b1", id: "00000000000000b2", hash: std.text.repeat("4", 64), user: "ada", expires: 9, scopes: [Scope { org: "acme", role: .Read }] }, .Withdraw { id: "00000000000000b2", why: "done" }]
     let runs: Vec<Vec<Enrollment>> = []
-    for rest in [people, roles, tokens] {
+    for rest in [people, roles, tokens, lost] {
         let run: Vec<Enrollment> = [.User { name: "ada", display: "" }, .Org { name: "acme", display: "" }]
         for e in rest { run.push(e.clone()) }
         runs.push(run)

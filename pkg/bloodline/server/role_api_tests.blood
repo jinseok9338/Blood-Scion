@@ -11,18 +11,18 @@ test "roles are given on one repository or all of an org's or a user's, replaced
             let by: Option<str> = .Some("Bearer $admin")
             let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, by)?
             let _ = host.make_team("default", bloodline.NewTeam { name: "eng" }, by)?
-            let _ = host.grant_org("default", "teams", "eng", "read", by)?
-            let got = host.grant_repo("default", "main", "users", "ada", "land", by)?
+            let _ = host.grant_org("default", "teams", "eng", "read", .None, by)?
+            let got = host.grant_repo("default", "main", "users", "ada", "land", .None, by)?
             assert [(g.repo.clone(), g.role) for g in got] == [("", bloodline.Role.Read), ("main", bloodline.Role.Land)]
             assert got[1].made.by is .Some(p) && p.actor == "root"
             let records = Repos.directory().records().len()
-            let _ = host.grant_repo("default", "main", "users", "ada", "land", by)?
+            let _ = host.grant_repo("default", "main", "users", "ada", "land", .None, by)?
             assert Repos.directory().records().len() == records
-            assert host.grant_repo("default", "main", "users", "ada", "admin", by)?[1].role == bloodline.Role.Admin
+            assert host.grant_repo("default", "main", "users", "ada", "admin", .None, by)?[1].role == bloodline.Role.Admin
             assert Repos.directory().role("ada", "default", "main") == .Some(bloodline.Role.Admin)
-            assert host.revoke_repo("default", "main", "users", "ada", by)?.len() == 1
-            assert host.revoke_org("default", "teams", "eng", by)?.is_empty()
-            let _ = host.grant_org("ada", "users", "ada", "read", by)?
+            assert host.revoke_repo("default", "main", "users", "ada", .None, by)?.len() == 1
+            assert host.revoke_org("default", "teams", "eng", .None, by)?.is_empty()
+            let _ = host.grant_org("ada", "users", "ada", "read", .None, by)?
             assert host.roles("ada")?.len() == 1 && host.roles("default")?.is_empty()
         }
     }
@@ -51,6 +51,23 @@ test "a bad kind or role answers 400, a missing org, user, team or repository 40
                 (.Delete, "/orgs/default/repos/gone/roles/users/ada", 200),
             ] { assert http.call(method, path, "", "").status == want }
             assert Repos.directory().records().len() == records
+        }
+    }
+}
+
+test "a grant sent again over HTTP with its request key after someone took the role away writes nothing" {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, .None)?
+            let key: Option<str> = .Some("BBBBBBBBBBBBBBBBBBBBBB")
+            let _ = host.grant_repo("default", "main", "users", "ada", "land", key, .None)?
+            let _ = host.revoke_repo("default", "main", "users", "ada", .Some("CCCCCCCCCCCCCCCCCCCCCC"), .None)?
+            assert host.grant_repo("default", "main", "users", "ada", "land", key, .None)?.is_empty()
+            assert Repos.directory().role("ada", "default", "main") is .None
+            assert http.call(.Put, "/orgs/default/roles/users/ada?role=read&key=bad%20key", "", "").status == 400
         }
     }
 }

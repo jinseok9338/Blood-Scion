@@ -53,3 +53,19 @@ test "a token for no days or more than 366, with no scopes or a bad one, for a m
         }
     }
 }
+
+test "an issue sent again over HTTP with its request key answers a new token and withdraws the one its lost answer held" {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, .None)?
+            let ask = bloodline.NewToken { days: 1, scopes: [bloodline.ScopeAsk { at: "default", role: "read" }], key: "AAAAAAAAAAAAAAAAAAAAAA" }
+            let lost = host.issue_token("ada", ask, .None)?
+            let got = host.issue_token("ada", ask, .None)?
+            assert got.token != lost.token && Repos.directory().token_by_hash(token_hash(lost.token)) is .Some(t) && t.withdrawn is .Some(_)
+            assert [t.withdrawn.is_some() for t in host.tokens("ada")?].len() == 2 && Repos.directory().token_by_hash(token_hash(got.token)) is .Some(n) && n.withdrawn is .None
+        }
+    }
+}

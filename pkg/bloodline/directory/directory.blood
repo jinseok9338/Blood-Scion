@@ -16,7 +16,8 @@ pub enum Principal {
 /// it had there; `Revoke` takes it away. `Drop` says repository `org/repo` was deleted: every
 /// role given on it goes, and the roles on all of the org's repositories stay. `Issue` gives user
 /// `user` a token named `id`, known by the SHA-256 `hash` of its secret, until `expires` (unix
-/// seconds), within `scopes`; `Withdraw` ends it for good.
+/// seconds), within `scopes`; `Reissue` does that and withdraws token `replaces` of the same user,
+/// issued to a request whose answer was lost; `Withdraw` ends one for good.
 @derive(std.Json, Eq, Show)
 pub enum Enrollment {
     User { name: str, display: str },
@@ -29,6 +30,7 @@ pub enum Enrollment {
     Revoke { to: Principal, org: str, repo: str },
     Drop { org: str, repo: str },
     Issue { id: str, hash: str, user: str, expires: u64, scopes: Vec<Scope> },
+    Reissue { replaces: str, id: str, hash: str, user: str, expires: u64, scopes: Vec<Scope> },
     Withdraw { id: str, why: str },
 }
 

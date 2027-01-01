@@ -25,11 +25,14 @@ pub struct ScopeAsk {
     pub role: str
 }
 
-/// A token to issue: valid `days` days (1 to 366), within `scopes`.
+/// A token to issue: valid `days` days (1 to 366), within `scopes`. `key`, when not "", names the
+/// request: sent again with it after an answer that was lost, the server withdraws the token the
+/// first send issued, whose secret the client never got, and issues a new one.
 @derive(std.Json, Eq, Show)
 pub struct NewToken {
     pub days: u64
     pub scopes: Vec<ScopeAsk>
+    pub key: str = ""
 }
 
 /// A token just issued: its secret, shown this once and never kept, and its record.
@@ -169,28 +172,31 @@ pub shareable service Host {
     /// Gives `role` (`read`, `submit`, `land` or `admin`) on every repository of `org` to user
     /// `name` (`kind` `users`) or team `name` of the org (`kind` `teams`), in place of the role it
     /// had there, and answers the org's roles. The same role again writes nothing; a disabled
-    /// user, team, org or owner is refused (409).
+    /// user, team, org or owner is refused (409). `key`, when sent, names the request: sent again
+    /// with it, it writes nothing once its record is in the log, whatever changed since.
     @http.put(path: "/orgs/{org}/roles/{kind}/{name}", max_body: 0, body_plan: .Worker)
-    @http.query_params(role: "role")
+    @http.query_params(role: "role", key: "key")
     @http.headers(authorization: "Authorization")
-    fn grant_org(org: str, kind: str, name: str, role: str, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
+    fn grant_org(org: str, kind: str, name: str, role: str, key: Option<str>, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
 
     /// Takes away the role `kind` `name` has on every repository of `org`, and answers the org's roles.
     @http.delete(path: "/orgs/{org}/roles/{kind}/{name}", max_body: 0, body_plan: .Worker)
+    @http.query_params(key: "key")
     @http.headers(authorization: "Authorization")
-    fn revoke_org(org: str, kind: str, name: str, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
+    fn revoke_org(org: str, kind: str, name: str, key: Option<str>, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
 
     /// Gives `role` on repository `org/repo`, which the server keeps (404 otherwise), as
     /// `PUT /orgs/{org}/roles/{kind}/{name}` does on all of them.
     @http.put(path: "/orgs/{org}/repos/{repo}/roles/{kind}/{name}", max_body: 0, body_plan: .Worker)
-    @http.query_params(role: "role")
+    @http.query_params(role: "role", key: "key")
     @http.headers(authorization: "Authorization")
-    fn grant_repo(org: str, repo: str, kind: str, name: str, role: str, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
+    fn grant_repo(org: str, repo: str, kind: str, name: str, role: str, key: Option<str>, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
 
     /// Takes away the role `kind` `name` has on repository `org/repo`, kept or deleted.
     @http.delete(path: "/orgs/{org}/repos/{repo}/roles/{kind}/{name}", max_body: 0, body_plan: .Worker)
+    @http.query_params(key: "key")
     @http.headers(authorization: "Authorization")
-    fn revoke_repo(org: str, repo: str, kind: str, name: str, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
+    fn revoke_repo(org: str, repo: str, kind: str, name: str, key: Option<str>, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
 
     /// This description, as plain text.
     @http.get(path: "/llms.txt", max_body: 0)

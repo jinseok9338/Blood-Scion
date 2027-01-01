@@ -17,7 +17,7 @@ pub fn Directory.holds(x: Directory, e: Enrollment, key: str) -> bool {
         Enrollment.Grant { to, org, repo, role } => x.granted(to, org, repo) is .Some(g) && g.role == role,
         Enrollment.Revoke { to, org, repo } => x.granted(to, org, repo) is .None,
         Enrollment.Drop { org, repo } => x.given_on(org, repo).is_empty(),
-        Enrollment.Issue { id, hash, user, expires, scopes } => x.tokens.get_view(id) is .Some(h) && h.hash == hash && h.issued.user == user && h.issued.expires == expires && h.issued.scopes == scopes,
+        Enrollment.Issue { id, hash, user, expires, scopes } | Enrollment.Reissue { id, hash, user, expires, scopes, .. } => x.tokens.get_view(id) is .Some(h) && h.hash == hash && h.issued.user == user && h.issued.expires == expires && h.issued.scopes == scopes,
         Enrollment.Withdraw { id, .. } => x.token(id) is .Some(t) && t.withdrawn is .Some(_),
     }
 }
@@ -53,7 +53,8 @@ pub fn Directory.check(x: Directory, e: Enrollment) fails { Invalid, Missing } {
             check_part(org)?
             if !bloodline.hosts.is_part(repo) { fail Invalid { kind: .BadRepoName, paths: [repo.clone()] } }
         },
-        Enrollment.Issue { id, hash, user, expires, scopes } => {
+        Enrollment.Issue { id, hash, user, expires, scopes } | Enrollment.Reissue { id, hash, user, expires, scopes, .. } => {
+            if e is Enrollment.Reissue { replaces, .. } && !(x.token(replaces) is .Some(t) && t.user == user) { fail Missing { kind: .Token, name: replaces.clone() } }
             if !is_token_id(id) || !is_id(hash) || expires == 0 || scopes.is_empty() || scopes.len() > MAX_SCOPES { fail Invalid { kind: .BadToken, paths: [id.clone()] } }
             for s in scopes {
                 check_part(s.org)?
@@ -122,9 +123,10 @@ pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> e
             if x.is_disabled(to) { return .Some(NameConflict { kind: .PrincipalDisabled, name: grantee_name(to) }) }
             .None
         },
-        Enrollment.Issue { id, hash, user, .. } => {
+        Enrollment.Issue { id, hash, user, .. } | Enrollment.Reissue { id, hash, user, .. } => {
             if x.is_disabled(Principal.User { name: user.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: user.clone() }) }
             if x.tokens.get_view(id) is .Some(_) || x.hashes.get_view(hash) is .Some(_) { return .Some(NameConflict { kind: .TokenTaken, name: id.clone() }) }
+            if e is Enrollment.Reissue { replaces, .. } && x.token(replaces) is .Some(old) && old.withdrawn is .Some(_) { return .Some(NameConflict { kind: .TokenReplaced, name: replaces.clone() }) }
             .None
         },
         Enrollment.Leave { .. } | Enrollment.Disable { .. } | Enrollment.Revoke { .. } | Enrollment.Drop { .. } | Enrollment.Withdraw { .. } => .None,
@@ -162,8 +164,9 @@ priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provena
         Enrollment.Grant { to, org, repo, role } => x.grants.insert(grant_key(to, org, repo), Granted { to: to.clone(), org: org.clone(), repo: repo.clone(), role, made }),
         Enrollment.Revoke { to, org, repo } => { let _ = x.grants.remove(grant_key(to, org, repo)) },
         Enrollment.Drop { org, repo } => { for g in x.given_on(org, repo) { let _ = x.grants.remove(grant_key(g.to, org, repo)) } },
-        Enrollment.Issue { id, hash, user, expires, scopes } => {
-            x.tokens.insert(id.clone(), Minted { issued: Issued { id: id.clone(), user: user.clone(), expires, scopes: scopes.clone(), made }, hash: hash.clone() })
+        Enrollment.Issue { id, hash, user, expires, scopes } | Enrollment.Reissue { id, hash, user, expires, scopes, .. } => {
+            if e is Enrollment.Reissue { replaces, .. } && x.tokens.get_cloned(replaces) is .Some(old) { x.tokens.insert(replaces.clone(), Minted { issued: Issued { withdrawn: .Some(Disabled { by: by.clone(), why: "reissued: its answer was lost", at }), ..old.issued }, hash: old.hash }) }
+            x.tokens.insert(id.clone(), Minted { issued: Issued { id: id.clone(), user: user.clone(), expires, scopes: scopes.clone(), made: made.clone() }, hash: hash.clone() })
             x.hashes.insert(hash.clone(), id.clone())
         },
         Enrollment.Withdraw { id, why } => { if x.tokens.get_cloned(id) is .Some(h) { x.tokens.insert(id.clone(), Minted { issued: Issued { withdrawn: .Some(Disabled { by: by.clone(), why: why.clone(), at }), ..h.issued }, hash: h.hash }) } },
