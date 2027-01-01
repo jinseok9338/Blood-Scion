@@ -81,6 +81,17 @@ pub enum Command {
         @cli.Command(help: "Why it is revoked", default: "")
         why: str,
     },
+    /// Logs in with an ID token from the server's OpenID provider, whose sign-in the operator linked to a user: `bl login <server> --id-token-file F --scope acme:land --days 1` prints a token for that user.
+    Login {
+        @cli.Command(positional: true, help: "Server address, such as https://bl.example.com")
+        server: str,
+        @cli.Command(help: "A file holding the ID token", default: "")
+        id_token_file: str,
+        @cli.Command(help: "Where the token may act and the most it may do there, as for bl token create", default: "")
+        scope: str,
+        @cli.Command(help: "Days until it stops working", default: "1")
+        days: u64,
+    },
     /// Lists the tags, or tags a main position for good: `bl tag v1.2.0 main@42 -m "release"`.
     /// With --delete and --why, an admin token deletes one; its name is never given again.
     Tag {

@@ -85,3 +85,15 @@ test "bl audit prints the server's trail, a line per recorded change, filtered b
     }
     assert cli.parse<Command>(["audit", "http://h", "--actor", "bo", "--since", "5"])? is .Audit { actor, since, .. } && actor == "bo" && since == 5
 }
+
+test "bl login sends the ID token to the server's login, and a server taking none refuses it" {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.SignIns.None } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.Host.Http.App, bloodline.server.Login, http.Call.Loopback } {
+            let got = try { let _ = login_lines("http://local", "a.b.c", "default:read", 1, "k1")?; "" } catch { Refused { kind, name } => if kind == .LoginRefused { name } else { "" }, _ => ? }
+            assert got.starts_with("401 ")
+        }
+    }
+    assert cli.parse<Command>(["login", "http://h", "--id-token-file", "t.jwt", "--scope", "acme:land"])? is .Login { id_token_file, scope, days, .. } && id_token_file == "t.jwt" && scope == "acme:land" && days == 1
+}

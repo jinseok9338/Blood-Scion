@@ -28,6 +28,10 @@ pub fn run(cmd: Command)
         .Token { action, at, user, id, scope, days, why } => {
             for l in token_lines(bloodline.Host.Http.Client { base: at.clone() }, action, TokenAsk { user: user.clone(), id: id.clone(), scope: scope.clone(), days, why: why.clone(), key: request_key()? })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
+        .Login { server, id_token_file, scope, days } => {
+            let id_token = std.bytes.to_str(std.sys.Fs.read(id_token_file)?) ?? ""
+            for l in login_lines(server, id_token, scope, days, request_key()?)? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+        },
         .Repack { dir } => {
             let done = provide { bloodline.BlobStore.None, bloodline.LogStore.None } { bloodline.repack(dir)? }
             std.sys.Stdio.write_out(std.bytes.of_str("repacked ${done.blobs} blobs: ${done.before} -> ${done.after} bytes\n"))?

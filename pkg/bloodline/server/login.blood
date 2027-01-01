@@ -1,0 +1,48 @@
+/// `POST /login/oidc`: an ID token of a linked sign-in traded for a token the server issues.
+namespace bloodline.server
+
+/// The route id of `POST /login/oidc`.
+pub const LOGIN_ROUTE: u32 = 1_000_005
+/// The most bytes a login's body may have.
+pub const LOGIN_BODY: u64 = 16_384
+
+/// Adds `POST /login/oidc` around the inner [[http.App]]: it needs no token, only an ID token.
+pub layer Login: http.App needs { http.App, SignIns, Repos, Audit, std.sys.Random, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(http.Method.Post, "/login/oidc", LOGIN_ROUTE, http.RoutePolicy { max_body: .Some(LOGIN_BODY), body_plan: .Worker { max_bytes: .Some(LOGIN_BODY) } })?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id() != LOGIN_ROUTE { return http.App.handle(mut req) }
+        try { http.Response.json(201, login_answer(req.json<bloodline.OidcLogin>()?)?) } catch { http.Answered { answer } => answer }
+    }
+}
+
+/// Issues the user the sign-in of `l.id_token` is linked to the token `l` asks for, and answers
+/// its secret once: 401 for an ID token the provider did not sign for this server now, 403 for a
+/// sign-in linked to no user, or a scope above the user's own role there.
+priv fn login_answer(l: bloodline.OidcLogin) -> bloodline.IssuedToken needs { SignIns, Repos, Audit, std.sys.Random, std.sys.Clock } fails { http.Answered } {
+    let op = "login"
+    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    let claim = SignIns.check(l.id_token, now) catch {
+        BadIdToken { kind } => fail answer(op, 401, bloodline.Problem { error: "unauthenticated", why: "the ID token is not one the provider signed for this server now: ${std.text.show(kind)}" }),
+        IssuerFailed { detail } => fail answer(op, 503, bloodline.Problem { error: "broken", why: "the sign-in provider did not answer, try again: $detail" }),
+    }
+    let x = Repos.directory()
+    let p = login_permit(claim, x) ?? fail answer(op, 403, bloodline.Problem { error: "forbidden", why: "this sign-in is linked to no standing user" })
+    let user = p.actor()
+    if l.days == 0 || l.days > MAX_TOKEN_DAYS { fail answer(op, 400, bloodline.Invalid { kind: .BadToken, paths: ["${l.days} days"] }.problem()) }
+    let scopes: Vec<bloodline.Scope> = []
+    for ask in l.scopes {
+        let s = scope_of(op, ask)?
+        if !bloodline.at_least(Repos.role(user, s.org, s.repo), .Some(s.role)) { fail answer(op, 403, bloodline.Problem { error: "forbidden", why: "a token may not do more than its user may", paths: ["${s.org}/${s.repo}"] }) }
+        scopes.push(s)
+    }
+    let secret = new_token() catch { std.os.Errno { .. } => fail internal(op, "no entropy for a token") }
+    let id = token_id(secret)
+    let e = x.issue_for(l.key, .Issue { id: id.clone(), hash: token_hash(secret), user: user.clone(), expires: now + l.days * 86_400, scopes })
+    enroll_as(op, e, p, .Some(bloodline.Provenance { actor: user.clone(), time: .Some(now) }), l.key)?
+    let issued = Repos.directory().token(id) ?? fail internal(op, "an issued token is not in the directory")
+    bloodline.IssuedToken { token: secret, issued }
+}

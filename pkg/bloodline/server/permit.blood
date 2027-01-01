@@ -15,7 +15,7 @@ pub enum Need {
 
 /// Whether route `pattern` is the server's own rather than a repository's.
 priv fn host_route(path: str) -> bool {
-    path == "/llms.txt" || path == "/metrics" || path.starts_with("/repos") || path.starts_with("/users") || path.starts_with("/orgs") || path == "/agents" || path.starts_with("/audit")
+    path == "/llms.txt" || path == "/metrics" || path.starts_with("/repos") || path.starts_with("/users") || path.starts_with("/orgs") || path == "/agents" || path.starts_with("/audit") || path == "/login/oidc"
 }
 
 /// What a request `method` on route `pattern` needs, given its first two path parameters `p0` and
@@ -28,7 +28,7 @@ priv fn host_route(path: str) -> bool {
 /// taking roles needs `admin` where they are given; every other write of them the operator.
 pub fn need_of(method: http.Method, pattern: str, p0: str, p1: str) -> Need {
     let path = repo_route(pattern)
-    if pattern == "/health" { return Need.Public }
+    if pattern == "/health" || pattern == "/login/oidc" { return Need.Public }
     let reads = method == http.Method.Get || method == http.Method.Head || path == "/git-upload-pack" || path == "/blobs/batch"
     if host_route(path) {
         if path.starts_with("/users/{name}/tokens") { return Need.Own { user: p0.clone() } }
