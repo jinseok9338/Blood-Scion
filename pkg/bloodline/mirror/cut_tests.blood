@@ -43,14 +43,54 @@ priv layer MirrorSweep(every: u64, lag: u64): std.sim.CutSweepTarget needs { Squ
     }
 }
 
-test "a power cut at any disk operation while mirroring, with a checkpoint after every position and the id table ordered at each, or after every third and the table lagging, leaves a mirror that derives the same commit for every position on main" {
-    for (every, lag) in [(1u64, 1u64), (3, GIT_TABLE_LAG)] {
-        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, MirrorSweep(every, lag) } {
-            let s = std.sim.sim_fs_cut_sweep()?
-            assert s.edges > 10
-            assert s.passed()
+test "a power cut at any disk operation while mirroring, with a checkpoint after every position and the id table ordered at each, leaves a mirror that derives the same commit for every position on main" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, MirrorSweep(1, 1) } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.edges > 10
+        assert s.passed()
+    }
+}
+
+test "a power cut at any disk operation while mirroring, with a checkpoint after every third position and the id table lagging, leaves a mirror that derives the same commit for every position on main" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, MirrorSweep(3, GIT_TABLE_LAG) } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.edges > 10
+        assert s.passed()
+    }
+}
+
+/// [[std.sim.sim_fs_cut_sweep]] over the run's edges past `from` and up to `to` of every `of`, so
+/// tests whose shares meet end to end from 0 to `of` cut on both sides of every edge. The share from
+/// 0 also replays the power losses after a whole run. Returns the run's edges and whether every
+/// reboot passed `verify`.
+priv fn cut_sweep_share(from: u64, to: u64, of: u64) -> (u64, bool) needs { std.sim.Disk, std.sim.CutSweepTarget } fails { std.sys.IoError } requires from < to && to <= of {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sim.CutSweepTarget.setup()?
+    let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+    let ran = try { std.sim.CutSweepTarget.run()?; true } catch { std.sys.IoError { .. } => false }
+    if !ran { return (0, false) }
+    let edges = match std.sim.Disk.run(.CutState)? { .Cut { edges, .. } => edges, _ => 0 }
+    let passed = true
+    if from == 0 { for seed in 0..std.sim.CUT_CRASH_SEEDS { if !cut_check(0, false, seed)? { passed = false } } }
+    for k in edges * from / of + 1..edges * to / of + 1 {
+        for before in [true, false] {
+            for seed in 0..std.sim.CUT_CRASH_SEEDS { if !cut_check(k, before, seed)? { passed = false } }
         }
     }
+    (edges, passed)
+}
+
+/// Whether the reboot after a power loss from `seed`, cut at edge `k` or after the whole run when
+/// `k` is 0, passes `verify`.
+priv fn cut_check(k: u64, before: bool, seed: u64) -> bool needs { std.sim.Disk, std.sim.CutSweepTarget } fails { std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sim.CutSweepTarget.setup()?
+    let _ = std.sim.Disk.run(.Cut { at: k, before })?
+    let ran = try { std.sim.CutSweepTarget.run()?; true } catch { std.sys.IoError { .. } => false }
+    let hit = match std.sim.Disk.run(.CutState)? { .Cut { hit, .. } => hit, _ => false }
+    if (k == 0 && !ran) || (k > 0 && !hit) { return false }
+    let _ = std.sim.Disk.run(.CutCrash { seed })?
+    try { std.sim.CutSweepTarget.verify()? } catch { std.sys.IoError { .. } => false }
 }
 
 test "a power cut at any disk operation while mirroring, with a checkpoint after every position and the id table lagging, leaves a mirror that derives the same commit for every position on main" {
@@ -58,6 +98,29 @@ test "a power cut at any disk operation while mirroring, with a checkpoint after
         let s = std.sim.sim_fs_cut_sweep()?
         assert s.edges > 10
         assert s.passed()
+    }
+}
+
+/// Writes `/a` then `/b`; a reboot fails `verify` when it finds `/a` without `/b`, if `strict`.
+priv layer PairSweep(strict: bool): std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/p")? }
+    fn run() fails { std.sys.IoError } {
+        std.sys.Fs.write("/p/a", std.bytes.of_str("a"))?
+        std.sys.Fs.write("/p/b", std.bytes.of_str("b"))?
+    }
+    fn verify() -> bool fails { std.sys.IoError } { !strict || !std.sys.Fs.exists("/p/a")? || std.sys.Fs.exists("/p/b")? }
+}
+
+test "cut_sweep_share shares that meet end to end see the edges the whole sweep sees, and one of them finds the state between two writes" {
+    for strict in [false, true] {
+        provide { std.sim.SimDisk(), std.sys.SimFs, PairSweep(strict) } {
+            let whole = std.sim.sim_fs_cut_sweep()?
+            let (first, first_passed) = cut_sweep_share(0, 1, 2)?
+            let (last, last_passed) = cut_sweep_share(1, 2, 2)?
+            assert first == whole.edges && last == whole.edges && whole.edges >= 2
+            assert (first_passed && last_passed) == whole.passed()
+            assert whole.passed() == !strict
+        }
     }
 }
 
@@ -105,7 +168,7 @@ priv layer DeltaSweep(want: Vec<str>): std.sim.CutSweepTarget needs { Squeeze, s
     }
 }
 
-test "a power cut at any disk operation while mirroring trees stored as deltas leaves a mirror that derives the same commit for every position on main" {
+test "a power cut at any disk operation while mirroring trees stored as deltas, in the first two thirds of its disk operations, leaves a mirror that derives the same commit for every position on main" {
     let want = provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
@@ -117,8 +180,26 @@ test "a power cut at any disk operation while mirroring trees stored as deltas l
     }
     assert want.len() == 6
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, DeltaSweep(want) } {
-        let s = std.sim.sim_fs_cut_sweep()?
-        assert s.edges > 10
-        assert s.passed()
+        let (edges, passed) = cut_sweep_share(0, 2, 3)?
+        assert edges > 10
+        assert passed
+    }
+}
+
+test "a power cut at any disk operation while mirroring trees stored as deltas, in the last third of its disk operations, leaves a mirror that derives the same commit for every position on main" {
+    let want = provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_dir(r, 5)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        m.advance(r, r.shown())?
+        mirrored(m)?
+    }
+    assert want.len() == 6
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, DeltaSweep(want) } {
+        let (edges, passed) = cut_sweep_share(2, 3, 3)?
+        assert edges > 10
+        assert passed
     }
 }

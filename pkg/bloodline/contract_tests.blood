@@ -73,3 +73,16 @@ test "fits holds only for nodes of at most NODE_FANOUT entries, each with its va
     assert !fits(Node.Inner { keys: [], kids: [], lives: [] }) && !fits(Node.Inner { keys: wide.clone(), kids: [8u64 for _ in wide], lives: [1u64 for _ in wide] })
     assert !fits(Node.Inner { keys: ["a"], kids: [], lives: [1] }) && !fits(Node.Inner { keys: ["a"], kids: [8], lives: [] })
 }
+
+test "is_lower_hex holds for a digit or a to f and for no other byte, at every place in and after the eight-byte words" {
+    let wrong: Vec<str> = []
+    for c in 0..256u64 {
+        let hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+        for at in 0..17u64 {
+            let s = std.text.from_utf8_lossy([if i == at { c.to_u8() } else { '7' } for i in 0..17u64])
+            if is_lower_hex(s) != hex { wrong.push("$c at $at") }
+        }
+    }
+    assert wrong == []
+    assert is_lower_hex("")
+}

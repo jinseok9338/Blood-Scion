@@ -169,12 +169,25 @@ pub fn is_id(s: str) -> bool { s.len() == 64 && is_lower_hex(s) }
 /// Whether `s` is a git object name: SHA-1 in 40 lowercase hex.
 pub fn is_git_sha(s: str) -> bool { s.len() == 40 && is_lower_hex(s) }
 
+/// Whether every byte of `s` is a digit or `a` to `f`.
 pub fn is_lower_hex(s: str) -> bool {
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
-    }
+    let b: [u8] = s
+    let whole = b.len() - b.len() % 8
+    for k in 0..whole / 8 { if !lower_hex_word(std.bytes.load_u64_le(b, 8 * k)) { return false } }
+    for c in b[whole..b.len()] { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }
     true
+}
+
+priv const BYTE_LOW: u64 = 0x0101010101010101
+priv const BYTE_HIGH: u64 = 0x8080808080808080
+
+/// Whether each of the eight bytes of `w` is a digit or `a` to `f`: adding a constant to a byte below
+/// 0x80 sets its top bit exactly when the byte is at least 0x80 minus that constant.
+priv fn lower_hex_word(w: u64) -> bool {
+    if w & BYTE_HIGH != 0 { return false }
+    let digit = (w + 0x50 * BYTE_LOW) & ((w + 0x46 * BYTE_LOW) ^ BYTE_HIGH)
+    let letter = (w + 0x1F * BYTE_LOW) & ((w + 0x19 * BYTE_LOW) ^ BYTE_HIGH)
+    (digit | letter) & BYTE_HIGH == BYTE_HIGH
 }
 
 /// Clients write these paths to disk, so nothing may point outside the workspace or into a working
