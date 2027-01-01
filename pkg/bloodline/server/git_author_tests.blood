@@ -3,7 +3,7 @@ namespace bloodline.server
 /// The author main records for a commit and land over HTTP of a changeset claiming `claimed`, with
 /// git origin `git` when set, and who the landing's draft record names.
 priv fn recorded(claimed: str, git: Option<bloodline.GitOrigin>, authorization: Option<str>) -> (str, Option<bloodline.Provenance>) needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Random } fails { std.os.Errno, std.sys.IoError, http.ClientError, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
-    provide { Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str(claimed), .None)?
         let c = bloodline.Changeset { parent: api.head()?, author: claimed.clone(), message: "m", time: 1, changes: [bloodline.Change { path: "f", blob }], git: git.clone() }

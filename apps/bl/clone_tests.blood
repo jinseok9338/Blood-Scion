@@ -14,7 +14,7 @@ test "the command line names the subcommand and its arguments" {
 }
 
 test "clone writes main's files and remembers where they came from" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "README.md", "hello")?
         seed(api, "src/a/b.txt", "deep")?
@@ -28,7 +28,7 @@ test "clone writes main's files and remembers where they came from" {
 }
 
 test "an empty repository clones to an empty working copy, and cloning twice is refused" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         clone(api, "/w")?
         assert load_state("/w")?.base == ""
@@ -38,7 +38,7 @@ test "an empty repository clones to an empty working copy, and cloning twice is 
 }
 
 test "a path that would leave the working copy is never written" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str("x"), .None)?
         let refused = try { write_files("http://local", "/w", [bloodline.File { path: "../escape", blob }])?; false } catch { Refused { kind, .. } => kind == .UnsafePath, _ => ? }
@@ -54,7 +54,7 @@ test "a refusal from the server is shown by its reason" {
 }
 
 test "commands find the working copy from any folder inside it, and say how to make one" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         clone(api, "/w")?
         std.sys.Fs.make_dir_all("/w/src/deep")?
@@ -80,7 +80,7 @@ test "a blob over the generated client's 8 MiB cap still downloads whole" {
             defer bloodline.Repo.close(move r)
             r.put_blob(big, "")?
         }
-        provide { bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             write_files("http://local", "/w", [bloodline.File { path: "big.bin", blob: id.clone() }, bloodline.File { path: "copy/big.bin", blob: id }])?
             assert std.sys.Fs.read("/w/big.bin")? == big && std.sys.Fs.read("/w/copy/big.bin")? == big
         }
@@ -100,7 +100,7 @@ test "more files than one batch request may name arrive over several requests" {
             for i in 0..10 { files.push(bloodline.File { path: "f/$i", blob: r.put_blob(std.bytes.of_str("$i"), "")? }) }
         }
         files.push(bloodline.File { path: "again/0", blob: files[0].blob.clone() })
-        provide { bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             write_files_by("http://local", "/w", files, 3)?
             for i in 0..10 { assert std.sys.Fs.read_text("/w/f/$i")? == "$i" }
             assert std.sys.Fs.read_text("/w/again/0")? == "0"
@@ -130,7 +130,7 @@ test "ids from the server are shortened to 12 characters only when they are long
 }
 
 test "a listing asked for in pages of any size is the whole listing" (seed: u64, mut t: std.Tape) {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         for i in 0..t.pick(12) + 1 {
             let dir = t.pick(3)
@@ -143,7 +143,7 @@ test "a listing asked for in pages of any size is the whole listing" (seed: u64,
 }
 
 test "a clone leaves out a gitlink on main, so status does not see it deleted" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "README.md", "hello")?
         let link = bloodline.Change { path: "sub", kind: .Some(.Gitlink { commit: std.text.repeat("a", 40) }) }

@@ -16,7 +16,7 @@ test "a full server answers 503 with Retry-After and closes, while an upload alr
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Live("/r"), bloodline.Api.Http.App, Open, Switched(full), Hardened(counts) } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, Open, Switched(full), Hardened(counts) } {
             let started = http.call_exchange(http.TestReq.post("/uploads"))
             assert started.status == 201
             let id = started.body_text()?

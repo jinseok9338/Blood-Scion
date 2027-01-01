@@ -2,12 +2,20 @@
 namespace bloodline.server
 
 /// A repository with its git mirror, the packs being sent and the export being built. Held behind
-/// a [[std.sync.Shared]]: the last hold released closes it ([[Served.release]]).
+/// a [[std.sync.Shared]]: the last hold released closes it ([[Served.release]]), and removes it
+/// from disk when it was deleted meanwhile (`grave`).
 pub struct Served {
     priv repo: bloodline.Repo
     priv git: Mutex<bloodline.GitMirror>
     priv packs: Mutex<Map<u64, bloodline.PackSend>>
     priv exporting: Mutex<Option<bloodline.PackRun>>
+    priv grave: Mutex<Option<Grave>>
+}
+
+/// A deleted repository's name, marked on disk, with the root's lock that may remove it.
+priv struct Grave {
+    priv h: bloodline.hosts.Hosting
+    priv name: bloodline.RepoName
 }
 
 /// Opens the repository in `dir`, which only this process may open, and its git mirror.
@@ -19,26 +27,50 @@ pub fn Served.open(dir: str) -> std.sync.Shared<Served> needs { std.sys.Fs, std.
             fail e
         },
     }
-    std.sync.Shared.new(Served { repo: move repo, git: Mutex.new(move git), packs: Mutex.new(Map.new()), exporting: Mutex.new(.None) })
+    std.sync.Shared.new(Served { repo: move repo, git: Mutex.new(move git), packs: Mutex.new(Map.new()), exporting: Mutex.new(.None), grave: Mutex.new(.None) })
 }
 
-/// Lets go of `s`. The last hold closes the mirror, then the repository.
+/// Lets go of `s`. The last hold closes the mirror, then the repository, then removes it if it
+/// was deleted. A removal that fails leaves the deletion mark, so the next start removes it.
 pub fn Served.release(move s: std.sync.Shared<Served>) needs { std.sys.Fs } {
     std.sync.Shared.release_with(move s, close_served)
 }
 
 priv fn close_served(move s: Served) needs { std.sys.Fs } {
-    let Served { repo, git, packs, exporting } = move s
+    let Served { repo, git, packs, exporting, grave } = move s
     let _ = Mutex.into_inner(move packs)
     let _ = Mutex.into_inner(move exporting)
     bloodline.GitMirror.close(Mutex.into_inner(move git))
     bloodline.Repo.close(move repo)
+    if Mutex.into_inner(move grave) is .Some(g) {
+        defer bloodline.bury_repo(g.h, g.name) ?? ()
+    }
 }
 
 /// What `body` makes of the repository of `s` and its git mirror.
 priv fn on<R: ?Discard>(s: std.sync.Shared<Served>, body: (bloodline.Repo, Mutex<bloodline.GitMirror>) -> Result<R, http.Answered> from { body }) -> R fails { http.Answered } {
     std.sync.Shared.with(s, { x => body(x.repo, x.git) })?
 }
+
+/// Where [[Live]] gets the repository it serves.
+pub shareable service Opener {
+    /// A hold on the repository in `dir`.
+    fn open(dir: str) -> std.sync.Shared<Served> fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported }
+}
+
+/// Opens the repository in `dir` ([[Served.open]]), which only this process may open.
+pub layer Opener.Fresh: Opener needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } {
+    fn open(dir: str) -> std.sync.Shared<Served> fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } { Served.open(dir)? }
+}
+
+/// Another hold on `s`, a repository this process already has open, whatever `dir` is asked.
+pub layer Opener.Of(s: std.sync.Shared<Served>): Opener {
+    fn open(_dir: str) -> std.sync.Shared<Served> { s.share() }
+}
+
+/// A hold on the repository in `dir` from the [[Opener]]. A layer's `let` step may not call a
+/// service op, so [[Live]] calls this.
+priv fn opened(dir: str) -> std.sync.Shared<Served> needs { Opener } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } { Opener.open(dir)? }
 
 /// [[git_upload_answer]] for the repository of `s`.
 priv fn git_upload_held(s: std.sync.Shared<Served>, flight: u64, body: [u8], encoding: str) -> Option<http.Response> needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
