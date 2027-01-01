@@ -36,6 +36,9 @@ pub fn Permit.org(p: Permit) -> str { p.org.clone() }
 
 pub fn Permit.repo(p: Permit) -> str { p.repo.clone() }
 
+/// Whether `p` is the operator's: every rank, everywhere.
+pub fn Permit.everywhere(p: Permit) -> bool { p.rank == 4 && p.org.is_empty() }
+
 /// Whether `p` lets its request do what needs rank `wanted` on repository `org/repo`: the
 /// operator's anywhere, any other only on that repository, or every repository of its org.
 pub fn Permit.covers(p: Permit, wanted: u8, org: str, repo: str) -> bool {

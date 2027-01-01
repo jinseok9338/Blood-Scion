@@ -27,7 +27,7 @@ priv fn issue_answer(name: str, t: bloodline.NewToken, authorization: Option<str
     }
     if Identity.until(authorization) is .Some(u) && now + t.days * 86_400 > u { fail answer("issue_token", 403, bloodline.Problem { error: "forbidden", why: "a token may not issue one that outlives it" }) }
     let e = Repos.directory().issue_for(t.key, .Issue { id: id.clone(), hash: token_hash(secret), user: name.clone(), expires: now + t.days * 86_400, scopes })
-    enroll_answer("issue_token", e, authorization, t.key)?
+    enroll_answer("issue_token", e, authorization, t.key, Need.Own { user: name.clone() })?
     let issued = Repos.directory().token(id) ?? fail internal("issue_token", "an issued token is not in the directory")
     bloodline.IssuedToken { token: secret, issued }
 }
@@ -36,6 +36,6 @@ priv fn issue_answer(name: str, t: bloodline.NewToken, authorization: Option<str
 priv fn withdraw_answer(name: str, id: str, why: str, authorization: Option<str>) -> bloodline.Issued needs { Repos, Identity, Audit } fails { http.Answered } {
     let found = Repos.directory().token(id)
     if !(found is .Some(t) && t.user == name) { fail answer("withdraw_token", 404, bloodline.Missing { kind: .Token, name: id.clone() }.problem()) }
-    enroll_answer("withdraw_token", .Withdraw { id: id.clone(), why: why.clone() }, authorization, "")?
+    enroll_answer("withdraw_token", .Withdraw { id: id.clone(), why: why.clone() }, authorization, "", Need.Own { user: name.clone() })?
     Repos.directory().token(id) ?? fail answer("withdraw_token", 404, bloodline.Missing { kind: .Token, name: id.clone() }.problem())
 }

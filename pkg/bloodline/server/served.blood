@@ -82,8 +82,11 @@ pub layer Opener.Of(s: std.sync.Shared<Served>): Opener {
 /// service op, so [[Live]] calls this.
 priv fn opened(dir: str) -> std.sync.Shared<Served> needs { Opener } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } { Opener.open(dir)? }
 
-/// [[git_upload_answer]] for the repository of `s`.
-priv fn git_upload_held(s: std.sync.Shared<Served>, flight: u64, body: [u8], encoding: str) -> Option<http.Response> needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+/// [[git_upload_answer]] for the repository of `s`, for a fetch with permit `p`: refused (403)
+/// unless `p` covers reading it.
+priv fn git_upload_held(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, flight: u64, body: [u8], encoding: str) -> Option<http.Response> needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+    let n = std.sync.Shared.with(s, { x => x.name.clone() })
+    if !p.covers(1, n.org, n.name) { return .Some(uncovered(p, n).answer) }
     std.sync.Shared.with(s, { x => git_upload_answer(x.repo, x.git, x.packs, flight, body, encoding) })
 }
 

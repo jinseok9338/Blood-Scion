@@ -5,8 +5,8 @@ namespace bloodline.server
 /// `acme/web`; bo is in site, cy in eng, eve in site but disabled; cy submits to `acme/api`; dee
 /// lands on `other/api`, whose org is then disabled. Each user's token `bl_<name>` may land on all
 /// of acme and other (ada's do anything), but dee's only on other; ghost is no user and has none.
-priv fn permit_world() needs { Repos } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict, bloodline.Invalid, bloodline.Missing } {
-    for (org, name) in [("acme", "web"), ("acme", "api"), ("other", "api")] { Repos.make(bloodline.RepoName { org: org.clone(), name: name.clone() }, .None)? }
+priv fn permit_world() needs { Repos } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict, bloodline.Invalid, bloodline.Missing, bloodline.Forbidden } {
+    for (org, name) in [("acme", "web"), ("acme", "api"), ("other", "api")] { Repos.make(bloodline.RepoName { org: org.clone(), name: name.clone() }, .None, bloodline.permit.operator("test"))? }
     let es: Vec<bloodline.Enrollment> = [.Team { org: "acme", name: "eng", parent: "", display: "" }, .Team { org: "acme", name: "site", parent: "eng", display: "" }]
     for u in ["ada", "bo", "cy", "dee", "eve"] { es.push(.User { name: u.clone(), display: "" }) }
     for (team, user) in [("site", "bo"), ("site", "eve"), ("eng", "cy")] { es.push(.Join { org: "acme", team: team.clone(), user: user.clone() }) }
@@ -22,7 +22,7 @@ priv fn permit_world() needs { Repos } fails { std.sys.IoError, std.os.Errno, bl
     es.push(hand("bl_dee", "dee", [bloodline.Scope { org: "other", role: .Land }]))
     es.push(.Disable { who: .User { name: "eve" }, why: "left" })
     es.push(.Disable { who: .Org { name: "other" }, why: "closed" })
-    for e in es { Repos.enroll(e, .None, "")? }
+    for e in es { Repos.enroll(e, .None, "", bloodline.permit.operator("test"))? }
 }
 
 /// The record that issues `user` the token `secret` within `scopes`, until far off.
@@ -88,12 +88,12 @@ test "a repository is made by the operator, an org-wide admin in the org, or a u
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
         provide { Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s", false), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
-            Repos.make(bloodline.RepoName { org: "acme", name: "web" }, .None)?
-            for u in ["fay", "ada", "bo"] { Repos.enroll(.User { name: u.clone(), display: "" }, .None, "")? }
-            Repos.enroll(hand("bl_fay", "fay", [bloodline.Scope { org: "fay", role: .Admin }]), .None, "")?
-            Repos.enroll(hand("bl_ada", "ada", [bloodline.Scope { org: "acme", role: .Admin }, bloodline.Scope { org: "neworg", role: .Admin }]), .None, "")?
-            Repos.enroll(hand("bl_bo", "bo", [bloodline.Scope { org: "acme", role: .Land }, bloodline.Scope { org: "fay", role: .Read }, bloodline.Scope { org: "bo", role: .Admin }]), .None, "")?
-            Repos.enroll(.Grant { to: .User { name: "ada" }, org: "acme", repo: "", role: .Admin }, .None, "")?
+            Repos.make(bloodline.RepoName { org: "acme", name: "web" }, .None, bloodline.permit.operator("test"))?
+            for u in ["fay", "ada", "bo"] { Repos.enroll(.User { name: u.clone(), display: "" }, .None, "", bloodline.permit.operator("test"))? }
+            Repos.enroll(hand("bl_fay", "fay", [bloodline.Scope { org: "fay", role: .Admin }]), .None, "", bloodline.permit.operator("test"))?
+            Repos.enroll(hand("bl_ada", "ada", [bloodline.Scope { org: "acme", role: .Admin }, bloodline.Scope { org: "neworg", role: .Admin }]), .None, "", bloodline.permit.operator("test"))?
+            Repos.enroll(hand("bl_bo", "bo", [bloodline.Scope { org: "acme", role: .Land }, bloodline.Scope { org: "fay", role: .Read }, bloodline.Scope { org: "bo", role: .Admin }]), .None, "", bloodline.permit.operator("test"))?
+            Repos.enroll(.Grant { to: .User { name: "ada" }, org: "acme", repo: "", role: .Admin }, .None, "", bloodline.permit.operator("test"))?
             for (who, org, name, want) in [("fay", "fay", "notes", 201u16), ("bo", "fay", "x", 403), ("bo", "bo", "x", 201), ("ada", "acme", "api", 201), ("bo", "acme", "y", 403), ("ada", "neworg", "z", 403), ("root", "neworg", "z", 201)] {
                 let got = http.call_gated(http.TestReq.post("/repos").header("authorization", "Bearer bl_$who").json(bloodline.RepoName { org: org.clone(), name: name.clone() }), http.Config {}).status
                 assert "$who $org/$name $got" == "$who $org/$name $want"
@@ -117,7 +117,7 @@ test "over HTTP a role given on a repository does not come back when the reposit
             assert http.call_gated(http.TestReq.post("/repos").header("authorization", "Bearer bl_root").json(bloodline.RepoName { org: "acme", name: "web" }), http.Config {}).status == 201
             assert http.call_gated(http.TestReq.post("/users").header("authorization", "Bearer bl_root").json(bloodline.NewPrincipal { name: "bo" }), http.Config {}).status == 201
             assert http.call_gated(http.TestReq.put("/orgs/acme/repos/web/roles/users/bo?role=land").header("authorization", "Bearer bl_root"), http.Config {}).status == 200
-            Repos.enroll(hand("bl_bo", "bo", [bloodline.Scope { org: "acme", role: .Land }]), .None, "")?
+            Repos.enroll(hand("bl_bo", "bo", [bloodline.Scope { org: "acme", role: .Land }]), .None, "", bloodline.permit.operator("test"))?
             assert http.call_gated(bo, http.Config {}).status != 403
             assert http.call_gated(http.TestReq.delete("/repos/acme/web").header("authorization", "Bearer bl_root"), http.Config {}).status == 200
             assert Repos.directory().given_on("acme", "web").is_empty()

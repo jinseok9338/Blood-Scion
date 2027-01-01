@@ -63,7 +63,7 @@ pub layer Live(dir: str): bloodline.Api, GitRead, Exporter needs { Authorized, O
 
     fn advertise() -> http.Response { git_body("advertisement", bloodline.git_capabilities("bloodline/$VERSION")) }
 
-    fn upload(flight: u64, body: [u8], encoding: str) -> Option<http.Response> { git_upload_held(s, flight, body, encoding) }
+    fn upload(flight: u64, body: [u8], encoding: str) -> Option<http.Response> { git_upload_held(s, Authorized.permit(), flight, body, encoding) }
 
     fn pull(flight: u64, mut out: std.bytes.Bytes) -> bool { git_pull_held(s, flight, mut out) }
 

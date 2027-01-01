@@ -15,11 +15,11 @@ pub shareable service Repos {
     fn names() -> Vec<bloodline.RepoName>
     /// Makes repository `n` and serves it. Its org's record comes first, written by `by`, when no
     /// org or user has that name; under a user's name the user owns it. A disabled org or user takes none (409).
-    fn make(n: bloodline.RepoName, by: Option<bloodline.Provenance>) fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict }
+    fn make(n: bloodline.RepoName, by: Option<bloodline.Provenance>, p: bloodline.permit.Permit) fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict, bloodline.Forbidden }
     /// Takes away the roles given on repository `n`, written by `by`, then stops serving it and marks
     /// it deleted; the last request holding it removes it. 503 `EnrollUnknown` when the roles record
     /// may be on disk but is not synced: send the delete again.
-    fn delete(n: bloodline.RepoName, by: Option<bloodline.Provenance>) fails { std.sys.IoError, bloodline.Missing, bloodline.Broken }
+    fn delete(n: bloodline.RepoName, by: Option<bloodline.Provenance>, p: bloodline.permit.Permit) fails { std.sys.IoError, bloodline.Missing, bloodline.Broken, bloodline.Forbidden }
     /// The root's users, orgs and teams, as reads see its directory's log.
     fn directory() -> bloodline.Directory
     /// Whether a user named `name` is on record, disabled or not, once its record is written.
@@ -31,7 +31,7 @@ pub shareable service Repos {
     /// The role user `user` has on repository `org/repo`, or every repository of `org` when `repo` is "" ([[bloodline.Directory.role]]).
     fn role(user: str, org: str, repo: str) -> Option<bloodline.Role>
     /// Makes change `e` to the directory, written by `by` ([[bloodline.Repo.enroll]]).
-    fn enroll(e: bloodline.Enrollment, by: Option<bloodline.Provenance>, key: str) fails { std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.NameConflict, bloodline.Broken }
+    fn enroll(e: bloodline.Enrollment, by: Option<bloodline.Provenance>, key: str, p: bloodline.permit.Permit) fails { std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.NameConflict, bloodline.Broken, bloodline.Forbidden }
 }
 
 /// The repositories `names` of the root `h` holds, opened at once, and its directory, whose log is
@@ -46,8 +46,14 @@ pub layer Repos.On(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>): 
 
     fn find(n: bloodline.RepoName) -> Option<std.sync.Shared<Served>> { find_kept(kept, n) }
     fn names() -> Vec<bloodline.RepoName> { kept_names(kept) }
-    fn make(n: bloodline.RepoName, by: Option<bloodline.Provenance>) fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict } { make_kept(h, people, kept, admin, n, by)? }
-    fn delete(n: bloodline.RepoName, by: Option<bloodline.Provenance>) fails { std.sys.IoError, bloodline.Missing, bloodline.Broken } { delete_kept(h, people, kept, admin, n, by)? }
+    fn make(n: bloodline.RepoName, by: Option<bloodline.Provenance>, p: bloodline.permit.Permit) fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict, bloodline.Forbidden } {
+        if !p.covers(4, n.org, "") { fail bloodline.Forbidden { name: n.text() } }
+        make_kept(h, people, kept, admin, n, by)?
+    }
+    fn delete(n: bloodline.RepoName, by: Option<bloodline.Provenance>, p: bloodline.permit.Permit) fails { std.sys.IoError, bloodline.Missing, bloodline.Broken, bloodline.Forbidden } {
+        if !p.everywhere() { fail bloodline.Forbidden { name: n.text() } }
+        delete_kept(h, people, kept, admin, n, by)?
+    }
     fn directory() -> bloodline.Directory { people.directory() }
     fn has_user(name: str) -> bool { people.has_user(name) }
     fn issued(hash: str) -> Option<bloodline.Issued> { people.issued(hash) }
@@ -59,7 +65,8 @@ pub layer Repos.On(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>): 
         if !bloodline.hosts.is_part(org) || !(repo.is_empty() || bloodline.hosts.is_part(repo)) { return .None }
         people.role(user, org, repo)
     }
-    fn enroll(e: bloodline.Enrollment, by: Option<bloodline.Provenance>, key: str) fails { std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.NameConflict, bloodline.Broken } {
+    fn enroll(e: bloodline.Enrollment, by: Option<bloodline.Provenance>, key: str, p: bloodline.permit.Permit) fails { std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.NameConflict, bloodline.Broken, bloodline.Forbidden } {
+        if !may_enroll(p, e, people.directory()) { fail bloodline.Forbidden { name: std.text.show(e) } }
         admin.with { mut _n => provide { bloodline.LogStore.None } { people.enroll(e, by, key)? } }
     }
 }
@@ -91,6 +98,18 @@ priv fn record_org(d: bloodline.Repo, org: str, by: Option<bloodline.Provenance>
 priv fn drop_roles(d: bloodline.Repo, n: bloodline.RepoName, by: Option<bloodline.Provenance>) -> bool needs { std.sys.Fs } fails { std.sys.IoError, bloodline.Broken } requires n.valid() ensures { ok => ok } {
     provide { bloodline.LogStore.None } {
         try { d.enroll(bloodline.Enrollment.Drop { org: n.org.clone(), repo: n.name.clone() }, by, "")?; true } catch { bloodline.Invalid { .. } | bloodline.Missing { .. } | bloodline.NameConflict { .. } => false, _ => ? }
+    }
+}
+
+/// Whether permit `p` may make directory change `e`: the operator's any; `admin` on the place a
+/// role is given or taken; a token of the user whose token is issued or withdrawn.
+priv fn may_enroll(p: bloodline.permit.Permit, e: bloodline.Enrollment, x: bloodline.Directory) -> bool {
+    if p.everywhere() { return true }
+    match e {
+        bloodline.Enrollment.Grant { org, repo, .. } | bloodline.Enrollment.Revoke { org, repo, .. } => p.covers(4, org, repo),
+        bloodline.Enrollment.Issue { user, .. } | bloodline.Enrollment.Reissue { user, .. } => p.actor() == user,
+        bloodline.Enrollment.Withdraw { id, .. } => x.token(id) is .Some(t) && t.user == p.actor(),
+        _ => false,
     }
 }
 
