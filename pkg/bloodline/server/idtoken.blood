@@ -1,0 +1,118 @@
+/// OpenID Connect ID tokens: checked against the issuer's keys (JWKS) and claims. No IO.
+namespace bloodline.server
+
+/// One key of an issuer's JWKS (RFC 7517): RSA (`n`, `e`), EC P-256 (`x`, `y`) or OKP Ed25519
+/// (`x`), each base64url.
+@derive(std.Json, Eq, Show)
+pub struct Jwk {
+    pub kty: str
+    pub kid: str = ""
+    pub crv: str = ""
+    pub n: str = ""
+    pub e: str = ""
+    pub x: str = ""
+    pub y: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Jwks {
+    pub keys: Vec<Jwk>
+}
+
+/// Why an ID token was refused.
+@derive(Copy)
+pub struct BadIdToken {
+    pub kind: BadIdToken.Kind
+}
+
+@derive(Copy, Eq, Show)
+pub enum BadIdToken.Kind { Malformed, UnknownKey, Algorithm, Signature, Issuer, Audience, Expired, NotYet, NoSubject }
+
+/// Seconds of clock skew an ID token's times are allowed.
+pub const ID_TOKEN_LEEWAY: u64 = 60
+
+/// Who an ID token says signed in: the issuer and the subject there.
+@derive(Eq, Show)
+pub struct IdentityClaim {
+    pub issuer: str
+    pub subject: str
+}
+
+/// The issuer and subject of ID token `token`, once it is signed (RS256, ES256 or EdDSA) by the
+/// key of `jwks` its header names (or the only one), issued by `issuer` for `audience`, and
+/// current at `now` (unix seconds) within [[ID_TOKEN_LEEWAY]].
+pub fn verify_id_token(token: str, jwks: Jwks, issuer: str, audience: str, now: u64) -> IdentityClaim fails { BadIdToken } {
+    let head = jwt.peek_raw_header_with(token) catch { _ => fail BadIdToken { kind: .Malformed } }
+    if head.alg != "RS256" && head.alg != "ES256" && head.alg != "EdDSA" { fail BadIdToken { kind: .Algorithm } }
+    let key = key_for(jwks, head.kid ?? "") ?? fail BadIdToken { kind: .UnknownKey }
+    let v = jwt.Validation { allowed_algorithms: jwt.AlgorithmSet.only(.EdDSA), now: now.to_i64(), leeway: ID_TOKEN_LEEWAY, require_exp: true, require_iss: true, require_aud: true, require_sub: true, issuer: .Some(issuer.clone()), audience: .Some(audience.clone()) }
+    let got = jwt.verify_with(token, ["RS256", "ES256", "EdDSA"], v, 1024, { h, input, sig => signed_by(key, h.alg, input, sig) }) catch {
+        jwt.Error.InvalidSignature => fail BadIdToken { kind: .Signature },
+        jwt.Error.Expired { .. } => fail BadIdToken { kind: .Expired },
+        jwt.Error.NotYetValid { .. } | jwt.Error.IssuedInFuture { .. } => fail BadIdToken { kind: .NotYet },
+        jwt.Error.InvalidIssuer => fail BadIdToken { kind: .Issuer },
+        jwt.Error.InvalidAudience => fail BadIdToken { kind: .Audience },
+        jwt.Error.AlgorithmNotAllowed { .. } | jwt.Error.UnsupportedAlgorithm => fail BadIdToken { kind: .Algorithm },
+        _ => fail BadIdToken { kind: .Malformed },
+    }
+    let subject = got.claims.sub ?? fail BadIdToken { kind: .NoSubject }
+    if subject.is_empty() { fail BadIdToken { kind: .NoSubject } }
+    IdentityClaim { issuer: issuer.clone(), subject }
+}
+
+/// The key of `jwks` named `kid`, or its only key when `kid` is "".
+pub fn key_for(jwks: Jwks, kid: str) -> Option<Jwk> {
+    if kid.is_empty() { return if jwks.keys.len() == 1 { .Some(jwks.keys[0].clone()) } else { .None } }
+    for k in jwks.keys { if k.kid == kid { return .Some(k.clone()) } }
+    .None
+}
+
+/// Whether `sig` signs `input` with `key` under algorithm `alg`, the key's kind matching it.
+pub fn signed_by(key: Jwk, alg: str, input: [u8], sig: [u8]) -> bool {
+    let digest = std.crypto.sha256(input)
+    if alg == "RS256" && key.kty == "RSA" {
+        let (n, e) = (b64u(key.n) ?? [], b64u(key.e) ?? [])
+        if n.is_empty() || e.is_empty() || !tls.rsa_key_ok(n, e) { return false }
+        return try { tls.rsa_pkcs1_verify(n, e, .Sha256, digest, sig)?; true } catch { tls.BadSignature { .. } => false }
+    }
+    if alg == "ES256" && key.kty == "EC" && key.crv == "P-256" && sig.len() == 64 {
+        let (x, y) = (b64u(key.x) ?? [], b64u(key.y) ?? [])
+        if x.len() != 32 || y.len() != 32 { return false }
+        let point: Vec<u8> = [4u8]
+        for b in x { point.push(b) }
+        for b in y { point.push(b) }
+        return try { tls.ecdsa_verify(.P256, point, digest, der_signature(sig))?; true } catch { tls.BadSignature { .. } => false }
+    }
+    if alg == "EdDSA" && key.kty == "OKP" && key.crv == "Ed25519" {
+        let x = b64u(key.x) ?? []
+        if x.len() != 32 { return false }
+        let k: [u8; 32] = [0u8; 32]
+        for i in 0..32u64 { k[i] = x[i] }
+        return std.crypto.ed25519_verify_bytes(k, input, sig) is .Valid
+    }
+    false
+}
+
+/// The bytes base64url (no padding) `s` stands for.
+pub fn b64u(s: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = [0u8 for _ in 0..s.len() * 3 / 4 + 3]
+    let got = std.enc.base64_decode_into(std.bytes.of_str(s), .UrlNoPad, mut out)?
+    out[0..got].to_vec()
+}
+
+/// A JWS ES256 signature, `r` then `s` as 32 bytes each, as DER `SEQUENCE { INTEGER r, INTEGER s }`.
+pub fn der_signature(raw: [u8]) -> Vec<u8> requires raw.len == 64 {
+    let body: Vec<u8> = []
+    for half in [0u64, 32] {
+        let start = half
+        while start < half + 31 && raw[start] == 0 { start += 1 }
+        let pad = raw[start] >= 128
+        body.push(2u8)
+        body.push((half + 32 - start + (if pad { 1 } else { 0 })).to_u8())
+        if pad { body.push(0u8) }
+        for i in start..half + 32 { body.push(raw[i]) }
+    }
+    let out: Vec<u8> = [48u8, body.len().to_u8()]
+    for b in body { out.push(b) }
+    out
+}

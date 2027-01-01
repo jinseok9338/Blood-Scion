@@ -1,0 +1,99 @@
+namespace bloodline.server
+
+/// A fixed RSA 2048 test key's modulus (hex), made for these tests only, and ID tokens its private
+/// key signed with RS256 ahead of time (Blood 0.0.26 has RSA verification, not PKCS #1 v1.5 signing).
+priv const TEST_RSA_N: str = "91d5a8ec54799989294bc416cc64d4068f81601ac803c9fe97454b4606d3703c410333f5668ad7c01f2e81fece235e120207099a62e388479827903981c6e025cc2717ff7fae67256194a7765eb8f46b513ffed05521c15646918a104f533531fe2841493666da39229c4106df1cf5526b92eac65f924fff5ac6e2784afb9e314eef637319c30e8e56531635949a49b13607d8b50d38d573e1b3adf2162c959231755ddc268a7bcf1333ab61026c89c092d37f77251be3cf1b7e4bc37325037d20d565322b5269f28c06f58976977b718ce8a93953b15ff450ea2e3353a22a99bd254d8becd5a64ef947fa38e088290293b221f7aab309bc9de0821dc5a19b53"
+priv const RS_GOOD: str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci50ZXN0IiwiYXVkIjoiYmxvb2RsaW5lIiwic3ViIjoidXNlci00MiIsImV4cCI6MjAwMCwiaWF0Ijo5MDB9.C_0GR9IWKH3fDWJgwY8T3IaGMARpEdClHVdqVVS92c0twmtAilNuJY_Ht1QqNlDnGiAkt9JiJuNneBU5W7HRR57IvWYvZiUvgGzAgh7bSHyT2X3C5o8bj2zp6C_7VclUnz9ahHvWTfzGSNlJrjAI9kQYWq7tAmiQ3OfYTYcjTs9xMkBM6DpFKjO8ZDwdK6aqJpKXVf6TyJ_6Oo0zlvP5ZKAgFh_EFk9TYTeIHRnhR4Wm6GwEv4CQ84nl2VTGMRn8U27fkOj3BJVSeE8L3B2pzZh-JRJ-d9Fq1KpgaDwviUmVspErI0B8YEFv11nUyRoKOz_fmuVLEd6795dH8rnAJA"
+priv const RS_ISS: str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL290aGVyIiwiYXVkIjoiYmxvb2RsaW5lIiwic3ViIjoidXNlci00MiIsImV4cCI6MjAwMCwiaWF0Ijo5MDB9.jxkSWYSnkBxyFzlc-N371mv-9djPWcI8z7wS3UgGi7YyjXxjRoxDmGYT71DVKD1ePqqWBGS8O744GKiEOs32N8uD8deXHPo_iTrMoe8EJXra0pYvvydna8XDriWQj3ZDBN3RnYkfn4X1CIIwdShS5_jRrxsMiMDgbDy2Xm9x3yP8ExLFHYdeOzD18XFHJIa7jEDD3kc83OVn8lJvbNlQe4t-XmPHFcSZRv17VelnL-64qr9tIhPe98wmNCx76zmOswdKvVWnvuKoKS9nfHgeH7jMAeWPvx1cvmNVhdB8wQuKrWTyq9L3kSLoiMR1dwEdNLb0TQprxH-O0DAsWm061g"
+priv const RS_AUD: str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci50ZXN0IiwiYXVkIjoib3RoZXIiLCJzdWIiOiJ1c2VyLTQyIiwiZXhwIjoyMDAwLCJpYXQiOjkwMH0.H64Kb7kAmOjsN9i-VnzrmagEXWJCQq2OnUu_bloXpEw4wa9nDQytzqvephnIjZyBwTe0d_gKwVZw9mOZQ8d4dCY3dYbkgI8DXFaggLREwC4jvzHapQjeDeeo0cGeaGew1spOCfrCRFqBj_-UFz4BfeYOBCilELCl_auz5mhQ-A-1KRyde-MW4FhXMapVA88lz-9vWeHPnNSED0SCnz8N1SvqNXUSj6Rfy9FtTagRGt5s-Emk7rgF6MN4QGDJWvVz_x-hEDIYRW84FSUtjpsO-aM2a9RtYkHCWFbDWvw7lrSFCuHfrPsx5arSm1I9vWDvIlziEKipYoPG11XDdyZcDQ"
+/// A fixed P-256 test key (hex): the scalar and its point.
+priv const TEST_EC_D: str = "03f1a2b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70"
+priv const TEST_EC_X: str = "e2d6465edfa3544941fb677624ed279cbe07fb08c1e0ec4755e087ede17c769e"
+priv const TEST_EC_Y: str = "b7ba318aac0e3fd86083a8637fe33a62c9bee7775058056fc4a6b31ed7ea9b28"
+
+priv fn unhex(s: str) -> Vec<u8> { [((std.enc.hex_nibble(s.byte(2 * i)) ?? 0) * 16 + (std.enc.hex_nibble(s.byte(2 * i + 1)) ?? 0)) for i in 0..s.len() / 2] }
+
+priv fn b64(bs: [u8]) -> str { std.enc.base64_str(bs, .UrlNoPad) }
+
+/// The test issuer's keys: `rs` (RSA), `ec` (P-256) and `ed` (Ed25519).
+pub fn test_jwks() -> Jwks {
+    let seed: [u8; 32] = [7u8; 32]
+    Jwks { keys: [
+        Jwk { kty: "RSA", kid: "rs", n: b64(unhex(TEST_RSA_N)), e: b64([1u8, 0, 1]) },
+        Jwk { kty: "EC", kid: "ec", crv: "P-256", x: b64(unhex(TEST_EC_X)), y: b64(unhex(TEST_EC_Y)) },
+        Jwk { kty: "OKP", kid: "ed", crv: "Ed25519", x: b64(std.crypto.ed25519_public(seed)) },
+    ] }
+}
+
+/// An ID token the test issuer signs with key `kid` under `alg` (ES256, EdDSA; any other gets a
+/// signature of zeros), with `claims` as its JSON payload.
+pub fn test_id_token(alg: str, kid: str, claims: str) -> str {
+    let input = "${b64(std.bytes.of_str("{\"alg\":\"$alg\",\"kid\":\"$kid\",\"typ\":\"JWT\"}"))}.${b64(std.bytes.of_str(claims))}"
+    let digest = std.crypto.sha256(std.bytes.of_str(input))
+    let sig: Vec<u8> = if alg == "RS256" {
+        [0u8 for _ in 0..256u64]
+    } else if alg == "ES256" {
+        let d: [u8; 32] = [0u8; 32]
+        let dv = unhex(TEST_EC_D)
+        for i in 0..32u64 { d[i] = dv[i] }
+        raw_signature(tls.ecdsa_p256_sign(d, digest))
+    } else {
+        std.crypto.ed25519_sign_bytes([7u8; 32], std.bytes.of_str(input)).to_vec()
+    }
+    "$input.${b64(sig)}"
+}
+
+/// A DER ECDSA signature as JWS's `r` then `s`, 32 bytes each.
+priv fn raw_signature(der: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 2
+    for _ in 0..2u64 {
+        let len = der[at + 1].to_u64()
+        let v = der[at + 2..at + 2 + len].to_vec()
+        let trimmed = if v.len() > 32 { v[v.len() - 32..v.len()].to_vec() } else { v }
+        for _ in trimmed.len()..32u64 { out.push(0u8) }
+        for b in trimmed { out.push(b) }
+        at += 2 + len
+    }
+    out
+}
+
+priv fn claims(iss: str, aud: str, sub: str, exp: u64) -> str { "{\"iss\":\"$iss\",\"aud\":\"$aud\",\"sub\":\"$sub\",\"exp\":$exp,\"iat\":900}" }
+
+test "an ID token signed with RS256, ES256 or EdDSA by the issuer's key, for the audience and current, names who signed in; anything else is refused with why" {
+    let jwks = test_jwks()
+    let good = claims("https://issuer.test", "bloodline", "user-42", 2000)
+    for token in [RS_GOOD, test_id_token("ES256", "ec", good), test_id_token("EdDSA", "ed", good)] {
+        assert verify_id_token(token, jwks, "https://issuer.test", "bloodline", 1000)? == IdentityClaim { issuer: "https://issuer.test", subject: "user-42" }
+    }
+    let rs = RS_GOOD
+    let tampered = "${rs[0..rs.len() - 4]}AAAA"
+    let wrong_key = test_id_token("ES256", "rs", good)
+    for (token, now, want) in [
+        (tampered, 1000u64, BadIdToken.Kind.Signature),
+        (wrong_key, 1000, .Signature),
+        (test_id_token("RS256", "nope", good), 1000, .UnknownKey),
+        (test_id_token("HS256", "rs", good), 1000, .Algorithm),
+        (test_id_token("none", "rs", good), 1000, .Malformed),
+        (RS_ISS, 1000, .Issuer),
+        (RS_AUD, 1000, .Audience),
+        (rs, 2061, .Expired),
+        (test_id_token("EdDSA", "ed", claims("https://issuer.test", "bloodline", "", 2000)), 1000, .NoSubject),
+        ("not.a.token", 1000, .Malformed),
+    ] {
+        let got = try { let _ = verify_id_token(token, jwks, "https://issuer.test", "bloodline", now)?; "ok" } catch { BadIdToken { kind } => "$kind" }
+        assert got == "$want"
+    }
+}
+
+test "the key a token names is found by kid, or the only key when it names none, and DER signatures are built as ECDSA takes them" {
+    let jwks = test_jwks()
+    assert key_for(jwks, "ec") is .Some(k) && k.kty == "EC" && key_for(jwks, "") is .None && key_for(jwks, "zz") is .None
+    assert key_for(Jwks { keys: [jwks.keys[0].clone()] }, "") is .Some(_)
+    let raw: Vec<u8> = [0u8 for _ in 0..64u64]
+    raw[31] = 1
+    raw[32] = 200
+    let want: Vec<u8> = [48u8, 38, 2, 1, 1, 2, 33, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert der_signature(raw) == want
+    assert !signed_by(jwks.keys[0], "ES256", [1u8], [0u8; 64]) && !signed_by(jwks.keys[1], "RS256", [1u8], [0u8; 64])
+}
