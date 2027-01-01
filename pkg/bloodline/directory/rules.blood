@@ -1,0 +1,144 @@
+/// What the directory takes: names, what must exist first, and what a disabled principal refuses. No IO.
+namespace bloodline
+
+/// Whether `e` is in effect already, so writing it changes nothing: a principal made the same
+/// way, a member already in the team, one not in it leaving, a disabled one disabled again.
+pub fn Directory.holds(x: Directory, e: Enrollment) -> bool {
+    match e {
+        Enrollment.User { name, display } => x.user(name) is .Some(u) && u.display == display,
+        Enrollment.Org { name, display } => x.org(name) is .Some(o) && o.display == display,
+        Enrollment.Team { org, name, parent, display } => x.team(org, name) is .Some(t) && t.parent == parent && t.display == display,
+        Enrollment.Join { org, team, user } => x.team(org, team) is .Some(t) && t.members.contains(user),
+        Enrollment.Leave { org, team, user } => x.team(org, team) is .Some(t) && !t.members.contains(user),
+        Enrollment.Disable { who, .. } => x.is_disabled(who),
+    }
+}
+
+/// Whether `e` is well formed and names only what the directory holds: valid names, a display
+/// name that [[is_name]] takes or none, a reason, an org for a team, a parent team, a team and
+/// user to join or leave, and whom to disable.
+pub fn Directory.check(x: Directory, e: Enrollment) fails { Invalid, Missing } {
+    match e {
+        Enrollment.User { name, display } | Enrollment.Org { name, display } => {
+            check_part(name)?
+            check_display(display)?
+        },
+        Enrollment.Team { org, name, parent, display } => {
+            for p in [org.clone(), name.clone()] { check_part(p)? }
+            check_display(display)?
+            if x.org(org) is .None { fail Missing { kind: .Org, name: org.clone() } }
+            if !parent.is_empty() && x.team(org, parent) is .None { fail Missing { kind: .Team, name: team_key(org, parent) } }
+        },
+        Enrollment.Join { org, team, user } | Enrollment.Leave { org, team, user } => {
+            for p in [org.clone(), team.clone(), user.clone()] { check_part(p)? }
+            if x.team(org, team) is .None { fail Missing { kind: .Team, name: team_key(org, team) } }
+            if x.user(user) is .None { fail Missing { kind: .User, name: user.clone() } }
+        },
+        Enrollment.Disable { who, why } => {
+            check_why(why)?
+            check_who(x, who)?
+        },
+    }
+}
+
+priv fn check_who(x: Directory, who: Principal) fails { Invalid, Missing } {
+    match who {
+        Principal.User { name } => {
+            check_part(name)?
+            if x.user(name) is .None { fail Missing { kind: .User, name: name.clone() } }
+        },
+        Principal.Org { name } => {
+            check_part(name)?
+            if x.org(name) is .None { fail Missing { kind: .Org, name: name.clone() } }
+        },
+        Principal.Team { org, name } => {
+            check_part(org)?
+            check_part(name)?
+            if x.team(org, name) is .None { fail Missing { kind: .Team, name: team_key(org, name) } }
+        },
+    }
+}
+
+/// Why `e`, which [[Directory.holds]] does not, may not be made: a user or org name taken by
+/// either, a team name taken in its org, or a disabled org, parent team, team or user asked to
+/// take a new team or member. Leaving and disabling are never refused so.
+pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> ensures { c => c is .None || !(e is Enrollment.Leave { .. } || e is Enrollment.Disable { .. }) } {
+    match e {
+        Enrollment.User { name, .. } | Enrollment.Org { name, .. } => if x.user(name) is .Some(_) || x.org(name) is .Some(_) { .Some(NameConflict { kind: .PrincipalTaken, name: name.clone() }) } else { .None },
+        Enrollment.Team { org, name, parent, .. } => {
+            if x.team(org, name) is .Some(_) { return .Some(NameConflict { kind: .PrincipalTaken, name: team_key(org, name) }) }
+            if x.is_disabled(Principal.Org { name: org.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: org.clone() }) }
+            if !parent.is_empty() && x.is_disabled(Principal.Team { org: org.clone(), name: parent.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: team_key(org, parent) }) }
+            .None
+        },
+        Enrollment.Join { org, team, user } => {
+            if x.is_disabled(Principal.Org { name: org.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: org.clone() }) }
+            if x.is_disabled(Principal.Team { org: org.clone(), name: team.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: team_key(org, team) }) }
+            if x.is_disabled(Principal.User { name: user.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: user.clone() }) }
+            .None
+        },
+        Enrollment.Leave { .. } | Enrollment.Disable { .. } => .None,
+    }
+}
+
+/// Folds in `e`, which [[Directory.check]] takes and nothing [[Directory.conflict]]s with, written
+/// by `by` in the record at log offset `at`.
+pub fn Directory.apply(mut x: Directory, e: Enrollment, by: Option<Provenance>, at: u64) fails { Invalid, Missing, NameConflict } {
+    x.check(e)?
+    if x.conflict(e) is .Some(c) { fail c }
+    let start = x.done.len()
+    x.apply_from(e, by, at, start)
+}
+
+/// [[Directory.apply]] once checked, to a directory of `start` records: one record more, never fewer.
+priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provenance>, at: u64, start: u64) requires start == x.done.len() ensures { _ => x.done.len() == start + 1 } {
+    let made = Made { by: by.clone(), at }
+    match e {
+        Enrollment.User { name, display } => x.users.insert(name.clone(), User { name: name.clone(), display: display.clone(), made }),
+        Enrollment.Org { name, display } => x.orgs.insert(name.clone(), Org { name: name.clone(), display: display.clone(), made }),
+        Enrollment.Team { org, name, parent, display } => {
+            let up: Option<Team> = if parent.is_empty() { .None } else { x.team(org, parent) }
+            x.put_team(Team { org: org.clone(), name: name.clone(), parent: parent.clone(), display: display.clone(), made }, up)
+        },
+        Enrollment.Join { org, team, user } | Enrollment.Leave { org, team, user } => {
+            if x.team(org, team) is .Some(t) {
+                let members = [m.clone() for m in t.members if m != user]
+                if e is Enrollment.Join { .. } { members.push(user.clone()) }
+                members.sort_by { a, b => a.cmp(b) }
+                x.teams.insert(team_key(org, team), Team { members, ..t })
+            }
+        },
+        Enrollment.Disable { who, why } => x.disable(who, Disabled { by: by.clone(), why: why.clone(), at }),
+    }
+    x.done.push(Enrolled { change: e.clone(), by: by.clone(), at })
+}
+
+/// Puts team `t`, whose parent team is `up`, in the directory.
+priv fn Directory.put_team(mut x: Directory, t: Team, up: Option<Team>) requires nests(t, up) { x.teams.insert(team_key(t.org, t.name), t.clone()) }
+
+/// Whether `t` may sit under `up`: at the top with no parent named, or under a team of its own
+/// org, named as its parent and made before it, so teams never form a cycle.
+pub fn nests(t: Team, up: Option<Team>) -> bool {
+    match up {
+        .None => t.parent.is_empty(),
+        .Some(p) => !t.parent.is_empty() && p.org == t.org && p.name == t.parent && p.made.at < t.made.at,
+    }
+}
+
+priv fn Directory.disable(mut x: Directory, who: Principal, d: Disabled) {
+    match who {
+        Principal.User { name } => { if x.user(name) is .Some(u) { x.users.insert(name.clone(), User { disabled: .Some(d.clone()), ..u }) } },
+        Principal.Org { name } => { if x.org(name) is .Some(o) { x.orgs.insert(name.clone(), Org { disabled: .Some(d.clone()), ..o }) } },
+        Principal.Team { org, name } => { if x.team(org, name) is .Some(t) { x.teams.insert(team_key(org, name), Team { disabled: .Some(d.clone()), ..t }) } },
+    }
+}
+
+/// Refuses a user, org or team name that is not one part of a repository name.
+pub fn check_part(name: str) fails { Invalid } {
+    if !bloodline.hosts.is_part(name) { fail Invalid { kind: .BadPrincipal, paths: [name.clone()] } }
+}
+
+/// Refuses a display name that is neither empty nor one [[is_name]] takes.
+pub fn check_display(display: str) fails { Invalid } {
+    if !display.is_empty() && !is_name(display) { fail Invalid { kind: .BadPrincipal, paths: [display.clone()] } }
+}

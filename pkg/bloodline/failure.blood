@@ -8,7 +8,7 @@ pub struct Invalid {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha, BadName, NoReason, BadTime, BadGitMode, BadRepoName }
+pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha, BadName, NoReason, BadTime, BadGitMode, BadRepoName, BadPrincipal }
 
 /// The revision or file named does not exist. Answers 404.
 pub struct Missing {
@@ -17,7 +17,7 @@ pub struct Missing {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Missing.Kind { Revision, File, Blob, Upload, Redacted, Tag, Pointer, Repository }
+pub enum Missing.Kind { Revision, File, Blob, Upload, Redacted, Tag, Pointer, Repository, User, Org, Team }
 
 /// Main moved these paths since the stack's base, or they clash as file and directory or by case. Answers 409.
 pub struct Conflict {
@@ -33,7 +33,7 @@ pub struct NameConflict {
 }
 
 @derive(Copy, Eq, Show)
-pub enum NameConflict.Kind { TagExists, TagDeleted, NotHeld, RepoExists, RepoDeleting }
+pub enum NameConflict.Kind { TagExists, TagDeleted, NotHeld, RepoExists, RepoDeleting, PrincipalTaken, PrincipalDisabled }
 
 pub fn NameConflict.problem(e: NameConflict) -> Problem {
     let why = match e.kind {
@@ -42,6 +42,8 @@ pub fn NameConflict.problem(e: NameConflict) -> Problem {
         .NotHeld => "a pointer moves only forward along main or back to a position it held before",
         .RepoExists => "a repository of this name exists",
         .RepoDeleting => "a repository of this name is being deleted: try again once requests using it have ended",
+        .PrincipalTaken => "a user or org of this name exists, or a team of this name in its org, made otherwise; a disabled one keeps its name",
+        .PrincipalDisabled => "this user, org or team is disabled: it takes no new members or teams",
     }
     Problem { error: "taken", why, paths: [e.name.clone()] }
 }
@@ -103,6 +105,7 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
         .BadName => "a name is 1 to $MAX_NAME bytes, one git ref name part: no /, .., @{, control characters, space, ~ ^ : ? * [ \\, no leading . or -, no trailing . or .lock, and not @",
         .NoReason => "say why, in 1 to $MAX_MESSAGE bytes",
         .BadGitMode => "git_mode is a regular file mode git reads other than 100644 and 100755, such as 100664, on a file whose exec is its owner's execute bit",
+        .BadPrincipal => "a user, org or team is named like one part of a repository name, and a display name is at most $MAX_AUTHOR bytes without control characters",
         .BadRepoName => "a repository is named org/name, each part 1 to ${bloodline.hosts.MAX_PART} bytes of a-z, 0-9, -, _ and ., starting with a letter or digit",
         .BadTime => "signed_time is only for a time before 1970: negative, with time 0",
         .BadGitOrigin => "git origin needs 40-hex SHAs, at most $MAX_DROPPED dropped parents, and headers git does not write itself, at most $MAX_HEADERS bytes, and raw_message and raw_headers in even lowercase hex, raw_headers being author, committer and other header lines git fsck takes",
@@ -111,7 +114,7 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
 }
 
 pub fn Missing.problem(e: Missing) -> Problem {
-    let why = match e.kind { .Revision => "no such revision", .File => "no such file", .Blob => "no such blob", .Upload => "no such upload, start it again", .Redacted => "this blob was redacted", .Tag => "no such tag", .Pointer => "no such pointer", .Repository => "no such repository" }
+    let why = match e.kind { .Revision => "no such revision", .File => "no such file", .Blob => "no such blob", .Upload => "no such upload, start it again", .Redacted => "this blob was redacted", .Tag => "no such tag", .Pointer => "no such pointer", .Repository => "no such repository", .User => "no such user", .Org => "no such org", .Team => "no such team" }
     Problem { error: "missing", why, paths: [e.name.clone()] }
 }
 
