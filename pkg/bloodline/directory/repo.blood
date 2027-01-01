@@ -33,6 +33,22 @@ pub fn Repo.role(r: Repo, user: str, org: str, repo: str) -> Option<Role> requir
     }
 }
 
+/// The token whose secret hashes to `hash` as reads see the log, read in place.
+pub fn Repo.issued(r: Repo, hash: str) -> Option<Issued> {
+    r.state.with { mut s =>
+        let end = s.shown.upto().end
+        if s.index.directory.all_before(end) { s.index.directory.token_by_hash(hash) } else { s.index.directory.upto(end).token_by_hash(hash) }
+    }
+}
+
+/// What the token whose secret hashes to `hash` may do on `org/repo` at `now` as reads see the log ([[Directory.token_role]]), read in place.
+pub fn Repo.token_role(r: Repo, hash: str, org: str, repo: str, now: u64) -> Option<Role> requires bloodline.hosts.is_part(org) && (repo.is_empty() || bloodline.hosts.is_part(repo)) {
+    r.state.with { mut s =>
+        let end = s.shown.upto().end
+        if s.index.directory.all_before(end) { s.index.directory.token_role(hash, org, repo, now) } else { s.index.directory.upto(end).token_role(hash, org, repo, now) }
+    }
+}
+
 /// The log offset of the newest record that made `e`, which [[Directory.holds]], or 0 when none
 /// did: a member who never joined has left already.
 pub fn Directory.held_since(x: Directory, e: Enrollment) -> u64 {

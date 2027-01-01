@@ -1,0 +1,61 @@
+namespace bloodline.server
+
+test "an issued token acts for its user within its scopes until withdrawn or expired, and its own user's token routes only" {
+    let t0 = bloodline.Issued { id: "0123456789abcdef", user: "bo", expires: 100, scopes: [], made: bloodline.Made { at: 1 } }
+    let web = Need.Role { role: .Land, org: "acme", repo: "web" }
+    let ok = Access.Allowed { permit: Permit { actor: "bo", role: .Some(.Land), org: "acme", repo: "web" } }
+    for (t, need, now, has, want) in [
+        (t0.clone(), web.clone(), 100u64, Option<bloodline.Role>.Some(bloodline.Role.Land), ok),
+        (t0.clone(), web.clone(), 100, .Some(bloodline.Role.Submit), Access.Forbidden { name: "bo", need: web.clone() }),
+        (t0.clone(), web.clone(), 101, .Some(bloodline.Role.Land), Access.Unauthenticated),
+        (bloodline.Issued { withdrawn: .Some(bloodline.Disabled { why: "x", at: 2 }), ..t0.clone() }, web.clone(), 50, .Some(bloodline.Role.Land), Access.Unauthenticated),
+        (t0.clone(), Need.Token, 50, .None, Access.Allowed { permit: Permit { actor: "bo" } }),
+        (t0.clone(), Need.Own { user: "bo" }, 50, .None, Access.Allowed { permit: Permit { actor: "bo" } }),
+        (t0.clone(), Need.Own { user: "ada" }, 50, .None, Access.Forbidden { name: "bo", need: Need.Own { user: "ada" } }),
+        (t0.clone(), Need.Operator, 50, .Some(bloodline.Role.Admin), Access.Forbidden { name: "bo", need: Need.Operator }),
+        (t0.clone(), Need.Public, 500, .None, Access.Unauthenticated),
+    ] { assert decide_issued(t, need, now, has) == want }
+}
+
+/// A request to issue bo a token for `days` days with `role` at `at`.
+priv fn issue(at: str, role: str, days: u64) -> http.TestReq { http.TestReq.post("/users/bo/tokens").json(bloodline.NewToken { days, scopes: [bloodline.ScopeAsk { at: at.clone(), role: role.clone() }] }) }
+
+/// `req` sent through the gate with the token `secret`.
+priv fn with_token(req: http.TestReq, secret: str) -> u16 needs { http.App, http.HeadGate } { http.call_gated(req.clone().header("authorization", "Bearer $secret"), http.Config {}).status }
+
+test "over HTTP an issued token reaches its scopes, issues only narrower tokens for its user, and is refused on the next request once withdrawn or expired" {
+    let t = Tokens.parse(token_line("bl_root", bloodline.Role.Admin, "root", 9_999_999_999))?
+    provide { std.sys.Clock.Test, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s", false), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+            for n in ["web", "api"] { Repos.make(bloodline.RepoName { org: "acme", name: n.clone() }, .None)? }
+            Repos.enroll(.User { name: "bo", display: "" }, .None, "")?
+            Repos.enroll(.Grant { to: .User { name: "bo" }, org: "acme", repo: "", role: .Land }, .None, "")?
+            let made = http.call_gated(issue("acme/web", "land", 30).header("authorization", "Bearer bl_root"), http.Config {})
+            assert made.status == 201
+            let one = std.json.decode<bloodline.IssuedToken>(std.bytes.to_str(made.body)?)?
+            let bo = one.token.clone()
+            for (req, want) in [
+                (http.TestReq.get("/r/acme/web/head"), 200u16),
+                (http.TestReq.get("/r/acme/api/head"), 403),
+                (http.TestReq.get("/users"), 200),
+                (http.TestReq.post("/users").json(bloodline.NewPrincipal { name: "cy" }), 403),
+                (http.TestReq.get("/users/bo/tokens"), 200),
+                (http.TestReq.get("/users/root/tokens"), 403),
+                (issue("acme/web", "read", 10), 201),
+                (issue("acme/api", "read", 10), 403),
+                (issue("acme/web", "admin", 10), 403),
+                (issue("acme/web", "read", 60), 403),
+            ] { assert with_token(req, bo) == want }
+            assert Audit.recorded().filter { e => e.event == "refused" && e.who == "bo" && e.status == 403 }.len() == 3
+            assert with_token(http.TestReq.delete("/users/bo/tokens/${one.issued.id}?why=lost"), bo) == 200
+            assert with_token(http.TestReq.get("/r/acme/web/head"), bo) == 401
+            let day = http.call_gated(issue("acme/web", "read", 1).header("authorization", "Bearer bl_root"), http.Config {})
+            let short = std.json.decode<bloodline.IssuedToken>(std.bytes.to_str(day.body)?)?.token
+            assert with_token(http.TestReq.get("/r/acme/web/head"), short) == 200
+            std.sys.Clock.TestControl.advance(std.time.seconds(2 * 86_400))
+            assert with_token(http.TestReq.get("/r/acme/web/head"), short) == 401
+        }
+    }
+}

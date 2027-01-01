@@ -100,27 +100,6 @@ pub const REPO_PREFIX: str = "/r/{org}/{repo}"
 /// Route `pattern` without the [[REPO_PREFIX]] of a repository's endpoint.
 pub fn repo_route(pattern: str) -> str { pattern.strip_prefix(REPO_PREFIX) ?? pattern }
 
-/// A token bucket: up to `10 * rate` requests at once, refilled at `rate` per second.
-@derive(Copy)
-pub struct Bucket {
-    /// Requests left, in thousandths.
-    priv milli: u64
-    priv at_ms: u64
-}
-
-/// Takes one request from `b` at `now_ms`; `false` when the bucket is empty.
-pub fn Bucket.take(mut b: Bucket, now_ms: u64, rate: u64) -> bool requires rate > 0 {
-    let cap = rate * 10 * 1000
-    let refill = if now_ms > b.at_ms { (now_ms - b.at_ms) * rate } else { 0 }
-    b.milli = std.num.min(cap, b.milli + refill)
-    b.at_ms = std.num.max(b.at_ms, now_ms)
-    if b.milli < 1000 { return false }
-    b.milli -= 1000
-    true
-}
-
-/// A full bucket for a token first seen at `now_ms`.
-pub fn Bucket.full(now_ms: u64, rate: u64) -> Bucket { Bucket { milli: rate * 10 * 1000, at_ms: now_ms } }
 
 /// Refuses requests [[access]] does not allow, before their body is read, and requests over
 /// `rate` per second per token with 429. The role a token's user has comes from [[Roles]].
@@ -131,10 +110,14 @@ pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock, Audit
         let method = http.method_name(req.method())
         let route: str = (req.route_pattern() ?? "").to_owned()
         let need = need_of(req.method(), route, req.param(0) ?? "", req.param(1) ?? "")
+        let secret = bearer_secret(req.header("authorization"))
         let name = bearer_name(t, req.header("authorization")) ?? ""
-        let holder = if need == Need.Public || name.is_empty() { Holder.Nobody } else { Roles.holder(name) }
-        let role: Option<bloodline.Role> = if need is Need.Role { org, repo, .. } && holder == Holder.User { Roles.role(name, org, repo) } else { .None }
-        match access(t, need, req.header("authorization"), now_ns / 1_000_000_000, holder, role) {
+        let verdict = if need == Need.Public || secret.is_empty() || !name.is_empty() {
+            let holder = if need == Need.Public || name.is_empty() { Holder.Nobody } else { Roles.holder(name) }
+            let role: Option<bloodline.Role> = if need is Need.Role { org, repo, .. } && holder == Holder.User { Roles.role(name, org, repo) } else { .None }
+            access(t, need, req.header("authorization"), now_ns / 1_000_000_000, holder, role)
+        } else { issued_access(token_hash(secret), need, now_ns / 1_000_000_000) }
+        match verdict {
             Access.Public => http.HeadVerdict.for_head(req.head),
             Access.Allowed { permit } => {
                 let name = permit.actor.clone()
@@ -163,6 +146,17 @@ pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock, Audit
         }
     }
 }
+
+/// What the issued token whose secret hashes to `hash` may do where `need` is asked at `now`:
+/// 401 when the server issued none.
+priv fn issued_access(hash: str, need: Need, now: u64) -> Access needs { Roles } {
+    let .Some(tok) = Roles.issued(hash) else { return Access.Unauthenticated }
+    let has: Option<bloodline.Role> = if need is Need.Role { org, repo, .. } { Roles.token_role(hash, org, repo, now) } else { .None }
+    decide_issued(tok, need, now, has)
+}
+
+/// The secret an `Authorization: Bearer` header carries, or "" for none.
+pub fn bearer_secret(authorization: Option<str>) -> str { ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim().clone() }
 
 /// Who may call a server and how often.
 pub struct AccessConfig {
@@ -197,6 +191,8 @@ pub shareable service Identity {
     /// repository of `org` when `repo` is "" ([[decide]]): `admin` for the operator, none for an
     /// unknown token or a place it may not read; `admin` when the server takes no tokens.
     fn role_on(authorization: Option<str>, org: str, repo: str) -> Option<bloodline.Role>
+    /// When the token in `authorization` expires (unix seconds), or `.None` for no token the server knows.
+    fn until(authorization: Option<str>) -> Option<u64>
 }
 
 /// No tokens: authors are what clients send.
@@ -205,14 +201,22 @@ pub layer Identity.Anyone: Identity {
     fn who(_authorization: Option<str>) -> Option<bloodline.Provenance> { .None }
     fn imports(_authorization: Option<str>) -> bool { false }
     fn role_on(_authorization: Option<str>, _org: str, _repo: str) -> Option<bloodline.Role> { .Some(.Admin) }
+    fn until(_authorization: Option<str>) -> Option<u64> { .None }
 }
 
-/// Authors are the names of the tokens the [[Gate]] let through; records name the role the
-/// operator writes with, and [[Identity.At]] the role on a repository.
-pub layer Identity.FromTokens(t: Tokens): Identity needs { Roles } {
-    fn of(authorization: Option<str>) -> Option<str> { bearer_name(t, authorization) }
+/// Authors are the names of the tokens file's tokens the [[Gate]] let through, or the users of the
+/// tokens the server issued; records name the role the operator writes with, and [[Identity.At]]
+/// the role on a repository.
+pub layer Identity.FromTokens(t: Tokens): Identity needs { Roles, std.sys.Clock } {
+    fn of(authorization: Option<str>) -> Option<str> {
+        if bearer_name(t, authorization) is .Some(n) { return .Some(n) }
+        if Roles.issued(token_hash(bearer_secret(authorization))) is .Some(tok) { .Some(tok.user) } else { .None }
+    }
     fn who(authorization: Option<str>) -> Option<bloodline.Provenance> {
-        let .Some(name) = bearer_name(t, authorization) else { return .None }
+        let .Some(name) = bearer_name(t, authorization) else {
+            let .Some(tok) = Roles.issued(token_hash(bearer_secret(authorization))) else { return .None }
+            return .Some(bloodline.Provenance { actor: tok.user.clone(), token_id: tok.id.clone() })
+        }
         let token = ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim()
         .Some(bloodline.Provenance { actor: name.clone(), token_id: token_id(token), role: role_word(token_role(t, authorization, "", "")) })
     }
@@ -220,7 +224,14 @@ pub layer Identity.FromTokens(t: Tokens): Identity needs { Roles } {
         let token = ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim()
         t.by_hash.get_view(token_hash(token)) is .Some(g) && g.role == bloodline.Role.Admin
     }
-    fn role_on(authorization: Option<str>, org: str, repo: str) -> Option<bloodline.Role> { token_role(t, authorization, org, repo) }
+    fn role_on(authorization: Option<str>, org: str, repo: str) -> Option<bloodline.Role> {
+        if bearer_name(t, authorization) is .Some(_) { return token_role(t, authorization, org, repo) }
+        Roles.token_role(token_hash(bearer_secret(authorization)), org, repo, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64())
+    }
+    fn until(authorization: Option<str>) -> Option<u64> {
+        if t.by_hash.get_view(token_hash(bearer_secret(authorization))) is .Some(g) { return .Some(g.expires) }
+        if Roles.issued(token_hash(bearer_secret(authorization))) is .Some(tok) { .Some(tok.expires) } else { .None }
+    }
 }
 
 /// The role the token in `authorization` acts with where reading `org/repo` is asked.
@@ -244,6 +255,7 @@ pub layer Identity.At(org: str, repo: str): Identity needs { Identity } {
     }
     fn imports(authorization: Option<str>) -> bool { Identity.imports(authorization) }
     fn role_on(authorization: Option<str>, o: str, r: str) -> Option<bloodline.Role> { Identity.role_on(authorization, o, r) }
+    fn until(authorization: Option<str>) -> Option<u64> { Identity.until(authorization) }
 }
 
 /// The name of the token an `Authorization: Bearer` header carries, if the server knows it.
@@ -253,17 +265,4 @@ pub fn bearer_name(t: Tokens, authorization: Option<str>) -> Option<str> {
     if token.is_empty() { return .None }
     let .Some(g) = t.by_hash.get_cloned(token_hash(token)) else { return .None }
     .Some(g.name.clone())
-}
-
-/// Requests per second per token, from `BLOODLINE_RATE`, or [[DEFAULT_RATE]] when it is not set. A
-/// value that is not a whole number above 0 is refused at start, not replaced by the default.
-pub fn rate_from_env(vars: Vec<(str, str)>) -> u64 fails { BadConfig } {
-    for (k, v) in vars {
-        if k == "BLOODLINE_RATE" && !v.is_empty() {
-            let n = std.num.parse_u64(v) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
-            if n == 0 { fail BadConfig { missing: ["a whole number of requests a second above 0 in BLOODLINE_RATE"] } }
-            return n
-        }
-    }
-    DEFAULT_RATE
 }

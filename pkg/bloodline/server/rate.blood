@@ -1,0 +1,37 @@
+/// How often each token may call: a token bucket per token, and its rate from the environment.
+namespace bloodline.server
+
+/// A token bucket: up to `10 * rate` requests at once, refilled at `rate` per second.
+@derive(Copy)
+pub struct Bucket {
+    /// Requests left, in thousandths.
+    priv milli: u64
+    priv at_ms: u64
+}
+
+/// Takes one request from `b` at `now_ms`; `false` when the bucket is empty.
+pub fn Bucket.take(mut b: Bucket, now_ms: u64, rate: u64) -> bool requires rate > 0 {
+    let cap = rate * 10 * 1000
+    let refill = if now_ms > b.at_ms { (now_ms - b.at_ms) * rate } else { 0 }
+    b.milli = std.num.min(cap, b.milli + refill)
+    b.at_ms = std.num.max(b.at_ms, now_ms)
+    if b.milli < 1000 { return false }
+    b.milli -= 1000
+    true
+}
+
+/// A full bucket for a token first seen at `now_ms`.
+pub fn Bucket.full(now_ms: u64, rate: u64) -> Bucket { Bucket { milli: rate * 10 * 1000, at_ms: now_ms } }
+
+/// Requests per second per token, from `BLOODLINE_RATE`, or [[DEFAULT_RATE]] when it is not set. A
+/// value that is not a whole number above 0 is refused at start, not replaced by the default.
+pub fn rate_from_env(vars: Vec<(str, str)>) -> u64 fails { BadConfig } {
+    for (k, v) in vars {
+        if k == "BLOODLINE_RATE" && !v.is_empty() {
+            let n = std.num.parse_u64(v) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+            if n == 0 { fail BadConfig { missing: ["a whole number of requests a second above 0 in BLOODLINE_RATE"] } }
+            return n
+        }
+    }
+    DEFAULT_RATE
+}
