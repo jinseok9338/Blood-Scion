@@ -1,0 +1,61 @@
+/// A repository open for serving, shared by every request that serves it.
+namespace bloodline.server
+
+/// A repository with its git mirror, the packs being sent and the export being built. Held behind
+/// a [[std.sync.Shared]]: the last hold released closes it ([[Served.release]]).
+pub struct Served {
+    priv repo: bloodline.Repo
+    priv git: Mutex<bloodline.GitMirror>
+    priv packs: Mutex<Map<u64, bloodline.PackSend>>
+    priv exporting: Mutex<Option<bloodline.PackRun>>
+}
+
+/// Opens the repository in `dir`, which only this process may open, and its git mirror.
+pub fn Served.open(dir: str) -> std.sync.Shared<Served> needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+    let repo = bloodline.Repo.open(dir)?
+    let git = bloodline.GitMirror.open(repo) catch {
+        e => {
+            bloodline.Repo.close(move repo)
+            fail e
+        },
+    }
+    std.sync.Shared.new(Served { repo: move repo, git: Mutex.new(move git), packs: Mutex.new(Map.new()), exporting: Mutex.new(.None) })
+}
+
+/// Lets go of `s`. The last hold closes the mirror, then the repository.
+pub fn Served.release(move s: std.sync.Shared<Served>) needs { std.sys.Fs } {
+    std.sync.Shared.release_with(move s, close_served)
+}
+
+priv fn close_served(move s: Served) needs { std.sys.Fs } {
+    let Served { repo, git, packs, exporting } = move s
+    let _ = Mutex.into_inner(move packs)
+    let _ = Mutex.into_inner(move exporting)
+    bloodline.GitMirror.close(Mutex.into_inner(move git))
+    bloodline.Repo.close(move repo)
+}
+
+/// What `body` makes of the repository of `s` and its git mirror.
+priv fn on<R: ?Discard>(s: std.sync.Shared<Served>, body: (bloodline.Repo, Mutex<bloodline.GitMirror>) -> Result<R, http.Answered> from { body }) -> R fails { http.Answered } {
+    std.sync.Shared.with(s, { x => body(x.repo, x.git) })?
+}
+
+/// [[git_upload_answer]] for the repository of `s`.
+priv fn git_upload_held(s: std.sync.Shared<Served>, flight: u64, body: [u8], encoding: str) -> Option<http.Response> needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+    std.sync.Shared.with(s, { x => git_upload_answer(x.repo, x.git, x.packs, flight, body, encoding) })
+}
+
+/// [[git_pull_answer]] for the repository of `s`.
+priv fn git_pull_held(s: std.sync.Shared<Served>, flight: u64, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, bloodline.BlobStore, Audit } {
+    std.sync.Shared.with(s, { x => git_pull_answer(x.repo, x.packs, flight, mut out) })
+}
+
+/// Drops pack `flight` of the repository of `s`, sent or not.
+priv fn git_forget(s: std.sync.Shared<Served>, flight: u64) {
+    std.sync.Shared.with(s, { x => { let _ = x.packs.with { mut p => p.remove(flight) } } })
+}
+
+/// [[export_turn]] for the repository of `s`.
+priv fn export_held(s: std.sync.Shared<Served>, lag: u64) -> ExportTurn needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } requires lag >= 1 {
+    std.sync.Shared.with(s, { x => export_turn(x.repo, x.git, x.exporting, lag) })
+}
