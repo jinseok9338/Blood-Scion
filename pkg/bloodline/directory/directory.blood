@@ -18,7 +18,8 @@ pub enum Principal {
 /// user that acts for user `owner`, within write limits; `Limits` changes an agent's limits. `Issue` gives user
 /// `user` a token named `id`, known by the SHA-256 `hash` of its secret, until `expires` (unix
 /// seconds), within `scopes`; `Reissue` does that and withdraws token `replaces` of the same user,
-/// issued to a request whose answer was lost; `Withdraw` ends one for good.
+/// issued to a request whose answer was lost; `Withdraw` ends one for good. `Link` lets subject
+/// `subject` of OpenID issuer `issuer` sign in as `user`; `Unlink` takes that away.
 @derive(std.Json, Eq, Show)
 pub enum Enrollment {
     User { name: str, display: str },
@@ -35,6 +36,8 @@ pub enum Enrollment {
     Issue { id: str, hash: str, user: str, expires: u64, scopes: Vec<Scope> },
     Reissue { replaces: str, id: str, hash: str, user: str, expires: u64, scopes: Vec<Scope> },
     Withdraw { id: str, why: str },
+    Link { user: str, issuer: str, subject: str },
+    Unlink { issuer: str, subject: str },
 }
 
 /// Who made a principal, and the log offset of the record.
@@ -100,11 +103,12 @@ pub struct Directory {
     priv grants: std.SecureMap<str, Granted>
     priv tokens: std.SecureMap<str, Minted>
     priv hashes: std.SecureMap<str, str>
+    priv links: std.SecureMap<str, Linked>
     priv done: Vec<Enrolled>
 }
 
 pub fn Directory.new(key: std.crypto.SipKey) -> Directory {
-    Directory { key, users: std.SecureMap.with_key(key), orgs: std.SecureMap.with_key(key), teams: std.SecureMap.with_key(key), grants: std.SecureMap.with_key(key), tokens: std.SecureMap.with_key(key), hashes: std.SecureMap.with_key(key), done: [] }
+    Directory { key, users: std.SecureMap.with_key(key), orgs: std.SecureMap.with_key(key), teams: std.SecureMap.with_key(key), grants: std.SecureMap.with_key(key), tokens: std.SecureMap.with_key(key), hashes: std.SecureMap.with_key(key), links: std.SecureMap.with_key(key), done: [] }
 }
 
 /// Offsets of the records folded in, oldest first: what a restart point keeps so a restart reads them again.

@@ -8,7 +8,7 @@ pub struct Invalid {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha, BadName, NoReason, BadTime, BadGitMode, BadRepoName, BadPrincipal, BadFrames, BadRole, BadKey, BadToken, BadAgent }
+pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha, BadName, NoReason, BadTime, BadGitMode, BadRepoName, BadPrincipal, BadFrames, BadRole, BadKey, BadToken, BadAgent, BadIdentity }
 
 /// The permit a request carries does not let it change this. Answers 403. The auth layer minted
 /// the permit for the route, so a store refusing one means a handler asked for more than its route.
@@ -41,7 +41,7 @@ pub struct NameConflict {
 }
 
 @derive(Copy, Eq, Show)
-pub enum NameConflict.Kind { TagExists, TagDeleted, NotHeld, RepoExists, RepoDeleting, PrincipalTaken, PrincipalDisabled, TokenTaken, TokenReplaced }
+pub enum NameConflict.Kind { TagExists, TagDeleted, NotHeld, RepoExists, RepoDeleting, PrincipalTaken, PrincipalDisabled, TokenTaken, TokenReplaced, IdentityTaken }
 
 pub fn NameConflict.problem(e: NameConflict) -> Problem {
     let why = match e.kind {
@@ -53,6 +53,7 @@ pub fn NameConflict.problem(e: NameConflict) -> Problem {
         .PrincipalTaken => "a user or org of this name exists, or a team of this name in its org, made otherwise; a disabled one keeps its name",
         .TokenReplaced => "the token this request issued first was replaced already by the same request sent again: send it again",
         .TokenTaken => "a token with this id or secret was issued already, otherwise",
+        .IdentityTaken => "this sign-in is linked to another user: unlink it first",
         .PrincipalDisabled => "this user, org or team is disabled: it takes no new members, teams or repositories",
     }
     Problem { error: "taken", why, paths: [e.name.clone()] }
@@ -119,6 +120,7 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
         .BadGitMode => "git_mode is a regular file mode git reads other than 100644 and 100755, such as 100664, on a file whose exec is its owner's execute bit",
         .BadPrincipal => "a user, org or team is named like one part of a repository name, and a display name is at most $MAX_AUTHOR bytes without control characters",
         .BadAgent => "an agent acts for a user who is no agent, and lands an hour and bytes a day are whole numbers above 0",
+        .BadIdentity => "a sign-in is an issuer, an http or https URL, and a subject, each 1 to $MAX_IDENTITY bytes of printable ASCII without spaces",
         .BadToken => "a token has a 16-hex id, a 64-hex hash, a user, an expiry, and 1 to $MAX_SCOPES scopes, each an org or org/repo and a role",
         .BadRole => "a role is read, submit, land or admin, given to users or teams",
         .BadRepoName => "a repository is named org/name, each part 1 to ${bloodline.hosts.MAX_PART} bytes of a-z, 0-9, -, _ and ., starting with a letter or digit",

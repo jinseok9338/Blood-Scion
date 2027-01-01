@@ -21,6 +21,8 @@ pub fn Directory.holds(x: Directory, e: Enrollment, key: str) -> bool {
         Enrollment.Limits { name, lands_per_hour, bytes_per_day } => x.user(name) is .Some(u) && u.agency is .Some(a) && a.lands_per_hour == lands_per_hour && a.bytes_per_day == bytes_per_day,
         Enrollment.Issue { id, hash, user, expires, scopes } | Enrollment.Reissue { id, hash, user, expires, scopes, .. } => x.tokens.get_view(id) is .Some(h) && h.hash == hash && h.issued.user == user && h.issued.expires == expires && h.issued.scopes == scopes,
         Enrollment.Withdraw { id, .. } => x.token(id) is .Some(t) && t.withdrawn is .Some(_),
+        Enrollment.Link { user, issuer, subject } => x.linked(issuer, subject) is .Some(l) && l.user == user,
+        Enrollment.Unlink { issuer, subject } => x.linked(issuer, subject) is .None,
     }
 }
 
@@ -81,6 +83,8 @@ pub fn Directory.check(x: Directory, e: Enrollment) fails { Invalid, Missing } {
             if !is_token_id(id) { fail Invalid { kind: .BadToken, paths: [id.clone()] } }
             if x.token(id) is .None { fail Missing { kind: .Token, name: id.clone() } }
         },
+        Enrollment.Link { user, issuer, subject } => x.check_link(user, issuer, subject)?,
+        Enrollment.Unlink { issuer, subject } => { if !is_identity(issuer, subject) { fail Invalid { kind: .BadIdentity, paths: [issuer.clone()] } } },
     }
 }
 
@@ -117,7 +121,7 @@ priv fn check_who(x: Directory, who: Principal) fails { Invalid, Missing } {
 /// Why `e`, which [[Directory.holds]] does not, may not be made: a user or org name taken by
 /// either, a team name taken in its org, or a disabled org, parent team, team or user asked to
 /// take a new team, member or role. Leaving, disabling and taking a role away are never refused so.
-pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> ensures { c => c is .None || !(e is Enrollment.Leave { .. } || e is Enrollment.Disable { .. } || e is Enrollment.Revoke { .. } || e is Enrollment.Drop { .. } || e is Enrollment.Withdraw { .. }) } {
+pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> ensures { c => c is .None || !(e is Enrollment.Leave { .. } || e is Enrollment.Disable { .. } || e is Enrollment.Revoke { .. } || e is Enrollment.Drop { .. } || e is Enrollment.Withdraw { .. } || e is Enrollment.Unlink { .. }) } {
     match e {
         Enrollment.User { name, .. } | Enrollment.Org { name, .. } => if x.user(name) is .Some(_) || x.org(name) is .Some(_) { .Some(NameConflict { kind: .PrincipalTaken, name: name.clone() }) } else { .None },
         Enrollment.Team { org, name, parent, .. } => {
@@ -148,7 +152,8 @@ pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> e
             if x.is_disabled(Principal.User { name: owner.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: owner.clone() }) }
             .None
         },
-        Enrollment.Leave { .. } | Enrollment.Disable { .. } | Enrollment.Revoke { .. } | Enrollment.Drop { .. } | Enrollment.Withdraw { .. } | Enrollment.Limits { .. } => .None,
+        Enrollment.Link { user, issuer, subject } => x.link_conflict(user, issuer, subject),
+        Enrollment.Leave { .. } | Enrollment.Disable { .. } | Enrollment.Revoke { .. } | Enrollment.Drop { .. } | Enrollment.Withdraw { .. } | Enrollment.Limits { .. } | Enrollment.Unlink { .. } => .None,
     }
 }
 
@@ -191,6 +196,8 @@ priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provena
             x.hashes.insert(hash.clone(), id.clone())
         },
         Enrollment.Withdraw { id, why } => { if x.tokens.get_cloned(id) is .Some(h) { x.tokens.insert(id.clone(), Minted { issued: Issued { withdrawn: .Some(Disabled { by: by.clone(), why: why.clone(), at }), ..h.issued }, hash: h.hash }) } },
+        Enrollment.Link { user, issuer, subject } => x.links.insert(link_key(issuer, subject), Linked { user: user.clone(), issuer: issuer.clone(), subject: subject.clone(), made }),
+        Enrollment.Unlink { issuer, subject } => { let _ = x.links.remove(link_key(issuer, subject)) },
     }
     x.done.push(Enrolled { change: e.clone(), by: by.clone(), at, key: key.clone() })
 }
