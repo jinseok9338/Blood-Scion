@@ -68,7 +68,7 @@ test "a linear history imports with every git id kept, landing two commits at a 
         let (made, repo) = sh(LINEAR, [])?
         assert made
         defer { let _ = try sh(r#"rm -rf "$(dirname "$1")""#, [repo.clone()]) }
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             let first = import(api, repo, "HEAD", 3)?
             assert first.commits == 3 && first.same
@@ -94,7 +94,7 @@ test "a merge is flattened to its first parent, keeping the merged parent in its
         let (made, repo) = sh(MERGED, [])?
         assert made
         defer { let _ = try sh(r#"rm -rf "$(dirname "$1")""#, [repo.clone()]) }
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             let done = import_by(api, repo, "HEAD", 100, 2)?
             let shas = line_of(repo)?
@@ -112,7 +112,7 @@ test "an import into a main that holds other history, or of a revision the repos
         let (made, repo) = sh(MERGED, [])?
         assert made
         defer { let _ = try sh(r#"rm -rf "$(dirname "$1")""#, [repo.clone()]) }
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             let missing = try { let _ = import(api, repo, "nope", 1)?; false } catch { NotImported { kind, .. } => kind == .GitFailed, _ => ? }
             assert missing
@@ -140,7 +140,7 @@ test "trees in old file modes keep their git ids, a change of mode alone include
         let (made, repo) = sh(OLD_MODE, [])?
         assert made
         defer { let _ = try sh(r#"rm -rf "$(dirname "$1")""#, [repo.clone()]) }
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             let done = import(api, repo, "HEAD", 5)?
             assert done.commits == 3 && done.same

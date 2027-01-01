@@ -1,0 +1,30 @@
+/// The HTTP API of a server of many repositories: the repositories themselves, and each one's
+/// [[Api]] under `/r/{org}/{repo}`. The derived router serves it and the derived client calls it.
+namespace bloodline
+
+@derive(http.Api)
+pub shareable service Host {
+    /// The repositories this server keeps, sorted by name.
+    @http.get(path: "/repos", max_body: 0)
+    fn repos() -> Vec<RepoName> fails { http.Answered }
+
+    /// Makes the empty repository `r`, sent as JSON (`{"org": "acme", "name": "web"}`), and answers
+    /// its name. A name in use, or one whose deletion has not finished, is refused (409).
+    @http.post(path: "/repos", status: 201, max_body: 4096, body_plan: .Worker)
+    @http.body(r)
+    fn make_repo(r: RepoName) -> RepoName fails { http.Answered }
+
+    /// Deletes repository `org/repo` and everything in it, for good. Every route of it answers 404
+    /// at once; its files go when the requests still using it end.
+    @http.delete(path: "/repos/{org}/{repo}", max_body: 0, body_plan: .Worker)
+    fn delete_repo(org: str, repo: str) -> RepoName fails { http.Answered }
+
+    /// This description, as plain text.
+    @http.get(path: "/llms.txt", max_body: 0)
+    fn guide() -> http.Response
+
+    /// Repository `org/repo`: every endpoint of a repository, under this prefix. 404 for a
+    /// repository this server does not keep.
+    @http.mount(path: "/r/{org}/{repo}")
+    fn repository(org: str, repo: str, mut r: http.At<Api.Http.Routes>) -> http.Response
+}

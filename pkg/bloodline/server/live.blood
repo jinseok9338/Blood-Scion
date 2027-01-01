@@ -3,9 +3,9 @@ namespace bloodline.server
 
 pub const LOG_LIMIT: u64 = 100
 
-/// Serves the repository in `dir`, which only this process may open, over the API and git's read protocol.
-pub layer Live(dir: str): bloodline.Api, GitRead, Exporter needs { bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
-    let s: std.sync.Shared<Served> = Served.open(dir)?
+/// Serves the repository in `dir`, as the [[Opener]] holds it, over the API and git's read protocol.
+pub layer Live(dir: str): bloodline.Api, GitRead, Exporter needs { Opener, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+    let s: std.sync.Shared<Served> = opened(dir)?
     defer Served.release(move s)
 
     fn head() -> str fails { http.Answered } { head_on(s)? }

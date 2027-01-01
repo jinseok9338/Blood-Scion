@@ -1,0 +1,52 @@
+/// A server of many repositories over HTTP: each failure of the repository routes becomes an answer once, here.
+namespace bloodline.server
+
+/// Serves the [[Repos]] of the root `root` over [[bloodline.Host]]: the list, making and deleting
+/// them, and each one's [[bloodline.Api]] under `/r/{org}/{repo}` from a [[Live]] over its one open
+/// [[Served]].
+pub layer Many(root: str): bloodline.Host needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } {
+    fn repos() -> Vec<bloodline.RepoName> fails { http.Answered } { Repos.names() }
+    fn make_repo(r: bloodline.RepoName) -> bloodline.RepoName fails { http.Answered } { make_answer(r)? }
+    fn delete_repo(org: str, repo: str) -> bloodline.RepoName fails { http.Answered } { delete_answer(org, repo)? }
+    fn guide() -> http.Response { http.Response.text(200, llms_txt()) }
+    fn repository(org: str, repo: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response { repo_answer(root, org, repo, mut r) }
+}
+
+/// Repository `org/name` as a name, or the 404 of a repository this server does not keep.
+priv fn kept_name(op: str, org: str, name: str) -> bloodline.RepoName needs { Audit } fails { http.Answered } {
+    bloodline.RepoName.of(org, name) catch { bloodline.Invalid { .. } => fail answer(op, 404, bloodline.Missing { kind: .Repository, name: "$org/$name" }.problem()) }
+}
+
+priv fn make_answer(r: bloodline.RepoName) -> bloodline.RepoName needs { Repos, Audit } fails { http.Answered } {
+    let n = bloodline.RepoName.of(r.org, r.name) catch { bloodline.Invalid { kind, paths } => fail answer("make_repo", 400, bloodline.Invalid { kind, paths }.problem()) }
+    Repos.make(n) catch {
+        bloodline.NameConflict { kind, name } => fail answer("make_repo", 409, bloodline.NameConflict { kind, name }.problem()),
+        bloodline.Broken { kind, at, detail } => fail answer_broken("make_repo", kind, at, detail),
+        bloodline.AlreadyOpen { dir } => fail internal("make_repo", "$dir is open in another process"),
+        bloodline.Unsupported { found, .. } => fail internal("make_repo", "format $found"),
+        std.os.Errno { .. } => fail internal("make_repo", "no entropy to open the repository"),
+        std.sys.IoError { kind, path } => fail internal("make_repo", "${std.text.show(kind)} $path"),
+    }
+    n
+}
+
+priv fn delete_answer(org: str, name: str) -> bloodline.RepoName needs { Repos, Audit } fails { http.Answered } {
+    let n = kept_name("delete_repo", org, name)?
+    Repos.delete(n) catch {
+        bloodline.Missing { kind, name: missing } => fail answer("delete_repo", 404, bloodline.Missing { kind, name: missing }.problem()),
+        std.sys.IoError { kind, path } => fail internal("delete_repo", "${std.text.show(kind)} $path"),
+    }
+    n
+}
+
+/// Answers `r` from repository `org/name` of the root `root`, holding it until the answer is made.
+priv fn repo_answer(root: str, org: str, name: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } {
+    let n = kept_name("repo", org, name) catch { http.Answered { answer } => return answer }
+    let .Some(s) = Repos.find(n) else { return answer("repo", 404, bloodline.Missing { kind: .Repository, name: n.text() }.problem()).answer }
+    defer Served.release(move s)
+    try {
+        provide { Opener.Of(s), Live(bloodline.repo_dir(root, n)) } { bloodline.Api.Http.handle(mut r) }
+    } catch {
+        std.sys.IoError { .. } | std.os.Errno { .. } | bloodline.Broken { .. } | bloodline.AlreadyOpen { .. } | bloodline.Unsupported { .. } => internal("repo", "an open repository could not be served").answer,
+    }
+}

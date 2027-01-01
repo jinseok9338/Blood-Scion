@@ -12,7 +12,7 @@ test "a land answered 200 over HTTP survives a power cut" (seed: u64) {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/r")?
         let head = {
-            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
                 let api = bloodline.Api.Http.Client { base: "http://local" }
                 let v1 = land_over_http(api, "", "f", "1")?
                 let id = land_over_http(api, v1, "f", "2")?
@@ -20,7 +20,7 @@ test "a land answered 200 over HTTP survives a power cut" (seed: u64) {
                 id
             }
         }
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             assert api.head()? == head
             assert api.get_blob(api.file("main", "f")?.blob)? == std.bytes.of_str("2")
@@ -33,7 +33,7 @@ priv layer HttpSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random,
     fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/r")? }
     fn run() fails { std.sys.IoError } {
         try {
-            provide { bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            provide { bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
                 let api = bloodline.Api.Http.Client { base: "http://local" }
                 let v1 = land_over_http(api, "", "f", "1")?
                 let _ = land_over_http(api, v1, "f", "2")?
@@ -47,7 +47,7 @@ priv layer HttpSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random,
     }
     fn verify() -> bool fails { std.sys.IoError } {
         try {
-            provide { bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            provide { bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
                 let api = bloodline.Api.Http.Client { base: "http://local" }
                 let n = api.log(.None, .None)?.len()
                 let files = api.list("main", .None, .None, .None)?
@@ -77,7 +77,7 @@ test "a land cut short after its record answers 503 unknown with Retry-After, an
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/r")?
         let draft = {
-            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
                 let api = bloodline.Api.Http.Client { base: "http://local" }
                 let v1 = land_over_http(api, "", "f", "1")?
                 let blob = api.put_blob(std.bytes.of_str("2"), .None)?
@@ -93,7 +93,7 @@ test "a land cut short after its record answers 503 unknown with Retry-After, an
                 d
             }
         }
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             let landed = api.land(draft, .None)?
             assert landed.head == api.head()? && api.log(.None, .None)?.len() == 2

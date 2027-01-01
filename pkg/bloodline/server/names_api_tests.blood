@@ -21,7 +21,7 @@ test "a tag annotated or not mirrors as the git object real git names, and the s
 }
 
 test "tags over HTTP are made once, refused when they would move, and deleted with the reason kept" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let _ = land_paths(api, ["a"])?
         let _ = land_paths(api, ["b"])?
@@ -47,7 +47,7 @@ test "tags over HTTP are made once, refused when they would move, and deleted wi
 
 test "a pointer over HTTP moves forward or back to where it was, and keeps who moved it and why" {
     let t = Tokens.parse("${token_line("bl_deploy", Role.Write, "deploy", 9_999_999_999)}\n")?
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.FromTokens(t), Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.FromTokens(t), Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let auth: Option<str> = .Some("Bearer bl_deploy")
         for p in ["a", "b", "c"] { let _ = land_paths(api, [p.clone()])? }

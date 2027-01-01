@@ -1,0 +1,69 @@
+namespace bloodline.server
+
+/// Lands `text` as file `f` on main of the repository the API at `base` serves, and answers the new head.
+priv fn land_over(base: str, text: str) -> str needs { http.Call } fails { http.ClientError } {
+    let api = bloodline.Api.Http.Client { base: base.clone() }
+    let blob = api.put_blob(std.bytes.of_str(text), .None)?
+    let draft = api.commit(bloodline.Changeset { parent: api.head()?, author: "t", message: "f", time: 1, changes: [bloodline.Change { path: "f", blob }] }, .None)?
+    api.land(draft, .None)?.head
+}
+
+/// Runs `body` against a server of the root `/s`, started afresh.
+priv fn with_root() -> (bloodline.hosts.RootLock, Vec<bloodline.RepoName>) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } { bloodline.open_root("/s")? }
+
+test "two repositories on one server each keep their own main, under their own prefix" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+        let (lock, names) = with_root()?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            assert host.make_repo(bloodline.RepoName { org: "acme", name: "web" })?.text() == "acme/web"
+            assert [n.text() for n in host.repos()?] == ["acme/web", "default/main"]
+            let web = land_over("http://local/r/acme/web", "1")?
+            let first = land_over("http://local/r/default/main", "2")?
+            assert bloodline.Api.Http.Client { base: "http://local/r/acme/web" }.head()? == web
+            assert bloodline.Api.Http.Client { base: "http://local/r/default/main" }.head()? == first
+            assert http.call(.Get, "/r/acme/web/files/main/f").status == 200
+            assert http.call(.Get, "/r/acme/web/llms.txt").status == 200
+        }
+    }
+}
+
+test "a repository the server does not keep, or a name that cannot be one, answers 404, and a bad or taken name to make is refused" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+        let (lock, names) = with_root()?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+            for path in ["/r/acme/nope/head", "/r/Acme/web/head", "/r/acme/.x/log"] { assert http.call(.Get, path).status == 404 }
+            assert http.call(.Delete, "/repos/acme/nope").status == 404
+            assert http.call(.Post, "/repos", "", std.json.encode(bloodline.RepoName { org: "acme", name: "Web" })).status == 400
+            assert http.call(.Post, "/repos", "", std.json.encode(bloodline.RepoName { org: "default", name: "main" })).status == 409
+        }
+    }
+}
+
+test "a deleted repository answers 404 at once, and its files go when the last request holding it ends" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+        let (lock, names) = with_root()?
+        defer bloodline.hosts.RootLock.release(move lock)
+        let web = bloodline.RepoName { org: "acme", name: "web" }
+        let dir = bloodline.repo_dir("/s", web)
+        provide { Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            let _ = host.make_repo(web)?
+            let _ = land_over("http://local/r/acme/web", "1")?
+            {
+                let held = Repos.find(web) ?? fail std.sys.IoError { kind: .NotFound, path: dir.clone() }
+                defer Served.release(move held)
+                assert host.delete_repo("acme", "web")?.text() == "acme/web"
+                assert http.call(.Get, "/r/acme/web/head").status == 404
+                assert [n.text() for n in host.repos()?] == ["default/main"]
+                assert std.sys.Fs.exists(dir)?
+                assert http.call(.Post, "/repos", "", std.json.encode(web)).status == 409
+            }
+            assert !std.sys.Fs.exists(dir)?
+            let _ = host.make_repo(web)?
+            assert bloodline.Api.Http.Client { base: "http://local/r/acme/web" }.head()? == ""
+        }
+    }
+}
