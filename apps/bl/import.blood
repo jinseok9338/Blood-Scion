@@ -38,16 +38,16 @@ priv fn main_blobs(api: bloodline.Api.Http.Client, head: str) -> Map<str, str> n
     out
 }
 
-/// The changes `diffs` of commit `sha` make, each new file's bytes read from `objects` and
-/// uploaded against the blob its path had, together in batches of up to one request, so the server
-/// syncs once for each. `files` follows each path to its blob.
-priv fn changes_of(api: bloodline.Api.Http.Client, mut objects: GitPipe, mut files: Map<str, str>, sha: str, diffs: [GitDiff]) -> Vec<bloodline.Change>
+/// The changes `diffs` of commit `sha` make, each new file named by its id and its bytes read from
+/// `objects` and added to `batch` with the blob its path had as base. The batch goes up when the
+/// next blob would not fit it or grows from a blob still in it, so the blobs of several commits
+/// share one request and one sync. `files` follows each path to its blob.
+priv fn changes_of(api: bloodline.Api.Http.Client, mut objects: GitPipe, mut files: Map<str, str>, mut batch: bloodline.Batch, sha: str, diffs: [GitDiff]) -> Vec<bloodline.Change>
     needs { http.Call }
     fails { http.ClientError, std.sys.IoError, NotImported }
+    ensures { out => out.len() == diffs.len() }
 {
     let out: Vec<bloodline.Change> = []
-    let batch = bloodline.Batch.new()
-    let waiting: Vec<u64> = []
     for d in diffs {
         let path = bloodline.git.path_text(d.path)
         if d.mode == "000000" || d.mode == "160000" {
@@ -59,28 +59,18 @@ priv fn changes_of(api: bloodline.Api.Http.Client, mut objects: GitPipe, mut fil
         let blob = if d.was == d.now && base is .Some(b) { b.clone() } else {
             let bytes = objects.object(d.now, "blob")? ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "git cat-file gave no blob ${d.now}" }
             if bytes.len() > bloodline.MAX_BLOB { fail NotImported { kind: .Unfit, commit: sha.clone(), detail: "$path is over ${bloodline.MAX_BLOB} bytes" } }
+            if base is .Some(b) && batch.holds(b) { let _ = batch.send(api)? }
             if !bloodline.fits_batch(bytes) { bloodline.send_blob(api, bytes, base)? } else {
-                if batch.full(bytes) { name_sent(mut out, mut files, mut waiting, batch.send(api)?) }
+                if batch.full(bytes) { let _ = batch.send(api)? }
                 batch.add(bytes, base)
-                waiting.push(out.len())
-                ""
+                bloodline.hex_id(bytes)
             }
         }
         files.insert(path.clone(), blob.clone())
         let git_mode = if d.raw.is_empty() || d.raw == d.mode { "" } else { d.raw.clone() }
         out.push(bloodline.Change { path, blob, exec: d.mode == "100755", kind: if d.mode == "120000" { .Some(.Symlink) } else { .None }, git_mode })
     }
-    name_sent(mut out, mut files, mut waiting, batch.send(api)?)
     out
-}
-
-/// Gives the changes at `waiting`, in order, the blob ids a batch answered for them, and empties it.
-priv fn name_sent(mut out: Vec<bloodline.Change>, mut files: Map<str, str>, mut waiting: Vec<u64>, ids: [str]) requires ids.len() == waiting.len() ensures { _ => waiting.is_empty() } {
-    for i in 0..ids.len() {
-        out[waiting[i]].blob = ids[i].clone()
-        files.insert(out[waiting[i]].path.clone(), ids[i].clone())
-    }
-    waiting.clear()
 }
 
 /// Lands, oldest first, at most `limit` first-parent commits of `rev` in the git repository at
@@ -118,6 +108,7 @@ pub fn import_by(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64
     let pending: Vec<(str, str)> = []
     let sets: Vec<bloodline.Changeset> = []
     let sets_bytes: u64 = 0
+    let batch = bloodline.Batch.new()
     while out.commits < limit {
         let .Some(sha) = commits.line()? else { break }
         let body = objects.object(sha, "commit")? ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "git cat-file gave no commit" }
@@ -127,10 +118,10 @@ pub fn import_by(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64
         let diffs: Vec<GitDiff> = []
         if !tree_diff(mut objects, tree, r.commit.tree.hex(), [], mut diffs)? { fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "a tree of it or its parent is missing or not a tree" } }
         tree = r.commit.tree.hex()
-        let set = keep_header_bytes(imported_set(r.clone(), sha, parent, changes_of(api, mut objects, mut files, sha, diffs)?)?, r, body, sha)?
+        let set = keep_header_bytes(imported_set(r.clone(), sha, parent, changes_of(api, mut objects, mut files, mut batch, sha, diffs)?)?, r, body, sha)?
         let bytes = std.json.encode(set).len() + 1
         if !sets.is_empty() && sets_bytes + bytes > most {
-            set.parent = send_sets(api, mut sets)?
+            set.parent = send_sets(api, mut batch, mut sets)?
             sets_bytes = 0
         }
         parent = set.id()
@@ -140,11 +131,11 @@ pub fn import_by(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64
         out.commits += 1
         out.last = sha.clone()
         if pending.len() == stack {
-            parent = land_pending(api, send_sets(api, mut sets)?, mut pending, mut out)?
+            parent = land_pending(api, send_sets(api, mut batch, mut sets)?, mut pending, mut out)?
             sets_bytes = 0
         }
     }
-    if !pending.is_empty() { let _ = land_pending(api, send_sets(api, mut sets)?, mut pending, mut out)? }
+    if !pending.is_empty() { let _ = land_pending(api, send_sets(api, mut batch, mut sets)?, mut pending, mut out)? }
     out
 }
 
@@ -156,8 +147,10 @@ priv const IMPORT_STACK: u64 = 100
 /// stack of large commits goes up in more than one.
 priv const SETS_BYTES: u64 = 33_554_432
 
-/// Stores `sets` as a stack of drafts and answers the last one's id as stored. Leaves `sets` empty.
-priv fn send_sets(api: bloodline.Api.Http.Client, mut sets: Vec<bloodline.Changeset>) -> str needs { http.Call } fails { http.ClientError } requires !sets.is_empty() ensures { _ => sets.is_empty() } {
+/// Sends the blobs `batch` holds, then stores `sets` as a stack of drafts, and answers the last
+/// one's id as stored. Leaves `batch` and `sets` empty.
+priv fn send_sets(api: bloodline.Api.Http.Client, mut batch: bloodline.Batch, mut sets: Vec<bloodline.Changeset>) -> str needs { http.Call } fails { http.ClientError } requires !sets.is_empty() ensures { _ => sets.is_empty() } {
+    let _ = batch.send(api)?
     let n = sets.len()
     let ids = api.commit_many(std.mem.take(mut sets), .None)?
     if ids.len() != n {
