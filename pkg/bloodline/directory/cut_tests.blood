@@ -1,14 +1,17 @@
 namespace bloodline
 
-/// Two runs of five directory changes, each sent in order: make user `ada`, org `acme`, team `eng`
-/// of it, put `ada` in it, disable `ada`; and make `ada` and `acme`, give `ada` `land` on
-/// `acme/site`, then `admin` in its place, then take it away.
+/// Three runs of five directory changes, each sent in order: make user `ada`, org `acme`, team `eng`
+/// of it, put `ada` in it, disable `ada`; make `ada` and `acme`, give `ada` `land` on `acme/site`,
+/// then `admin` in its place, then take it away; and make `ada` and `acme`, issue `ada` two
+/// tokens, and withdraw the first.
 priv fn cut_runs() -> Vec<Vec<Enrollment>> {
     let ada = Principal.User { name: "ada" }
     let people: Vec<Enrollment> = [.Team { org: "acme", name: "eng", parent: "", display: "" }, .Join { org: "acme", team: "eng", user: "ada" }, .Disable { who: ada.clone(), why: "left" }]
     let roles: Vec<Enrollment> = [.Grant { to: ada.clone(), org: "acme", repo: "site", role: .Land }, .Grant { to: ada.clone(), org: "acme", repo: "site", role: .Admin }, .Revoke { to: ada.clone(), org: "acme", repo: "site" }]
+    let scopes: Vec<Scope> = [Scope { org: "acme", repo: "site", role: .Land }]
+    let tokens: Vec<Enrollment> = [.Issue { id: "00000000000000a1", hash: std.text.repeat("1", 64), user: "ada", expires: 9, scopes: scopes.clone() }, .Issue { id: "00000000000000a2", hash: std.text.repeat("2", 64), user: "ada", expires: 9, scopes }, .Withdraw { id: "00000000000000a1", why: "lost" }]
     let runs: Vec<Vec<Enrollment>> = []
-    for rest in [people, roles] {
+    for rest in [people, roles, tokens] {
         let run: Vec<Enrollment> = [.User { name: "ada", display: "" }, .Org { name: "acme", display: "" }]
         for e in rest { run.push(e.clone()) }
         runs.push(run)
@@ -35,7 +38,7 @@ priv fn first_failed_enroll(k: u64, ops: Vec<Enrollment>) -> (u64, str) needs { 
     (0, "")
 }
 
-test "after a power cut at any disk operation, every directory change and role given or taken answered is in effect, one answered failed is not, and one answered unknown is written once when sent again" {
+test "after a power cut at any disk operation, every directory change, role given or taken, and token issued or withdrawn answered is in effect, one answered failed is not, and one answered unknown is written once when sent again" {
     let unknown: u64 = 0
     for ops in cut_runs() {
         for k in 1..80 {
