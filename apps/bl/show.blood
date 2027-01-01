@@ -1,0 +1,35 @@
+/// How bl shows what servers say.
+namespace bl
+
+/// The server's own reason when it sent a `Problem`, else the bare status.
+pub fn server_said(status: u16, body: [u8]) -> str {
+    let p = std.json.decode_bytes<bloodline.Problem>(body) ?? bloodline.Problem { error: "", why: "the server answered $status" }
+    let said = if p.paths.is_empty() { p.why } else { "${p.why}: ${std.text.join(p.paths, ", ")}" }
+    if status == 503 && p.error == "unknown" { return "$said (your drafts are kept: run bl land again)" }
+    if status == 409 && p.error == "conflict" { "$said (run bl rebase, fix them, then commit and land)" } else { said }
+}
+
+priv fn show_pulled(p: Pulled) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for path in p.updated { std.sys.Stdio.write_out(std.bytes.of_str("U $path\n"))? }
+    for path in p.deleted { std.sys.Stdio.write_out(std.bytes.of_str("D $path\n"))? }
+}
+
+/// `s` with control characters other than newline and tab written as `\xNN`, so a terminal shows
+/// them instead of obeying them.
+pub fn printable(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c < 32 && c != '\n' && c != '\t') || c == 127 {
+            let hex = ""
+            std.enc.push_hex(mut hex, [c], 1)
+            out.push_str("\\x$hex")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The first 12 characters of an id the server sent, or all of it when shorter.
+pub fn short(id: str) -> str { id[0..std.num.min(12, id.len())].clone() }

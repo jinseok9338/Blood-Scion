@@ -52,7 +52,7 @@ pub struct Refused {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToAmend, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadListing }
+pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToAmend, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadListing, BadRepoAction }
 
 pub fn Refused.why(e: Refused) -> str {
     match e.kind {
@@ -68,6 +68,7 @@ pub fn Refused.why(e: Refused) -> str {
         .LocalChanges => "main changed files you changed too, commit or undo them first: ${e.name}",
         .BadListing => "the server listed files out of order at ${e.name}",
         .BadTokenName => "a token needs a name without spaces and at least one day: `${e.name}`",
+        .BadRepoAction => "bl repo takes list, create or delete, not `${e.name}`",
     }
 }
 
