@@ -9,6 +9,23 @@ pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Sq
     fn make_repo(r: bloodline.RepoName, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { make_answer(r, one, Identity.who(authorization))? }
     fn delete_repo(org: str, repo: str) -> bloodline.RepoName fails { http.Answered } { delete_answer(org, repo)? }
     fn health() -> str fails { http.Answered } { health_every()? }
+    fn users() -> Vec<bloodline.User> fails { http.Answered } { Repos.directory().users() }
+    fn make_user(u: bloodline.NewPrincipal, authorization: Option<str>) -> bloodline.User fails { http.Answered } { user_after("make_user", .User { name: u.name.clone(), display: u.display.clone() }, u.name, authorization)? }
+    fn user(name: str) -> bloodline.User fails { http.Answered } { user_of("user", name)? }
+    fn disable_user(name: str, why: str, authorization: Option<str>) -> bloodline.User fails { http.Answered } { user_after("disable_user", .Disable { who: .User { name: name.clone() }, why: why.clone() }, name, authorization)? }
+    fn orgs() -> Vec<bloodline.Org> fails { http.Answered } { Repos.directory().orgs() }
+    fn make_org(o: bloodline.NewPrincipal, authorization: Option<str>) -> bloodline.Org fails { http.Answered } { org_after("make_org", .Org { name: o.name.clone(), display: o.display.clone() }, o.name, authorization)? }
+    fn org(org: str) -> bloodline.Org fails { http.Answered } { org_of("org", org)? }
+    fn disable_org(org: str, why: str, authorization: Option<str>) -> bloodline.Org fails { http.Answered } { org_after("disable_org", .Disable { who: .Org { name: org.clone() }, why: why.clone() }, org, authorization)? }
+    fn teams(org: str) -> Vec<bloodline.Team> fails { http.Answered } {
+        let _ = org_of("teams", org)?
+        Repos.directory().teams(org)
+    }
+    fn make_team(org: str, t: bloodline.NewTeam, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("make_team", .Team { org: org.clone(), name: t.name.clone(), parent: t.parent.clone(), display: t.display.clone() }, org, t.name, authorization)? }
+    fn team(org: str, team: str) -> bloodline.Team fails { http.Answered } { team_of("team", org, team)? }
+    fn disable_team(org: str, team: str, why: str, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("disable_team", .Disable { who: .Team { org: org.clone(), name: team.clone() }, why: why.clone() }, org, team, authorization)? }
+    fn join(org: str, team: str, user: str, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("join", .Join { org: org.clone(), team: team.clone(), user: user.clone() }, org, team, authorization)? }
+    fn leave(org: str, team: str, user: str, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("leave", .Leave { org: org.clone(), team: team.clone(), user: user.clone() }, org, team, authorization)? }
     fn guide() -> http.Response { http.Response.text(200, llms_txt()) }
     fn repository(org: str, repo: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response { repo_answer(root, org, repo, mut r) }
 }

@@ -77,7 +77,8 @@ pub fn new_token() -> str needs { std.sys.Random } fails { std.os.Errno } ensure
 }
 
 /// `/health` is open to anyone; reading, git fetches (`POST /git-upload-pack`) included, needs any token; deleting (a tag or a
-/// repository) and making a repository (`POST /repos`) need `admin`; anything else needs `write` or `admin`. A repository's routes
+/// repository), making a repository (`POST /repos`) and changing the directory (`/users`, `/orgs`) need `admin`; anything
+/// else needs `write` or `admin`. A repository's routes
 /// count without their `/r/{org}/{repo}` prefix. A token is refused once `now` (unix seconds) is past its expiry.
 pub fn access(t: Tokens, method: http.Method, pattern: str, authorization: Option<str>, now: u64) -> Access {
     let path = repo_route(pattern)
@@ -88,7 +89,7 @@ pub fn access(t: Tokens, method: http.Method, pattern: str, authorization: Optio
     let .Some(g) = t.by_hash.get_cloned(token_hash(token)) else { return Access.Unauthenticated }
     if now > g.expires { return Access.Unauthenticated }
     let reads = method == http.Method.Get || method == http.Method.Head || path == "/git-upload-pack"
-    let admin = method == http.Method.Delete || (method == http.Method.Post && path == "/repos")
+    let admin = method == http.Method.Delete || (method == http.Method.Post && path == "/repos") || (!reads && (path.starts_with("/users") || path.starts_with("/orgs")))
     if (!reads && g.role == Role.Read) || (admin && g.role != Role.Admin) { return Access.Forbidden { name: g.name.clone() } }
     Access.Allowed { name: g.name.clone() }
 }

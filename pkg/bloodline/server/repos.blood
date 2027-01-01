@@ -20,6 +20,8 @@ pub shareable service Repos {
     fn delete(n: bloodline.RepoName) fails { std.sys.IoError, bloodline.Missing }
     /// The root's users, orgs and teams, as reads see its directory's log.
     fn directory() -> bloodline.Directory
+    /// Makes change `e` to the directory, written by `by` ([[bloodline.Repo.enroll]]).
+    fn enroll(e: bloodline.Enrollment, by: Option<bloodline.Provenance>) fails { std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.NameConflict, bloodline.Broken }
 }
 
 /// The repositories `names` of the root `h` holds, opened at once, and its directory, whose log is
@@ -37,6 +39,9 @@ pub layer Repos.On(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>): 
     fn make(n: bloodline.RepoName, by: Option<bloodline.Provenance>) fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict } { make_kept(h, people, kept, admin, n, by)? }
     fn delete(n: bloodline.RepoName) fails { std.sys.IoError, bloodline.Missing } { delete_kept(h, kept, admin, n)? }
     fn directory() -> bloodline.Directory { people.directory() }
+    fn enroll(e: bloodline.Enrollment, by: Option<bloodline.Provenance>) fails { std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.NameConflict, bloodline.Broken } {
+        admin.with { mut _n => provide { bloodline.LogStore.None } { people.enroll(e, by)? } }
+    }
 }
 
 /// Opens the directory of the root `h`, under no log store, and records every org of `names` that

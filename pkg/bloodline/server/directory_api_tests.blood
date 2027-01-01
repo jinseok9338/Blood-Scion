@@ -1,0 +1,60 @@
+namespace bloodline.server
+
+test "users, orgs and nested teams are made, joined, left and disabled over HTTP, each change naming the token that sent it, and one in effect writes nothing" {
+    let admin = "bl_admin-token"
+    let t = Tokens.parse("${token_line(admin, Role.Admin, "root", 2000)}\n")?
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.FromTokens(t), Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            let by: Option<str> = .Some("Bearer $admin")
+            assert host.make_user(bloodline.NewPrincipal { name: "ada", display: "Ada" }, by)?.display == "Ada"
+            assert host.make_org(bloodline.NewPrincipal { name: "acme" }, by)?.made.by is .Some(p) && p.actor == "root"
+            let _ = host.make_team("acme", bloodline.NewTeam { name: "eng" }, by)?
+            assert host.make_team("acme", bloodline.NewTeam { name: "web", parent: "eng" }, by)?.parent == "eng"
+            assert host.join("acme", "web", "ada", by)?.members == ["ada"]
+            let records = Repos.directory().records().len()
+            let _ = host.make_user(bloodline.NewPrincipal { name: "ada", display: "Ada" }, by)?
+            let _ = host.join("acme", "web", "ada", by)?
+            assert Repos.directory().records().len() == records
+            assert host.leave("acme", "web", "ada", by)?.members.is_empty()
+            assert host.disable_user("ada", "left", by)?.disabled is .Some(d) && d.why == "left"
+            assert [u.name.clone() for u in host.users()?] == ["ada"]
+            assert [o.name.clone() for o in host.orgs()?] == ["acme", "default"]
+            assert [x.name.clone() for x in host.teams("acme")?] == ["eng", "web"]
+            assert host.team("acme", "web")?.made.by is .Some(p) && p.actor == "root"
+            assert host.org("acme")?.disabled is .None
+            assert host.user("ada")?.disabled is .Some(_)
+        }
+    }
+}
+
+test "a bad name or reason answers 400, a missing principal 404, and a taken name or a disabled one asked to take more 409" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, .None)?
+            let _ = host.make_team("default", bloodline.NewTeam { name: "eng" }, .None)?
+            let _ = host.disable_team("default", "eng", "merged", .None)?
+            let cases: Vec<(http.Method, str, str, u16)> = [
+                (.Post, "/users", std.json.encode(bloodline.NewPrincipal { name: "Ada" }), 400),
+                (.Post, "/users/ada/disable", "", 400),
+                (.Get, "/users/bob", "", 404),
+                (.Get, "/orgs/nope/teams", "", 404),
+                (.Get, "/orgs/default/teams/nope", "", 404),
+                (.Put, "/orgs/default/teams/nope/members/ada", "", 404),
+                (.Post, "/orgs/default/teams", std.json.encode(bloodline.NewTeam { name: "web", parent: "nope" }), 404),
+                (.Post, "/users", std.json.encode(bloodline.NewPrincipal { name: "default" }), 409),
+                (.Post, "/orgs", std.json.encode(bloodline.NewPrincipal { name: "ada" }), 409),
+                (.Post, "/users", std.json.encode(bloodline.NewPrincipal { name: "ada", display: "Other" }), 409),
+                (.Put, "/orgs/default/teams/eng/members/ada", "", 409),
+                (.Post, "/orgs/default/teams", std.json.encode(bloodline.NewTeam { name: "sub", parent: "eng" }), 409),
+            ]
+            for (method, path, body, want) in cases { assert http.call(method, path, "", body).status == want }
+            assert Repos.directory().records().len() == 4
+        }
+    }
+}

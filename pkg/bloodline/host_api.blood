@@ -2,6 +2,21 @@
 /// [[Api]] under `/r/{org}/{repo}`. The derived router serves it and the derived client calls it.
 namespace bloodline
 
+/// A user or org to make, with an optional display name.
+@derive(std.Json, Eq, Show)
+pub struct NewPrincipal {
+    pub name: str
+    pub display: str = ""
+}
+
+/// A team to make, under team `parent` of its org or "" for none.
+@derive(std.Json, Eq, Show)
+pub struct NewTeam {
+    pub name: str
+    pub parent: str = ""
+    pub display: str = ""
+}
+
 @derive(http.Api)
 pub shareable service Host {
     /// The repositories this server keeps, sorted by name.
@@ -25,6 +40,78 @@ pub shareable service Host {
     /// answer: 503 while one does not, so a load balancer stops sending it requests.
     @http.get(path: "/health", max_body: 0)
     fn health() -> str fails { http.Answered }
+
+    /// The users, by name.
+    @http.get(path: "/users", max_body: 0)
+    fn users() -> Vec<User> fails { http.Answered }
+
+    /// Makes user `u`, sent as JSON (`{"name": "ada", "display": "Ada"}`; `display` may be left
+    /// out). A user made the same way already writes nothing; a name an org or user holds is refused (409).
+    @http.post(path: "/users", status: 201, max_body: 4096, body_plan: .Worker)
+    @http.body(u)
+    @http.headers(authorization: "Authorization")
+    fn make_user(u: NewPrincipal, authorization: Option<str>) -> User fails { http.Answered }
+
+    /// User `name`, 404 when there is none.
+    @http.get(path: "/users/{name}", max_body: 0)
+    fn user(name: str) -> User fails { http.Answered }
+
+    /// Disables user `name` for reason `why`: the record and the name stay, it joins no team.
+    @http.post(path: "/users/{name}/disable", max_body: 0, body_plan: .Worker)
+    @http.query_params(why: "why")
+    @http.headers(authorization: "Authorization")
+    fn disable_user(name: str, why: str, authorization: Option<str>) -> User fails { http.Answered }
+
+    /// The orgs, by name.
+    @http.get(path: "/orgs", max_body: 0)
+    fn orgs() -> Vec<Org> fails { http.Answered }
+
+    /// Makes org `o`, sent like a user; orgs and users share one namespace.
+    @http.post(path: "/orgs", status: 201, max_body: 4096, body_plan: .Worker)
+    @http.body(o)
+    @http.headers(authorization: "Authorization")
+    fn make_org(o: NewPrincipal, authorization: Option<str>) -> Org fails { http.Answered }
+
+    /// Org `org`, 404 when there is none.
+    @http.get(path: "/orgs/{org}", max_body: 0)
+    fn org(org: str) -> Org fails { http.Answered }
+
+    /// Disables org `org` for reason `why`: it takes no new repositories, teams or members.
+    @http.post(path: "/orgs/{org}/disable", max_body: 0, body_plan: .Worker)
+    @http.query_params(why: "why")
+    @http.headers(authorization: "Authorization")
+    fn disable_org(org: str, why: str, authorization: Option<str>) -> Org fails { http.Answered }
+
+    /// The teams of org `org`, by name.
+    @http.get(path: "/orgs/{org}/teams", max_body: 0)
+    fn teams(org: str) -> Vec<Team> fails { http.Answered }
+
+    /// Makes team `t` in org `org`, sent as JSON (`{"name": "eng", "parent": "", "display": ""}`),
+    /// under team `parent` of the org or at the top; the parent is set now and never changes.
+    @http.post(path: "/orgs/{org}/teams", status: 201, max_body: 4096, body_plan: .Worker)
+    @http.body(t)
+    @http.headers(authorization: "Authorization")
+    fn make_team(org: str, t: NewTeam, authorization: Option<str>) -> Team fails { http.Answered }
+
+    /// Team `team` of org `org`, 404 when there is none.
+    @http.get(path: "/orgs/{org}/teams/{team}", max_body: 0)
+    fn team(org: str, team: str) -> Team fails { http.Answered }
+
+    /// Disables team `team` of org `org` for reason `why`: it takes no new members or child teams.
+    @http.post(path: "/orgs/{org}/teams/{team}/disable", max_body: 0, body_plan: .Worker)
+    @http.query_params(why: "why")
+    @http.headers(authorization: "Authorization")
+    fn disable_team(org: str, team: str, why: str, authorization: Option<str>) -> Team fails { http.Answered }
+
+    /// Puts user `user` in team `team` of org `org`; one already in it writes nothing.
+    @http.put(path: "/orgs/{org}/teams/{team}/members/{user}", max_body: 0, body_plan: .Worker)
+    @http.headers(authorization: "Authorization")
+    fn join(org: str, team: str, user: str, authorization: Option<str>) -> Team fails { http.Answered }
+
+    /// Takes user `user` out of team `team` of org `org`; one not in it writes nothing.
+    @http.delete(path: "/orgs/{org}/teams/{team}/members/{user}", max_body: 0, body_plan: .Worker)
+    @http.headers(authorization: "Authorization")
+    fn leave(org: str, team: str, user: str, authorization: Option<str>) -> Team fails { http.Answered }
 
     /// This description, as plain text.
     @http.get(path: "/llms.txt", max_body: 0)
