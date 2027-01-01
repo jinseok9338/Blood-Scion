@@ -9,8 +9,8 @@
 #        BLOODLINE_CONFORMANCE_PORT changes the port, 18990)
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-for f in lib history content import; do . "$root/scripts/git-conformance/$f.sh"; done
-all="export export-return fetch tags-env bl-land attributes lfs-pointer submodule modes paths large-file import-linear old-mode non-utf8"
+for f in lib history content import repos; do . "$root/scripts/git-conformance/$f.sh"; done
+all="export export-return fetch tags-env bl-land attributes lfs-pointer submodule modes paths large-file import-linear old-mode non-utf8 two-repos"
 setup
 failed=""
 for c in ${*:-$all}; do

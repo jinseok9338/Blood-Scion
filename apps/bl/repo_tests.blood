@@ -1,0 +1,28 @@
+namespace bl
+
+test "bl repo lists, creates and deletes a server's repositories, and a clone of one finds only its own files" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            assert repo_lines(host, "http://local/", "list", "")? == ["default/main"]
+            assert repo_lines(host, "http://local/", "create", "acme/web")? == ["made acme/web: bl clone http://local/r/acme/web <dir>"]
+            seed(bloodline.Api.Http.Client { base: "http://local/r/acme/web" }, "web.txt", "w")?
+            seed(bloodline.Api.Http.Client { base: "http://local/r/default/main" }, "main.txt", "m")?
+            clone(bloodline.Api.Http.Client { base: "http://local/r/acme/web" }, "/w")?
+            assert std.sys.Fs.read_text("/w/web.txt")? == "w" && !std.sys.Fs.exists("/w/main.txt")?
+            assert load_state("/w")?.server == "http://local/r/acme/web"
+            assert repo_lines(host, "http://local", "list", "")? == ["acme/web", "default/main"]
+            assert repo_lines(host, "http://local", "delete", "acme/web")? == ["deleted acme/web"]
+            assert repo_lines(host, "http://local", "list", "")? == ["default/main"]
+            let bad = try { let _ = repo_lines(host, "http://local", "rename", "acme/web")?; "" } catch { Refused { kind, name } => Refused { kind, name }.why(), _ => ? }
+            assert bad.contains("list, create or delete")
+            let invalid = try { let _ = repo_lines(host, "http://local", "create", "Acme")?; false } catch { bloodline.Invalid { .. } => true, _ => ? }
+            assert invalid
+        }
+    }
+    let cmd = cli.parse<Command>(["repo", "create", "http://localhost:8080", "acme/web"])?
+    assert cmd is .Repo { action, server, name } && action == "create" && server == "http://localhost:8080" && name == "acme/web"
+    assert cli.parse<Command>(["repo", "list", "http://localhost:8080"])? is .Repo { name, .. } && name == ""
+}

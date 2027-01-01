@@ -4,9 +4,9 @@ namespace bl
 @derive(cli.Command)
 @cli.Command(name: "bl")
 pub enum Command {
-    /// Serves the repository in `dir`, so bl can clone from it. Creates `dir` if needed.
+    /// Serves the repositories of the folder `dir`, so bl can clone from them. Creates `dir` if needed; it starts with default/main.
     Serve {
-        @cli.Command(positional: true, help: "Folder that holds the repository")
+        @cli.Command(positional: true, help: "Folder that holds the repositories")
         dir: str,
         @cli.Command(short: "p", help: "Port to listen on", default: "8080")
         port: u16,
@@ -23,9 +23,9 @@ pub enum Command {
         @cli.Command(positional: true, help: "Bare git repository to add to")
         out: str,
     },
-    /// Makes `dir` a working copy of main on `server`.
+    /// Makes `dir` a working copy of main of the repository at `server`.
     Clone {
-        @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
+        @cli.Command(positional: true, help: "Repository address, such as http://localhost:8080/r/default/main")
         server: str,
         @cli.Command(positional: true, help: "Folder to create the working copy in")
         dir: str,
@@ -103,14 +103,23 @@ pub enum Command {
         @cli.Command(short: "C", help: "Working copy", default: ".")
         dir: str,
     },
-    /// Lands the first-parent history of the git repository `repo` on main of `server`, a changeset per commit. Run again, it goes on from where main ends.
+    /// Lands the first-parent history of the git repository `repo` on main of the repository at `server`, a changeset per commit. Run again, it goes on from where main ends.
     Import {
         @cli.Command(positional: true, help: "Folder of the git repository")
         repo: str,
-        @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
+        @cli.Command(positional: true, help: "Repository address, such as http://localhost:8080/r/default/main")
         server: str,
         @cli.Command(help: "The commit whose first-parent history to import", default: "HEAD")
         rev: str,
+    },
+    /// Lists the repositories of `server` (list), makes an empty one (create, admin token) or deletes one and everything in it, for good (delete, admin token).
+    Repo {
+        @cli.Command(positional: true, help: "list, create or delete")
+        action: str,
+        @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
+        server: str,
+        @cli.Command(positional: true, help: "Repository to create or delete, such as acme/web", default: "")
+        name: str,
     },
     /// Lists main's changesets, newest first, optionally only those touching one path.
     Log {
@@ -206,6 +215,9 @@ pub fn run(cmd: Command)
                 else { "the git mirror gives each the id it has in $repo up to before ${done.diverged}, then new ones: ${done.why}. Each keeps its id in its git origin" }
             std.sys.Stdio.write_out(std.bytes.of_str("imported ${done.commits} commits; $tip\n"))?
         },
+        .Repo { action, server, name } => {
+            for l in repo_lines(bloodline.Host.Http.Client { base: server.clone() }, server, action, name)? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+        },
         .Log { path, limit, dir } => {
             let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
             for l in api.log(if path.is_empty() { .None } else { .Some(path.clone()) }, .Some(limit))? {
@@ -230,7 +242,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         std.Malformed { .. } | std.json.Bad { .. } => { std.sys.Stdio.eprintln("bl: .bl/state.json is damaged"); 1 },
         http.ClientError.Response { status, body, .. } => { std.sys.Stdio.eprintln("bl: ${server_said(status, body)}"); 1 },
         http.ClientError.Request { url, .. } => {
-            std.sys.Stdio.eprintln("bl: cannot reach $url: is the server running? Start one with bl serve <repo dir>")
+            std.sys.Stdio.eprintln("bl: cannot reach $url: is the server running? Start one with bl serve <folder>")
             1
         },
         bloodline.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("bl: ${bloodline.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"); 1 },
@@ -258,36 +270,3 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         u => cli.report(u),
     }
 }
-
-/// The server's own reason when it sent a `Problem`, else the bare status.
-pub fn server_said(status: u16, body: [u8]) -> str {
-    let p = std.json.decode_bytes<bloodline.Problem>(body) ?? bloodline.Problem { error: "", why: "the server answered $status" }
-    let said = if p.paths.is_empty() { p.why } else { "${p.why}: ${std.text.join(p.paths, ", ")}" }
-    if status == 503 && p.error == "unknown" { return "$said (your drafts are kept: run bl land again)" }
-    if status == 409 && p.error == "conflict" { "$said (run bl rebase, fix them, then commit and land)" } else { said }
-}
-
-priv fn show_pulled(p: Pulled) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    for path in p.updated { std.sys.Stdio.write_out(std.bytes.of_str("U $path\n"))? }
-    for path in p.deleted { std.sys.Stdio.write_out(std.bytes.of_str("D $path\n"))? }
-}
-
-/// `s` with control characters other than newline and tab written as `\xNN`, so a terminal shows
-/// them instead of obeying them.
-pub fn printable(s: str) -> str {
-    let out = std.bytes.Bytes.new()
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if (c < 32 && c != '\n' && c != '\t') || c == 127 {
-            let hex = ""
-            std.enc.push_hex(mut hex, [c], 1)
-            out.push_str("\\x$hex")
-        } else {
-            out.push_byte(c)
-        }
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
-/// The first 12 characters of an id the server sent, or all of it when shorter.
-pub fn short(id: str) -> str { id[0..std.num.min(12, id.len())].clone() }
