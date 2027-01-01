@@ -153,9 +153,12 @@ priv fn counted(counts: std.sync.Shared<Mutex<Counts>>, req: http.Request, start
 priv fn request_event(req: http.Request, status: u16, start: u64) -> Event needs { Identity, std.sys.Clock } {
     let now = std.sys.Clock.now()
     let took_ns = if now > start { now - start } else { 0 }
+    let pattern: str = (req.route_pattern() ?? "").to_owned()
+    let role: Option<bloodline.Role> = if need_of(req.method(), pattern, req.param(0) ?? "", req.param(1) ?? "") is Need.Role { org, repo, .. } { Identity.role_on(req.header("authorization"), org, repo) } else { .None }
     Event {
         event: "request",
         who: Identity.of(req.header("authorization")) ?? "",
+        role: if Identity.of(req.header("authorization")) is .Some(_) { role_word(role) } else { "" },
         method: http.method_name(req.method()),
         route: (req.route_pattern() ?? "unmatched").to_owned(),
         status,

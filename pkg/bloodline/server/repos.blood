@@ -14,7 +14,7 @@ pub shareable service Repos {
     /// The names, sorted.
     fn names() -> Vec<bloodline.RepoName>
     /// Makes repository `n` and serves it. Its org's record comes first, written by `by`, when no
-    /// org or user has that name; a disabled org, or a user of that name, takes none (409).
+    /// org or user has that name; under a user's name the user owns it. A disabled org or user takes none (409).
     fn make(n: bloodline.RepoName, by: Option<bloodline.Provenance>) fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict }
     /// Stops serving repository `n` and marks it deleted; the last request holding it removes it.
     fn delete(n: bloodline.RepoName) fails { std.sys.IoError, bloodline.Missing }
@@ -75,15 +75,18 @@ priv fn record_org(d: bloodline.Repo, org: str, by: Option<bloodline.Provenance>
     }
 }
 
-/// Readies org `org` to take a new repository, made by `by`: its record is made when no user or
-/// org has the name. A disabled org, or a user of that name, is refused.
+/// Readies org or user `org` to take a new repository, made by `by`: an org's record is made when
+/// no user or org has the name. A disabled org or user is refused.
 priv fn owner_ready(d: bloodline.Repo, org: str, by: Option<bloodline.Provenance>) needs { std.sys.Fs } fails { std.sys.IoError, bloodline.Broken, bloodline.NameConflict } requires bloodline.hosts.is_part(org) {
     let x = d.directory()
     if x.org(org) is .Some(o) {
         if o.disabled is .Some(_) { fail bloodline.NameConflict { kind: .PrincipalDisabled, name: org.clone() } }
         return
     }
-    if x.user(org) is .Some(_) { fail bloodline.NameConflict { kind: .PrincipalTaken, name: org.clone() } }
+    if x.user(org) is .Some(u) {
+        if u.disabled is .Some(_) { fail bloodline.NameConflict { kind: .PrincipalDisabled, name: org.clone() } }
+        return
+    }
     let _ = record_org(d, org, by)?
 }
 

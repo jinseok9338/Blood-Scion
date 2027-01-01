@@ -11,6 +11,8 @@ pub struct Event {
     /// `request` for every answered request, `refused` or `failed` for why one was not served.
     pub event: str
     pub who: str = ""
+    /// For `request` on a repository's route, the role the token acted with there; "" for none.
+    @std.Json(omit_empty) pub role: str = ""
     pub method: str = ""
     /// The route pattern, such as `/land/{id}`: never the ids or paths a request named.
     pub route: str = ""
