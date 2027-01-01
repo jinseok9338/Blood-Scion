@@ -14,7 +14,7 @@ priv fn recorded(claimed: str, git: Option<bloodline.GitOrigin>, authorization: 
 }
 
 test "an admin token keeps the git author of a changeset with a git origin and is recorded as who imported it; any other keeps the token's name" {
-    let t = Tokens.parse("${token_line("bl_imp", Role.Admin, "importer", 9_999_999_999)}\n${token_line("bl_alice", Role.Write, "alice", 9_999_999_999)}")?
+    let t = Tokens.parse("${token_line("bl_imp", bloodline.Role.Admin, "importer", 9_999_999_999)}\n${token_line("bl_alice", bloodline.Role.Land, "alice", 9_999_999_999)}")?
     let origin: Option<bloodline.GitOrigin> = .Some(bloodline.GitOrigin { sha: std.text.repeat("a", 40) })
     let cases: Vec<(str, Option<bloodline.GitOrigin>, str, str)> = [
         ("bl_imp", origin.clone(), "Ann <ann@example.com>", "importer"),
@@ -31,7 +31,7 @@ test "an admin token keeps the git author of a changeset with a git origin and i
 }
 
 test "only an admin token keeps git authors: a write or read token, or a server without tokens, does not" {
-    let t = Tokens.parse("${token_line("bl_imp", Role.Admin, "importer", 2000)}\n${token_line("bl_w", Role.Write, "w", 2000)}\n${token_line("bl_r", Role.Read, "r", 2000)}")?
+    let t = Tokens.parse("${token_line("bl_imp", bloodline.Role.Admin, "importer", 2000)}\n${token_line("bl_w", bloodline.Role.Land, "w", 2000)}\n${token_line("bl_r", bloodline.Role.Read, "r", 2000)}")?
     provide { Identity.FromTokens(t) } {
         assert Identity.imports(.Some("Bearer bl_imp")) && !Identity.imports(.Some("Bearer bl_w")) && !Identity.imports(.Some("Bearer bl_r"))
         assert !Identity.imports(.Some("Bearer bl_other")) && !Identity.imports(.None)

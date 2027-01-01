@@ -113,7 +113,7 @@ pub shareable service Api {
     @http.headers(authorization: "Authorization")
     fn make_tag(t: TagRequest, authorization: Option<str>) -> TagLine fails { http.Answered }
 
-    /// Deletes tag `name` for reason `why`, with an `admin` token. The record stays in the log
+    /// Deletes tag `name` for reason `why`, with `admin` on the repository. The record stays in the log
     /// and the name is never given again.
     @http.delete(path: "/tags/{name}", max_body: 0, body_plan: .Worker)
     @http.query_params(why: "why")

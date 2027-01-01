@@ -1,0 +1,60 @@
+namespace bloodline.server
+
+/// Orgs `acme` (teams `eng`, and `site` under it) and `other`, with repositories `acme/web`,
+/// `acme/api` and `other/api`. ada is an admin on all of acme; eng reads it; site lands on
+/// `acme/web`; bo is in site, cy in eng, eve in site but disabled; cy submits to `acme/api`; dee
+/// lands on `other/api`, whose org is then disabled.
+priv fn permit_world() needs { Repos } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict, bloodline.Invalid, bloodline.Missing } {
+    for (org, name) in [("acme", "web"), ("acme", "api"), ("other", "api")] { Repos.make(bloodline.RepoName { org: org.clone(), name: name.clone() }, .None)? }
+    let es: Vec<bloodline.Enrollment> = [.Team { org: "acme", name: "eng", parent: "", display: "" }, .Team { org: "acme", name: "site", parent: "eng", display: "" }]
+    for u in ["ada", "bo", "cy", "dee", "eve"] { es.push(.User { name: u.clone(), display: "" }) }
+    for (team, user) in [("site", "bo"), ("site", "eve"), ("eng", "cy")] { es.push(.Join { org: "acme", team: team.clone(), user: user.clone() }) }
+    for (to, org, repo, role) in [
+        (bloodline.Principal.User { name: "ada" }, "acme", "", bloodline.Role.Admin),
+        (.Team { org: "acme", name: "eng" }, "acme", "", .Read),
+        (.Team { org: "acme", name: "site" }, "acme", "web", .Land),
+        (.User { name: "cy" }, "acme", "api", .Submit),
+        (.User { name: "dee" }, "other", "api", .Land),
+    ] { es.push(.Grant { to: to.clone(), org: org.clone(), repo: repo.clone(), role }) }
+    es.push(.Disable { who: .User { name: "eve" }, why: "left" })
+    es.push(.Disable { who: .Org { name: "other" }, why: "closed" })
+    for e in es { Repos.enroll(e, .None)? }
+}
+
+test "over HTTP a token reaches only what its user's roles allow on each repository: other orgs, disabled users and disabled orgs are refused, and a user's admin token is not the operator's" {
+    let names = ["ada", "bo", "cy", "dee", "eve", "ghost"]
+    let lines: Vec<str> = [token_line("bl_root", bloodline.Role.Admin, "root", 9_999_999_999)]
+    for n in names { lines.push(token_line("bl_$n", if n == "ada" { bloodline.Role.Admin } else { bloodline.Role.Land }, n, 9_999_999_999)) }
+    let t = Tokens.parse(std.text.join(lines, "\n"))?
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.FromTokens(t), Audit.Mem } {
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), found), Many("/s", false), bloodline.Host.Http.App, Bare, Roles.Kept, Gate(t, 1000) } {
+            permit_world()?
+            for (who, method, path, refused) in [
+                ("bo", http.Method.Get, "/r/acme/web/head", false),
+                ("bo", .Post, "/r/acme/web/land/x", false),
+                ("bo", .Post, "/r/acme/api/land/x", true),
+                ("bo", .Put, "/r/acme/api/blobs", true),
+                ("bo", .Delete, "/r/acme/web/tags/t?why=x", true),
+                ("cy", .Put, "/r/acme/api/blobs", false),
+                ("cy", .Post, "/r/acme/api/land/x", true),
+                ("cy", .Get, "/r/acme/web/head", false),
+                ("ada", .Delete, "/r/acme/web/tags/t?why=x", false),
+                ("ada", .Put, "/orgs/acme/repos/web/roles/users/bo?role=admin", false),
+                ("bo", .Put, "/orgs/acme/repos/web/roles/users/bo?role=admin", true),
+                ("ada", .Post, "/users", true),
+                ("ada", .Get, "/r/other/api/head", true),
+                ("dee", .Get, "/r/other/api/head", true),
+                ("eve", .Get, "/r/acme/web/head", true),
+                ("ghost", .Get, "/r/acme/web/head", true),
+                ("bo", .Get, "/head", true),
+                ("ghost", .Get, "/users", false),
+                ("root", .Get, "/r/other/api/head", false),
+            ] {
+                let got = http.call_gated(http.TestReq.new(method, path).header("authorization", "Bearer bl_$who"), http.Config {}).status
+                assert "$who $path ${got == 403} $got" == "$who $path $refused $got"
+            }
+        }
+    }
+}

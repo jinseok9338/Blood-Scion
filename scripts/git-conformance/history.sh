@@ -75,7 +75,7 @@ case_fetch() {
   printf '%s admin a 9999999999\n%s read r 9999999999\n' "$(printf %s $admin | shasum -a 256 | cut -d' ' -f1)" "$(printf %s $reader | shasum -a 256 | cut -d' ' -f1)" > tokens
   auth=$admin
   git init -q src; grow src 3
-  serve tokens; import src
+  serve tokens; may_read default; import src
   for d in full 1 2; do
     depth=""; [ $d = full ] || depth="--depth $d"
     g clone -q $depth "$url" "b$d"; git clone -q $depth "file://$PWD/src" "p$d"

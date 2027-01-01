@@ -46,7 +46,7 @@ test "tags over HTTP are made once, refused when they would move, and deleted wi
 }
 
 test "a pointer over HTTP moves forward or back to where it was, and keeps who moved it and why" {
-    let t = Tokens.parse("${token_line("bl_deploy", Role.Write, "deploy", 9_999_999_999)}\n")?
+    let t = Tokens.parse("${token_line("bl_deploy", bloodline.Role.Land, "deploy", 9_999_999_999)}\n")?
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.FromTokens(t), Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let auth: Option<str> = .Some("Bearer bl_deploy")

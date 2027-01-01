@@ -2,7 +2,7 @@ namespace bloodline.server
 
 test "users, orgs and nested teams are made, joined, left and disabled over HTTP, each change naming the token that sent it, and one in effect writes nothing" {
     let admin = "bl_admin-token"
-    let t = Tokens.parse("${token_line(admin, Role.Admin, "root", 2000)}\n")?
+    let t = Tokens.parse("${token_line(admin, bloodline.Role.Admin, "root", 2000)}\n")?
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.FromTokens(t), Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)

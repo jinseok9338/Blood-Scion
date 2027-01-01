@@ -70,7 +70,7 @@ priv fn open_to(dir: str, port: u16, access: Option<AccessConfig>, one: bool)
 {
     if access is .Some(a) {
         std.sys.Stdio.eprintln("auth: ${a.tokens.len()} token(s) accepted, ${a.rate} requests a second each; listening on every address")
-        provide { Identity.FromTokens(a.tokens), Many(dir, one), bloodline.Host.Http.App, Bare, GitRoutes.Of, Exporter.Every, Gate(a.tokens, a.rate) } { run(http.ANY_ADDR, port)? }
+        provide { Identity.FromTokens(a.tokens), Many(dir, one), bloodline.Host.Http.App, Bare, GitRoutes.Of, Exporter.Every, Roles.Kept, Gate(a.tokens, a.rate) } { run(http.ANY_ADDR, port)? }
     } else {
         std.sys.Stdio.eprintln("auth: off (no BLOODLINE_TOKENS_FILE), so only this machine may connect: listening on 127.0.0.1")
         provide { Identity.Anyone, Many(dir, one), bloodline.Host.Http.App, Bare, GitRoutes.Of, Exporter.Every, Open } { run(http.LOOPBACK, port)? }

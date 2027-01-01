@@ -20,7 +20,7 @@ pub fn run(cmd: Command)
             if name.is_empty() || name.contains(" ") || days == 0 { fail Refused { kind: .BadTokenName, name: name.clone() } }
             let token = bloodline.server.new_token()?
             let expires = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + days * 86_400
-            let role = if admin { bloodline.server.Role.Admin } else if read_only { bloodline.server.Role.Read } else { bloodline.server.Role.Write }
+            let role = if admin { bloodline.Role.Admin } else if read_only { bloodline.Role.Read } else { bloodline.Role.Land }
             let line = bloodline.server.token_line(token, role, name, expires)
             std.sys.Stdio.write_out(std.bytes.of_str("$token\n"))?
             std.sys.Stdio.eprintln("Give the token above to its user as BL_TOKEN; it is not shown again. Add this line to the server's BLOODLINE_TOKENS_FILE and restart it:\n$line")

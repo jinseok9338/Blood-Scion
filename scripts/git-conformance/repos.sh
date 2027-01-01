@@ -12,8 +12,9 @@ case_two_repos() {
   web="$base/r/acme/web"
   git init -q src; grow src 3
   git init -q other; echo other > other/o.txt; (cd other && commit "the other history"); grow other 2
-  serve tokens
+  serve tokens; may_read default
   BL_TOKEN=$admin "$bl" repo create "$base" acme/web | grep -q "made acme/web" || fail "bl repo create did not make acme/web"
+  may_read acme
   [ "$(BL_TOKEN=$reader "$bl" repo list "$base" | tr '\n' ' ')" = "acme/web default/main " ] || fail "bl repo list gives $(BL_TOKEN=$reader "$bl" repo list "$base")"
   ! BL_TOKEN=$reader "$bl" repo create "$base" acme/api 2> /dev/null || fail "a read token made a repository"
   import src
