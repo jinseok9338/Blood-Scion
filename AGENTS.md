@@ -95,7 +95,6 @@ blood test
 
 - 검증은 계약(`requires`·`ensures`)과 그것을 부르는 테스트가 맡는다. 계약에 쓰는 판정 함수(`is_page`, `stacked`, `Id.spells`)는 거짓인 경우도 테스트한다(`contract_tests.blood`): 판정이 약해지면 계약이 아무것도 막지 못한다.
 - 계약은 줄지 않는다. CI 의 `ratchet` 작업(`scripts/check-ratchet.sh`)이 테스트 밖 코드의 `requires`·`ensures`·`linear`, 그리고 `verify.`·`@budget`·`std.perf.heap_*` 수를 base 커밋과 비교한다. 줄면 실패한다. 줄이는 것이 맞으면 PR 본문에 `contract-ratchet: <이유>` 줄을 쓴다.
-- 커밋의 author·committer 이메일은 `jinseok9338@gmail.com` 이나 GitHub no-reply 주소만 쓴다. CI 의 `emails` 작업(`scripts/check-emails.sh`)이 PR 의 모든 커밋을 검사한다.
 - 한 PR 은 추가 400줄 이하. 넘으면 stacked PR 로 나눈다.
 - PR 본문은 `.github/pull_request_template.md` 의 네 절(Order, State/concurrency, Invariants, Resources)을 모두 채운다. 해당 없으면 `n/a: <이유>` 를 쓴다. CI 의 `pr-body` 작업이 검사한다(`docs:` PR 은 빼고).
 - PR 제목은 `feat:`·`fix:`·`ci:`·`docs:`·`chore:`·`refactor:`·`test:`·`perf:` 로 시작한다(CI 가 검사). squash merge 하면 제목이 그대로 버전을 정한다.
