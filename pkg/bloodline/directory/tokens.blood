@@ -1,0 +1,81 @@
+/// Tokens the server issues: kept in the directory by the SHA-256 of their secret, never the
+/// secret, each with its user, expiry and scopes, and what one may do on a repository. No IO.
+namespace bloodline
+
+/// The most a token may do on repository `org/repo`, or on every repository of `org` when `repo` is "".
+@derive(std.Json, Eq, Show)
+pub struct Scope {
+    pub org: str
+    pub repo: str = ""
+    pub role: Role
+}
+
+/// The most scopes one token carries.
+pub const MAX_SCOPES: u64 = 16
+
+/// A token issued to `user`, named by `id`, valid until `expires` (unix seconds) unless
+/// `withdrawn`. The hash of its secret is kept apart and never shown.
+@derive(std.Json, Eq, Show)
+pub struct Issued {
+    pub id: str
+    pub user: str
+    pub expires: u64
+    pub scopes: Vec<Scope>
+    pub made: Made
+    pub withdrawn: Option<Disabled> = .None
+}
+
+/// A token as [[Directory.token]] finds it: its record and the hash it was issued with.
+priv struct Minted {
+    priv issued: Issued
+    priv hash: str
+}
+
+/// Whether `id` names a token: 16 lowercase hex, as `token_id` makes them.
+pub fn is_token_id(id: str) -> bool {
+    if id.len() != 16 { return false }
+    for i in 0..id.len() { if !((id.byte(i) >= '0' && id.byte(i) <= '9') || (id.byte(i) >= 'a' && id.byte(i) <= 'f')) { return false } }
+    true
+}
+
+/// The token named `id`, withdrawn or not.
+pub fn Directory.token(x: Directory, id: str) -> Option<Issued> { if x.tokens.get_cloned(id) is .Some(h) { .Some(h.issued) } else { .None } }
+
+/// The tokens issued to `user`, by id.
+pub fn Directory.tokens_of(x: Directory, user: str) -> Vec<Issued> {
+    let out = [h.issued for k in x.tokens.keys_view() if (x.tokens.get_cloned(k) is .Some(h) && h.issued.user == user)]
+    out.sort_by { a, b => a.id.cmp(b.id) }
+    out
+}
+
+/// The token whose secret hashes to `hash`, withdrawn or not.
+pub fn Directory.token_by_hash(x: Directory, hash: str) -> Option<Issued> {
+    let .Some(id) = x.hashes.get_cloned(hash) else { return .None }
+    x.token(id)
+}
+
+/// The highest role `scopes` allow on repository `org/repo`, or on every repository of `org` when
+/// `repo` is "": a scope covers its own repository, and one on all of an org every repository of it.
+pub fn scope_cap(scopes: Vec<Scope>, org: str, repo: str) -> Option<Role> {
+    let best: Option<Role> = .None
+    for s in scopes { if s.org == org && (s.repo.is_empty() || s.repo == repo) { best = higher(best, .Some(s.role)) } }
+    best
+}
+
+/// Whether a token is live at `now`: not withdrawn, not past its expiry.
+pub fn Issued.live(t: Issued, now: u64) -> bool { t.withdrawn is .None && now <= t.expires }
+
+/// What the token whose secret hashes to `hash` may do on repository `org/repo` (every repository
+/// of `org` when `repo` is "") at `now`: the lower of its scopes' cap there and its user's role
+/// there; nothing when unknown, withdrawn, expired, or its user has no role.
+pub fn Directory.token_role(x: Directory, hash: str, org: str, repo: str, now: u64) -> Option<Role> requires bloodline.hosts.is_part(org) && (repo.is_empty() || bloodline.hosts.is_part(repo)) {
+    let .Some(t) = x.token_by_hash(hash) else { return .None }
+    acts_with(t.live(now), scope_cap(t.scopes, org, repo), x.role(t.user, org, repo))
+}
+
+/// What a token `live` or not, whose scopes cap it at `cap` and whose user has `role`, acts
+/// with: the lower of the two, and nothing once it is not live.
+pub fn acts_with(live: bool, cap: Option<Role>, role: Option<Role>) -> Option<Role> ensures { r => (live || r is .None) && at_least(cap, r) && at_least(role, r) } {
+    if !live { return .None }
+    lower(cap, role)
+}
