@@ -51,10 +51,10 @@ priv const TEST_PG: str = "postgres://scion:scion-pg@127.0.0.1:15432/scion?sslmo
 test "with the log in PostgreSQL, a lost local disk comes back and two servers share one order" {
     provide { std.sys.Host } {
         let run = "t${std.sys.Clock.wall().ns}"
-        provide { LogStore.Pg(TEST_PG, "$run-lost") } {
+        provide { LogStores.Pg(TEST_PG, "$run-lost"), LogStore.In("") } {
             provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } { lost_disk_comes_back("/r")? }
         }
-        provide { LogStore.Pg(TEST_PG, "$run-two") } {
+        provide { LogStores.Pg(TEST_PG, "$run-two"), LogStore.In("") } {
             provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } { two_servers_one_order("/a", "/b")? }
         }
     }
@@ -70,7 +70,7 @@ priv fn kill_connections(app: str) -> i64 needs { std.sys.Net, std.sys.Dns, std.
 test "when PostgreSQL drops the connection, the write it broke fails and the next one reconnects" {
     provide { std.sys.Host } {
         let app = "scion-reconnect-${std.sys.Clock.wall().ns}"
-        provide { LogStore.Pg("$TEST_PG&application_name=$app", app) } {
+        provide { LogStores.Pg("$TEST_PG&application_name=$app", app), LogStore.In("") } {
             provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } {
                 let r = Repo.open("/r")?
                 defer Repo.close(move r)
@@ -153,14 +153,15 @@ priv fn mark_format(repo: str, n: u64) -> i64 needs { std.sys.Net, std.sys.Dns, 
 test "a log in PostgreSQL keeps working beside its format mark, and is refused once a newer server marks it" {
     provide { std.sys.Host } {
         let repo = "t${std.sys.Clock.wall().ns}-format"
-        provide { LogStore.Pg(TEST_PG, repo) } {
+        provide { LogStores.Pg(TEST_PG, repo), LogStore.In("") } {
+            LogStores.prepare("")?
             provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem } { lost_disk_comes_back("/r")? }
         }
         let _ = mark_format(repo, NEWEST_FORMAT)?
-        provide { LogStore.Pg(TEST_PG, repo) } { assert LogStore.read_from(0)?.len() > 0 }
+        provide { LogStores.Pg(TEST_PG, repo), LogStore.In("") } { assert LogStore.read_from(0)?.len() > 0 }
         let _ = mark_format(repo, NEWEST_FORMAT + 1)?
         let why = try {
-            provide { LogStore.Pg(TEST_PG, repo) } { "" }
+            provide { LogStores.Pg(TEST_PG, repo) } { LogStores.prepare("")?; "" }
         } catch {
             Unsupported { found, supported } => "$found:$supported",
             _ => ?,

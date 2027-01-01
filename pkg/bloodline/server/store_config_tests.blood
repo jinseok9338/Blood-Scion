@@ -16,7 +16,7 @@ test "a server keeping blobs in S3 still answers an upload and gives the bytes b
     let bucket = bloodline.S3Config { endpoint: "http://127.0.0.1:19000", bucket: "scion-test", zone: "us-east-1", access: "scion", secret: "scion-secret" }
     let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.S3(bucket), bloodline.LogStore.None } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStores.S3(bucket), bloodline.BlobStore.In(""), bloodline.LogStore.None } {
         let made = bloodline.s3_call(bucket, http.Method.Put, "/scion-test", "", [])?.status
         assert made == 200 || made == 409
         let bytes = std.bytes.of_str("kept in the bucket")
@@ -83,7 +83,7 @@ test "a store that answers a PUT with 404 is refused, not counted as stored" {
     let nowhere = bloodline.S3Config { endpoint: "http://local", bucket: "no-such-route", zone: "us-east-1", access: "scion", secret: "scion-secret" }
     let answers = http.ClientStubConfig { default_reply: .Some(http.StubReply.Ok { status: 404 }) }
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.LogStore.None, http.Client.Stub(move answers) } {
-        provide { bloodline.BlobStore.S3(nowhere) } {
+        provide { bloodline.BlobStores.S3(nowhere), bloodline.BlobStore.In("") } {
             let r = bloodline.Repo.open("/r")?
             defer bloodline.Repo.close(move r)
             let bytes = std.bytes.of_str("for a store that is not there")
