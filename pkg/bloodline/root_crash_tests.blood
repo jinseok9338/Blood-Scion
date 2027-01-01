@@ -49,6 +49,55 @@ priv layer CreateSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Rando
     }
 }
 
+/// Deletes `acme/web`, which holds a landing, cut anywhere: the next start finds it whole or not at all.
+priv layer DeleteSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore } {
+    fn setup() fails { std.sys.IoError } {
+        try {
+            let (lock, _) = open_root("/s")?
+            defer bloodline.hosts.RootLock.release(move lock)
+            create_repo(lock.hosting(), RepoName.of("acme", "web")?)?
+            let _ = land_text(repo_dir("/s", RepoName.of("acme", "web")?), "1")?
+        } catch { Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | NameConflict { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+    }
+    fn run() fails { std.sys.IoError } {
+        try {
+            let (lock, _) = open_root("/s")?
+            defer bloodline.hosts.RootLock.release(move lock)
+            doom_repo(lock.hosting(), RepoName.of("acme", "web")?)?
+            bury_repo(lock.hosting(), RepoName.of("acme", "web")?)?
+        } catch { Invalid { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let found = found_after_reboot("1")?
+        found == .Some(["default/main"]) || found == .Some(["acme/web", "default/main"])
+    }
+}
+
+/// Moves a stage-1 repository with two landings into `default/main`, cut anywhere: the next start
+/// finishes the move and main holds both.
+priv layer MigrateSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/s")?
+        try {
+            let _ = land_text("/s", "1")?
+            let _ = land_text("/s", "2")?
+        } catch { Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+    }
+    fn run() fails { std.sys.IoError } {
+        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        if found_after_reboot("")? != .Some(["default/main"]) { return false }
+        try {
+            provide { LogStore.None } {
+                let r = Repo.open(repo_dir("/s", RepoName.first()))?
+                defer Repo.close(move r)
+                r.log("", 10)?.len() == 2 && text_at(r, "main", "f")? == "2"
+            }
+        } catch { Invalid { .. } | Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.Malformed { .. } | std.os.Errno { .. } => false, _ => ? }
+    }
+}
+
 test "a new root cut at any disk operation starts next time with default/main" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, FirstSweep } {
         let s = std.sim.sim_fs_cut_sweep()?
@@ -64,5 +113,37 @@ test "a repository being made, cut at any disk operation, is there whole or not 
         dbg(s.edges)
         assert s.edges > 50
         assert s.passed()
+    }
+}
+
+test "a repository being deleted, cut at any disk operation, is there whole or not at all" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, DeleteSweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        dbg(s.edges)
+        assert s.edges > 10
+        assert s.passed()
+    }
+}
+
+test "a stage-1 repository moving into default/main, cut at any disk operation, is whole there after the next start" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, MigrateSweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        dbg(s.edges)
+        assert s.edges > 20
+        assert s.passed()
+    }
+}
+
+test "a repository whose deletion was answered stays deleted after a power cut" (seed: u64) {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None } {
+        let web = RepoName.of("acme", "web")?
+        {
+            let (lock, _) = open_root("/s")?
+            defer bloodline.hosts.RootLock.release(move lock)
+            create_repo(lock.hosting(), web)?
+            doom_repo(lock.hosting(), web)?
+            std.sim.Disk.crash(seed)
+        }
+        assert names_at_start()? == ["default/main"]
     }
 }

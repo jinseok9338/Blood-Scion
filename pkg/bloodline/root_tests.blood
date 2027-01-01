@@ -80,3 +80,38 @@ test "a repository made is listed and opens, and making it again is refused" {
         assert head_of(repo_dir("/s", RepoName.first()))? == ""
     }
 }
+
+test "a repository marked deleted is not made again until it is gone, and no start finds it" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None } {
+        let web = RepoName.of("acme", "web")?
+        {
+            let (lock, _) = open_root("/s")?
+            defer bloodline.hosts.RootLock.release(move lock)
+            create_repo(lock.hosting(), web)?
+            let _ = land_text(repo_dir("/s", web), "1")?
+            doom_repo(lock.hosting(), web)?
+            assert made_or(lock.hosting(), web)? == .Some(NameConflict.Kind.RepoDeleting)
+        }
+        assert names_at_start()? == ["default/main"]
+        let (lock, _) = open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        create_repo(lock.hosting(), web)?
+        assert head_of(repo_dir("/s", web))? == ""
+        doom_repo(lock.hosting(), web)?
+        bury_repo(lock.hosting(), web)?
+        assert !std.sys.Fs.exists(repo_dir("/s", web))?
+    }
+}
+
+test "a stage-1 repository in the root moves into default/main with its history" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None } {
+        std.sys.Fs.make_dir_all("/s")?
+        let _ = land_text("/s", "1")?
+        let head = land_text("/s", "2")?
+        assert names_at_start()? == ["default/main"]
+        assert !std.sys.Fs.exists("/s/log")?
+        assert !std.sys.Fs.exists(std.path.join("/s", bloodline.hosts.MIGRATING))?
+        assert head_of(repo_dir("/s", RepoName.first()))? == head
+        assert names_at_start()? == ["default/main"]
+    }
+}

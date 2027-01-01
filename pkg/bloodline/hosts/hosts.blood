@@ -9,9 +9,13 @@ pub const LOCK_FILE: str = "hosts.lock"
 pub const REPOS: str = "repos"
 /// Where a repository is made before it is moved into [[REPOS]].
 pub const STAGING: str = "staging"
-/// What a cut may leave half removed.
+/// Where a deleted repository is moved before it is removed.
 pub const TRASH: str = "trash"
-/// The name of a new root's first repository.
+/// `deleting/<org>/<name>` marks a repository deleted before its directory is moved away.
+pub const DELETING: str = "deleting"
+/// Stands in the root while a stage-1 repository there moves into [[FIRST_ORG]]/[[FIRST_NAME]].
+pub const MIGRATING: str = "migrating"
+/// The name of the first repository: a new root's, or a stage-1 root's single one.
 pub const FIRST_ORG: str = "default"
 pub const FIRST_NAME: str = "main"
 
@@ -28,6 +32,11 @@ pub fn is_part(s: str) -> bool {
         if !(alnum || (i > 0 && (c == '-' || c == '_' || c == '.'))) { return false }
     }
     true
+}
+
+/// Whether `entry` of a root is the server's own, not a file of a stage-1 repository.
+pub fn is_reserved(entry: str) -> bool {
+    entry == LOCK_FILE || entry == REPOS || entry == STAGING || entry == TRASH || entry == DELETING || entry == MIGRATING
 }
 
 /// The lock on a server root, from [[RootLock.take]] until [[RootLock.release]].
@@ -91,4 +100,23 @@ pub fn Hosting.publish(h: Hosting, org: str, name: str) needs { std.sys.Fs } fai
 pub fn Hosting.found(h: Hosting) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.rename(std.path.join(std.path.join(h.root, STAGING), REPOS), std.path.join(h.root, REPOS))?
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(h.root))?
+}
+
+/// Moves `repos/<org>/<name>`, closed, into [[TRASH]] and removes it there. Once the rename is
+/// synced the repository is gone, even if a cut stops the removal.
+pub fn Hosting.bury(h: Hosting, org: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } requires is_part(org) && is_part(name) {
+    let from = std.path.join(std.path.join(h.root, REPOS), org)
+    let trash = std.path.join(std.path.join(h.root, TRASH), org)
+    std.sys.Fs.remove_tree(std.path.join(trash, name))?
+    std.sys.Fs.make_dir_all(trash)?
+    std.sys.Fs.rename(std.path.join(from, name), std.path.join(trash, name))?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(from))?
+    std.sys.Fs.remove_tree(std.path.join(trash, name))?
+}
+
+/// Moves `entry`, a file or folder of the stage-1 repository in the root, into the first
+/// repository's directory, which must exist.
+pub fn Hosting.move_in(h: Hosting, entry: str) needs { std.sys.Fs } fails { std.sys.IoError } requires !is_reserved(entry) {
+    let first = std.path.join(std.path.join(std.path.join(h.root, REPOS), FIRST_ORG), FIRST_NAME)
+    std.sys.Fs.rename(std.path.join(h.root, entry), std.path.join(first, entry))?
 }
