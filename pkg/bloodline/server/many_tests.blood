@@ -12,7 +12,7 @@ priv fn land_over(base: str, text: str) -> str needs { http.Call } fails { http.
 priv fn with_root() -> (bloodline.hosts.RootLock, Vec<bloodline.RepoName>) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } { bloodline.open_root("/s")? }
 
 test "two repositories on one server each keep their own main, under their own prefix" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
         let (lock, names) = with_root()?
         defer bloodline.hosts.RootLock.release(move lock)
         provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
@@ -30,7 +30,7 @@ test "two repositories on one server each keep their own main, under their own p
 }
 
 test "a repository the server does not keep, or a name that cannot be one, answers 404, and a bad or taken name to make is refused" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
         let (lock, names) = with_root()?
         defer bloodline.hosts.RootLock.release(move lock)
         provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
@@ -49,7 +49,7 @@ test "a repository the server does not keep, or a name that cannot be one, answe
 }
 
 test "a deleted repository answers 404 at once, and its files go when the last request holding it ends" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
         let (lock, names) = with_root()?
         defer bloodline.hosts.RootLock.release(move lock)
         let web = bloodline.RepoName { org: "acme", name: "web" }

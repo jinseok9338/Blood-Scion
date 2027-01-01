@@ -1,0 +1,55 @@
+namespace bloodline.server
+
+test "a token is issued over HTTP once with its secret, listed and withdrawn without it, and the log never holds the secret" {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, .None)?
+            let got = host.issue_token("ada", bloodline.NewToken { days: 30, scopes: [bloodline.ScopeAsk { at: "default/main", role: "land" }, bloodline.ScopeAsk { at: "acme", role: "read" }] }, .None)?
+            let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+            assert got.token.starts_with("bl_") && got.token.len() == 46 && got.issued.id == token_id(got.token) && got.issued.expires == now + 30 * 86_400
+            assert got.issued.scopes == [bloodline.Scope { org: "default", repo: "main", role: .Land }, bloodline.Scope { org: "acme", role: .Read }]
+            assert Repos.directory().token_by_hash(token_hash(got.token)) is .Some(t) && t.user == "ada"
+            let listed = host.tokens("ada")?
+            assert listed == [got.issued.clone()] && !std.json.encode(listed).contains(token_hash(got.token))
+            let log = std.sys.Fs.read(std.path.join(bloodline.directory_dir("/s"), "log"))?.into_str_lossy()
+            assert log.contains(got.issued.id) && !log.contains(got.token) && !log.contains(got.token.strip_prefix("bl_") ?? got.token)
+            assert host.withdraw_token("ada", got.issued.id, "lost", .None)?.withdrawn is .Some(w) && w.why == "lost"
+            let records = Repos.directory().records().len()
+            let _ = host.withdraw_token("ada", got.issued.id, "again", .None)?
+            assert Repos.directory().records().len() == records
+        }
+    }
+}
+
+test "a token for no days or more than 366, with no scopes or a bad one, for a missing or disabled user, or another user's to withdraw, is refused" {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            for u in ["ada", "bo"] { let _ = host.make_user(bloodline.NewPrincipal { name: u.clone() }, .None)? }
+            let bo = host.issue_token("bo", bloodline.NewToken { days: 1, scopes: [bloodline.ScopeAsk { at: "default", role: "read" }] }, .None)?
+            let _ = host.disable_user("bo", "left", .None)?
+            let records = Repos.directory().records().len()
+            let one = "[{\"at\": \"default\", \"role\": \"read\"}]"
+            for (method, path, body, want) in [
+                (http.Method.Post, "/users/ada/tokens", "{\"days\": 0, \"scopes\": $one}", 400u16),
+                (.Post, "/users/ada/tokens", "{\"days\": 367, \"scopes\": $one}", 400),
+                (.Post, "/users/ada/tokens", "{\"days\": 1, \"scopes\": []}", 400),
+                (.Post, "/users/ada/tokens", "{\"days\": 1, \"scopes\": [{\"at\": \"default\", \"role\": \"owner\"}]}", 400),
+                (.Post, "/users/ada/tokens", "{\"days\": 1, \"scopes\": [{\"at\": \"a/b/c\", \"role\": \"read\"}]}", 400),
+                (.Post, "/users/ada/tokens", "{\"days\": 1, \"scopes\": [{\"at\": \"Acme\", \"role\": \"read\"}]}", 400),
+                (.Post, "/users/zed/tokens", "{\"days\": 1, \"scopes\": $one}", 404),
+                (.Post, "/users/bo/tokens", "{\"days\": 2, \"scopes\": $one}", 409),
+                (.Get, "/users/zed/tokens", "", 404),
+                (.Delete, "/users/ada/tokens/${bo.issued.id}?why=x", "", 404),
+                (.Delete, "/users/ada/tokens/0123456789abcdef?why=x", "", 404),
+            ] { assert http.call(method, path, "", body).status == want }
+            assert std.bytes.to_str(http.call(.Post, "/users/bo/tokens", "", "{\"days\": 2, \"scopes\": $one}").body.as_bytes())?.contains("disabled")
+            assert Repos.directory().records().len() == records
+        }
+    }
+}

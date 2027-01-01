@@ -17,6 +17,28 @@ pub struct NewTeam {
     pub display: str = ""
 }
 
+/// A scope a new token asks for: `at` an org or user (`acme`) for all its repositories, or one
+/// repository (`acme/web`), and `role` the most it may do there.
+@derive(std.Json, Eq, Show)
+pub struct ScopeAsk {
+    pub at: str
+    pub role: str
+}
+
+/// A token to issue: valid `days` days (1 to 366), within `scopes`.
+@derive(std.Json, Eq, Show)
+pub struct NewToken {
+    pub days: u64
+    pub scopes: Vec<ScopeAsk>
+}
+
+/// A token just issued: its secret, shown this once and never kept, and its record.
+@derive(std.Json, Eq, Show)
+pub struct IssuedToken {
+    pub token: str
+    pub issued: Issued
+}
+
 @derive(http.Api)
 pub shareable service Host {
     /// The repositories this server keeps, sorted by name.
@@ -118,6 +140,26 @@ pub shareable service Host {
     @http.query_params(key: "key")
     @http.headers(authorization: "Authorization")
     fn leave(org: str, team: str, user: str, key: Option<str>, authorization: Option<str>) -> Team fails { http.Answered }
+
+    /// Issues user `name` a token for `days` days within `scopes`, sent as JSON
+    /// (`{"days": 30, "scopes": [{"at": "acme/web", "role": "land"}]}`), and answers its secret,
+    /// shown only now: the server keeps its SHA-256, never the secret. 400 for 0 or more than 366
+    /// days, no scopes or more than 16, or a bad place or role; 409 for a disabled user.
+    @http.post(path: "/users/{name}/tokens", status: 201, max_body: 16384, body_plan: .Worker)
+    @http.body(t)
+    @http.headers(authorization: "Authorization")
+    fn issue_token(name: str, t: NewToken, authorization: Option<str>) -> IssuedToken fails { http.Answered }
+
+    /// The tokens issued to user `name`, withdrawn ones included, by id: never a secret or its hash.
+    @http.get(path: "/users/{name}/tokens", max_body: 0)
+    fn tokens(name: str) -> Vec<Issued> fails { http.Answered }
+
+    /// Withdraws token `id` of user `name` for reason `why`, for good: the next request with it
+    /// is refused. One withdrawn already writes nothing.
+    @http.delete(path: "/users/{name}/tokens/{id}", max_body: 0, body_plan: .Worker)
+    @http.query_params(why: "why")
+    @http.headers(authorization: "Authorization")
+    fn withdraw_token(name: str, id: str, why: str, authorization: Option<str>) -> Issued fails { http.Answered }
 
     /// The roles given on the repositories of org or user `org`: those on all of them first, then
     /// by repository and grantee. 404 when no org or user has the name.

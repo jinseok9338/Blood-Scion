@@ -123,8 +123,8 @@ pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> e
             .None
         },
         Enrollment.Issue { id, hash, user, .. } => {
-            if x.tokens.get_view(id) is .Some(_) || x.hashes.get_view(hash) is .Some(_) { return .Some(NameConflict { kind: .TokenTaken, name: id.clone() }) }
             if x.is_disabled(Principal.User { name: user.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: user.clone() }) }
+            if x.tokens.get_view(id) is .Some(_) || x.hashes.get_view(hash) is .Some(_) { return .Some(NameConflict { kind: .TokenTaken, name: id.clone() }) }
             .None
         },
         Enrollment.Leave { .. } | Enrollment.Disable { .. } | Enrollment.Revoke { .. } | Enrollment.Drop { .. } | Enrollment.Withdraw { .. } => .None,
