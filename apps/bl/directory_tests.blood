@@ -75,7 +75,7 @@ test "bl audit prints the server's trail, a line per recorded change, filtered b
     provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = user_lines(host, .Create, Ask { name: "ada" })?
             let lines = audit_lines(host, AuditAsk { repo: "directory" })?
