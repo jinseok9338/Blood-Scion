@@ -127,6 +127,8 @@ priv layer RestartSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std
     }
 }
 
+@tag("slow")
+@tag("slow-1")
 test "a power cut at any disk operation of a save leaves a checkpoint that reads as the whole log" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, RestartSweep } {
         let s = std.sim.sim_fs_cut_sweep()?

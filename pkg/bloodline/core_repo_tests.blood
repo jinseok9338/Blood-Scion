@@ -69,6 +69,8 @@ priv fn repo_follows(m: CoreModel, acts: [MAct])
     }
 }
 
+@tag("slow")
+@tag("slow-1")
 test "a repository on disk reaches every state of three drafts on two files as the model does" (seed: u64) {
     let sp = verify.spec<CoreModel, MState, MAct>(CoreModel { max_drafts: 3 })
     let space = sp.explore(.{ name: "core" })

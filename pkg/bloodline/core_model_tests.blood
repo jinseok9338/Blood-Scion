@@ -217,6 +217,8 @@ impl verify.Sut<MState, MAct> for CoreSut {
     fn observe(sut: Self) -> MState { core_after(sut.acts) }
 }
 
+@tag("slow")
+@tag("slow-3")
 test "a repository lands, refuses, replays and keeps or drops a landing a power cut cut short, for every sequence of two drafts on two files, as the model does" {
     let sp = verify.spec<CoreModel, MState, MAct>(CoreModel { max_drafts: 2, cuts: true })
     let space = sp.explore(.{ name: "core-cuts" })
@@ -225,6 +227,8 @@ test "a repository lands, refuses, replays and keeps or drops a landing a power 
     assert space.states_len() > 200
 }
 
+@tag("slow")
+@tag("slow-1")
 test "a repository lands, refuses and replays every sequence of two drafts on two files as the model does" {
     let sp = verify.spec<CoreModel, MState, MAct>(CoreModel { max_drafts: 2 })
     let space = sp.explore(.{ name: "core" })

@@ -41,6 +41,8 @@ priv fn whole_after_reboot() -> bool needs { std.sys.Fs, std.sys.Random, BlobSto
     true
 }
 
+@tag("slow")
+@tag("slow-4")
 test "a power cut at any disk operation leaves a readable prefix of main" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Sweep } {
         let s = std.sim.sim_fs_cut_sweep()?
@@ -140,6 +142,8 @@ priv fn cut_grouped(k: u64, before: bool, seed: u64) -> str needs { Squeeze, std
     if whole == .Some(true) { "kept" } else { "lost ${acked.len()} answered" }
 }
 
+@tag("slow")
+@tag("slow-2")
 test "a power cut at any disk operation while puts share syncs keeps every blob and stack that was answered" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let cuts: u64 = 0

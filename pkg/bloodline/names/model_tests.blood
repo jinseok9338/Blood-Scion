@@ -211,6 +211,8 @@ impl verify.Sut<NameState, NameAct> for NameSut {
     fn observe(sut: Self) -> NameState { names_after(sut.acts) }
 }
 
+@tag("slow")
+@tag("slow-4")
 test "tags and a pointer on a repository are made, refused, deleted, moved and restarted as the model does, every reachable step" {
     let sp = verify.spec<NameModel, NameState, NameAct>(NameModel {})
     let space = sp.explore(.{ name: "names" })
@@ -219,6 +221,8 @@ test "tags and a pointer on a repository are made, refused, deleted, moved and r
     assert space.states_len() > 30
 }
 
+@tag("slow")
+@tag("slow-1")
 test "tags and a pointer are made, deleted and moved, and kept or dropped by a power cut after a failed answer, as the model does, every reachable step" {
     let sp = verify.spec<NameModel, NameState, NameAct>(NameModel { cuts: true })
     let space = sp.explore(.{ name: "names-cuts" })
