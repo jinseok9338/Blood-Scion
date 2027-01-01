@@ -50,7 +50,7 @@ pub struct Changeset {
 
 /// Who wrote a log record, for the audit trail: the token's name, the person an agent acts for,
 /// which token, the client's address and request id, and the role it wrote with (`read`,
-/// `submit`, `land` or `admin`). Empty where the server does not know.
+/// `submit`, `land` or `admin`) and when. Empty where the server does not know.
 @derive(std.Json, Eq, Show)
 pub struct Provenance {
     pub actor: str = ""
@@ -59,6 +59,8 @@ pub struct Provenance {
     pub ip: str = ""
     pub request_id: str = ""
     @std.Json(omit_empty) pub role: str = ""
+    /// When the server wrote it, unix seconds; none for records written before it kept time.
+    @std.Json(omit_empty) pub time: Option<u64> = .None
 }
 
 /// One log record. `main` also moves main to the last set, so a stack lands in one append.

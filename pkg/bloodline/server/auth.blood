@@ -218,10 +218,10 @@ pub layer Identity.FromTokens(t: Tokens): Identity needs { Roles, std.sys.Clock 
     fn who(authorization: Option<str>) -> Option<bloodline.Provenance> {
         let .Some(name) = bearer_name(t, authorization) else {
             let .Some(tok) = Roles.issued(token_hash(bearer_secret(authorization))) else { return .None }
-            return .Some(bloodline.Provenance { actor: tok.user.clone(), on_behalf_of: Roles.owner_of(tok.user), token_id: tok.id.clone() })
+            return .Some(bloodline.Provenance { actor: tok.user.clone(), on_behalf_of: Roles.owner_of(tok.user), token_id: tok.id.clone(), time: .Some(wall_secs()) })
         }
         let token = ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim()
-        .Some(bloodline.Provenance { actor: name.clone(), token_id: token_id(token), role: "admin" })
+        .Some(bloodline.Provenance { actor: name.clone(), token_id: token_id(token), role: "admin", time: .Some(wall_secs()) })
     }
     fn imports(authorization: Option<str>) -> bool {
         let token = ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim()
@@ -267,3 +267,6 @@ pub fn bearer_name(t: Tokens, authorization: Option<str>) -> Option<str> {
     let .Some(g) = t.by_hash.get_cloned(token_hash(token)) else { return .None }
     .Some(g.name.clone())
 }
+
+/// The wall clock in unix seconds.
+pub fn wall_secs() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
