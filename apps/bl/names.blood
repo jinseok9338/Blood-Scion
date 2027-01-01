@@ -18,13 +18,18 @@ pub fn tag_lines(api: bloodline.Api.Http.Client, name: str, at: str, message: st
 priv fn tag_text(t: bloodline.TagLine) -> str { "${t.name} main@${t.pos} git ${short(t.git)}" }
 
 /// What `bl env` prints. Without `name`, every pointer and where it points. With `name` and no
-/// `at`, its moves, oldest first. With both, it moves the pointer there for `why`, `main` sent as
-/// the id on top of main.
-pub fn env_lines(api: bloodline.Api.Http.Client, name: str, at: str, why: str) -> Vec<str> needs { http.Call } fails { http.ClientError } {
+/// `m.at`, its moves, oldest first. With both, it moves the pointer as `m` asks, `main` sent as the
+/// id on top of main, with `m.key` so a retry never moves it back after someone else moved it on.
+pub fn env_lines(api: bloodline.Api.Http.Client, name: str, m: bloodline.MoveRequest) -> Vec<str> needs { http.Call } fails { http.ClientError } {
     if name.is_empty() { return ["${p.name} main@${p.pos}" for p in api.pointers()?] }
-    if at.is_empty() { return [move_text(m) for m in api.pointer_moves(name)?] }
-    let p = api.move_pointer(name, bloodline.MoveRequest { at: fixed(api, at)?, why: why.clone() }, .None)?
+    if m.at.is_empty() { return [move_text(l) for l in api.pointer_moves(name)?] }
+    let p = api.move_pointer(name, bloodline.MoveRequest { at: fixed(api, m.at)?, why: m.why.clone(), key: m.key.clone() }, .None)?
     ["${p.name} now at main@${p.pos}"]
+}
+
+/// A new request key: 16 random bytes, base64url.
+pub fn request_key() -> str needs { std.sys.Random } fails { std.os.Errno } ensures { k => bloodline.is_request_key(k) } {
+    std.enc.base64_str(std.sys.Random.bytes(16)?, std.enc.Base64.UrlNoPad)
 }
 
 /// `at`, with `main` as the id on top of main as the server shows it now, once main has one.

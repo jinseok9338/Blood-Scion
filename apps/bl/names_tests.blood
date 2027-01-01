@@ -35,11 +35,11 @@ test "bl tag makes, lists and deletes tags, and bl env moves a pointer and shows
         assert tag_lines(api, "", "main", "", false, "", "ann", 1)? == [annotated[0][7..].clone()]
         let refused = try { let _ = tag_lines(api, "v2", "main@1", "", false, "", "ann", 1)?; "" } catch { http.ClientError.Response { status, body, .. } => server_said(status, body), _ => ? }
         assert refused == "this tag already names another position or note, and a tag never moves: v2"
-        assert env_lines(api, "prod", "main@1", "first")? == ["prod now at main@1"]
-        assert env_lines(api, "prod", "main", "deploy")? == ["prod now at main@2"]
-        assert env_lines(api, "prod", "main@1", "rollback")? == ["prod now at main@1"]
-        assert env_lines(api, "", "", "")? == ["prod main@1"]
-        assert env_lines(api, "prod", "", "")? == ["main@1: first", "main@2 from main@1: deploy", "main@1 from main@2: rollback"]
+        assert env_lines(api, "prod", bloodline.MoveRequest { at: "main@1", why: "first", key: "k1" })? == ["prod now at main@1"]
+        assert env_lines(api, "prod", bloodline.MoveRequest { at: "main", why: "deploy", key: "k2" })? == ["prod now at main@2"]
+        assert env_lines(api, "prod", bloodline.MoveRequest { at: "main@1", why: "rollback", key: "k3" })? == ["prod now at main@1"]
+        assert env_lines(api, "", bloodline.MoveRequest { at: "", why: "", key: "" })? == ["prod main@1"]
+        assert env_lines(api, "prod", bloodline.MoveRequest { at: "", why: "", key: "" })? == ["main@1: first", "main@2 from main@1: deploy", "main@1 from main@2: rollback"]
     }
 }
 
@@ -61,5 +61,12 @@ test "a tag the server answers unknown says to run it again, and bl tag after a 
                 assert tag_lines(api, "", "main", "", false, "", "ann", 1)?.len() == 1
             }
         }
+    }
+}
+
+test "a request key is 16 random bytes in 22 characters the server takes" {
+    provide { std.sys.Random.Fixed } {
+        let a = request_key()?
+        assert bloodline.is_request_key(a) && a.len() == 22
     }
 }

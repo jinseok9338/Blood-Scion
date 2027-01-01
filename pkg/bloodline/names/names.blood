@@ -73,21 +73,23 @@ pub fn Names.tags(x: Names, end: u64) -> Vec<Tagged> {
 }
 
 /// Whether `n` is in effect already, so writing it again changes nothing: the same tag at the
-/// same position with the same note, a deletion of a deleted tag, or a pointer's move to where it points.
-pub fn Names.holds(x: Names, n: Naming) -> bool {
+/// same position with the same note, a deletion of a deleted tag, a pointer's move to where it
+/// points, or one sent before with request key `key` (not ""), wherever the pointer went since.
+pub fn Names.holds(x: Names, n: Naming, key: str) -> bool {
     match n {
         Naming.Tag { name, pos, note } => x.tags.get_cloned(name) is .Some(t) && t.gone is .None && t.pos == pos && t.note == note,
         Naming.Untag { name, .. } => x.tags.get_cloned(name) is .Some(t) && t.gone is .Some(_),
-        Naming.Move { name, pos, .. } => pos >= 1 && pointer_at(x, name) == pos,
+        Naming.Move { name, pos, .. } => pos >= 1 && (pointer_at(x, name) == pos || keyed_move(x, name, pos, key) is .Some(_)),
     }
 }
 
 /// The log offset of the record that put `n` in effect, when [[Names.holds]] says it is.
-pub fn Names.held_since(x: Names, n: Naming) -> u64 {
+pub fn Names.held_since(x: Names, n: Naming, key: str) -> u64 {
     match n {
         Naming.Tag { name, .. } => (x.tags.get_cloned(name) ?? return 0).at,
         Naming.Untag { name, .. } => ((x.tags.get_cloned(name) ?? return 0).gone ?? return 0).at,
-        Naming.Move { name, .. } => {
+        Naming.Move { name, pos, .. } => {
+            if keyed_move(x, name, pos, key) is .Some(m) { return m.at }
             let .Some(moves) = x.pointers.get_view(name) else { return 0 }
             moves[moves.len() - 1].at
         },
@@ -132,16 +134,16 @@ pub fn Names.conflict(x: Names, n: Naming) -> Option<NameConflict> ensures { c =
     }
 }
 
-/// Folds in `n`, which [[Names.check]] takes and nothing [[Names.conflict]]s with, written by `by` in the record at log offset `at`.
-pub fn Names.apply(mut x: Names, n: Naming, by: Option<Provenance>, at: u64, main: u64) fails { Invalid, Missing, NameConflict } {
+/// Folds in `n`, which [[Names.check]] takes and nothing [[Names.conflict]]s with, written by `by` in the record at log offset `at`, sent with request key `key`.
+pub fn Names.apply(mut x: Names, n: Naming, by: Option<Provenance>, at: u64, main: u64, key: str) fails { Invalid, Missing, NameConflict } {
     x.check(n, main)?
     if x.conflict(n) is .Some(c) { fail c }
     let start = x.records.len()
-    x.apply_from(n, by, at, start)
+    x.apply_from(n, by, at, start, key)
 }
 
 /// [[Names.apply]] once checked, to names made by `start` records: one record more, never fewer.
-priv fn Names.apply_from(mut x: Names, n: Naming, by: Option<Provenance>, at: u64, start: u64) requires start == x.records.len() ensures { _ => x.records.len() == start + 1 } {
+priv fn Names.apply_from(mut x: Names, n: Naming, by: Option<Provenance>, at: u64, start: u64, key: str) requires start == x.records.len() ensures { _ => x.records.len() == start + 1 } {
     match n {
         Naming.Tag { name, pos, note } => x.tags.insert(name.clone(), Tagged { name: name.clone(), pos, note: note.clone(), by: by.clone(), at }),
         Naming.Untag { name, why } => {
@@ -150,7 +152,7 @@ priv fn Names.apply_from(mut x: Names, n: Naming, by: Option<Provenance>, at: u6
         },
         Naming.Move { name, pos, why } => {
             let moves = x.pointers.get_cloned(name) ?? []
-            moves.push(Moved { pos, from: pointer_at(x, name), by: by.clone(), why: why.clone(), at })
+            moves.push(Moved { pos, from: pointer_at(x, name), by: by.clone(), why: why.clone(), at, key: key.clone() })
             x.pointers.insert(name.clone(), moves)
         },
     }
@@ -160,6 +162,21 @@ priv fn Names.apply_from(mut x: Names, n: Naming, by: Option<Provenance>, at: u6
 /// Refuses a name git could not use as one part of a ref name, or one over [[MAX_NAME]] bytes.
 pub fn check_name(name: str) fails { Invalid } {
     if !is_ref_name(name) { fail Invalid { kind: .BadName, paths: [name.clone()] } }
+}
+
+/// Refuses a request key that is neither "" (none) nor one [[is_request_key]] takes.
+pub fn check_key(key: str) fails { Invalid } {
+    if !key.is_empty() && !is_request_key(key) { fail Invalid { kind: .BadKey, paths: [key.clone()] } }
+}
+
+/// Whether `s` may name a request: 1 to 64 letters, digits, `-` or `_`.
+pub fn is_request_key(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false }
+    }
+    true
 }
 
 /// Refuses a reason that is empty or over [[MAX_MESSAGE]] bytes.

@@ -18,7 +18,7 @@ priv fn permit_world() needs { Repos } fails { std.sys.IoError, std.os.Errno, bl
     ] { es.push(.Grant { to: to.clone(), org: org.clone(), repo: repo.clone(), role }) }
     es.push(.Disable { who: .User { name: "eve" }, why: "left" })
     es.push(.Disable { who: .Org { name: "other" }, why: "closed" })
-    for e in es { Repos.enroll(e, .None)? }
+    for e in es { Repos.enroll(e, .None, "")? }
 }
 
 test "over HTTP a token reaches only what its user's roles allow on each repository: other orgs, disabled users and disabled orgs are refused, and a user's admin token is not the operator's" {
@@ -86,8 +86,8 @@ test "a repository is made by the operator, an org-wide admin in the org, or a u
         defer bloodline.hosts.RootLock.release(move lock)
         provide { Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s", false), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
             Repos.make(bloodline.RepoName { org: "acme", name: "web" }, .None)?
-            for u in ["fay", "ada", "bo"] { Repos.enroll(.User { name: u.clone(), display: "" }, .None)? }
-            Repos.enroll(.Grant { to: .User { name: "ada" }, org: "acme", repo: "", role: .Admin }, .None)?
+            for u in ["fay", "ada", "bo"] { Repos.enroll(.User { name: u.clone(), display: "" }, .None, "")? }
+            Repos.enroll(.Grant { to: .User { name: "ada" }, org: "acme", repo: "", role: .Admin }, .None, "")?
             for (who, org, name, want) in [("fay", "fay", "notes", 201u16), ("bo", "fay", "x", 403), ("bo", "bo", "x", 403), ("ada", "acme", "api", 201), ("bo", "acme", "y", 403), ("ada", "neworg", "z", 403), ("root", "neworg", "z", 201)] {
                 let got = http.call_gated(http.TestReq.post("/repos").header("authorization", "Bearer bl_$who").json(bloodline.RepoName { org: org.clone(), name: name.clone() }), http.Config {}).status
                 assert "$who $org/$name $got" == "$who $org/$name $want"

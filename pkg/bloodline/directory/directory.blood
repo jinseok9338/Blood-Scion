@@ -69,11 +69,12 @@ pub struct Team {
     pub disabled: Option<Disabled> = .None
 }
 
-/// A change folded in, with who made it and where its record is.
+/// A change folded in, with who made it, where its record is and the request key it was sent with.
 priv struct Enrolled {
     priv change: Enrollment
     priv by: Option<Provenance>
     priv at: u64
+    priv key: str
 }
 
 /// The directory as the log folds it so far, keyed with a per-process secret like the index's
@@ -109,7 +110,7 @@ pub fn Directory.upto(x: Directory, end: u64) -> Directory {
 
 /// Folds `d` in again, in the order it was folded first, so it is taken again: a refusal is a bug.
 priv fn Directory.again(mut x: Directory, d: Enrolled) -> bool ensures { ok => ok } {
-    try { x.apply(d.change, d.by, d.at)?; true } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => false }
+    try { x.apply(d.change, d.by, d.at, d.key)?; true } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => false }
 }
 
 /// Whether every record folded into `x` is before log offset `end`.

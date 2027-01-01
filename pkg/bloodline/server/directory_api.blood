@@ -1,9 +1,9 @@
 /// The directory's routes of [[Many]]: each failure of a directory change becomes an answer once, here.
 namespace bloodline.server
 
-/// Makes change `e` to the directory, sent with `authorization`, and answers its refusal or failure.
-priv fn enroll_answer(op: str, e: bloodline.Enrollment, authorization: Option<str>) needs { Repos, Identity, Audit } fails { http.Answered } {
-    Repos.enroll(e, Identity.who(authorization)) catch {
+/// Makes change `e` to the directory, sent with `authorization` and request key `key`, and answers its refusal or failure.
+priv fn enroll_answer(op: str, e: bloodline.Enrollment, authorization: Option<str>, key: str) needs { Repos, Identity, Audit } fails { http.Answered } {
+    Repos.enroll(e, Identity.who(authorization), key) catch {
         bloodline.Invalid { kind, paths } => fail answer(op, 400, bloodline.Invalid { kind, paths }.problem()),
         bloodline.Missing { kind, name } => fail answer(op, 404, bloodline.Missing { kind, name }.problem()),
         bloodline.NameConflict { kind, name } => fail answer(op, 409, bloodline.NameConflict { kind, name }.problem()),
@@ -26,19 +26,19 @@ priv fn team_of(op: str, org: str, team: str) -> bloodline.Team needs { Repos, A
 
 /// User `name` once change `e` is made.
 priv fn user_after(op: str, e: bloodline.Enrollment, name: str, authorization: Option<str>) -> bloodline.User needs { Repos, Identity, Audit } fails { http.Answered } {
-    enroll_answer(op, e, authorization)?
+    enroll_answer(op, e, authorization, "")?
     user_of(op, name)?
 }
 
 /// Org `org` once change `e` is made.
 priv fn org_after(op: str, e: bloodline.Enrollment, org: str, authorization: Option<str>) -> bloodline.Org needs { Repos, Identity, Audit } fails { http.Answered } {
-    enroll_answer(op, e, authorization)?
+    enroll_answer(op, e, authorization, "")?
     org_of(op, org)?
 }
 
 /// Team `team` of `org` once change `e` is made.
-priv fn team_after(op: str, e: bloodline.Enrollment, org: str, team: str, authorization: Option<str>) -> bloodline.Team needs { Repos, Identity, Audit } fails { http.Answered } {
-    enroll_answer(op, e, authorization)?
+priv fn team_after(op: str, e: bloodline.Enrollment, org: str, team: str, authorization: Option<str>, key: str) -> bloodline.Team needs { Repos, Identity, Audit } fails { http.Answered } {
+    enroll_answer(op, e, authorization, key)?
     team_of(op, org, team)?
 }
 
@@ -74,7 +74,7 @@ priv fn role_change(op: str, at: RoleAt, role: Option<str>, authorization: Optio
         if !repo.is_empty() { repo_kept(op, org, repo)? }
         bloodline.Enrollment.Grant { to, org: org.clone(), repo: repo.clone(), role: r }
     } else { bloodline.Enrollment.Revoke { to, org: org.clone(), repo: repo.clone() } }
-    provide { Identity.At(org, repo) } { enroll_answer(op, e, authorization)? }
+    provide { Identity.At(org, repo) } { enroll_answer(op, e, authorization, "")? }
     roles_of(op, org)?
 }
 

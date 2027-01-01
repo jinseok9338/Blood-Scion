@@ -26,7 +26,7 @@ priv fn first_failed_enroll(k: u64, ops: Vec<Enrollment>) -> (u64, str) needs { 
     let .Some(r) = move opened else { return (0, "") }
     defer Repo.close(move r)
     for i in 1..ops.len() + 1 {
-        let answer = try { r.enroll(ops[i - 1], .None)?; "done" } catch {
+        let answer = try { r.enroll(ops[i - 1], .None, "k$i")?; "done" } catch {
             Broken { kind, .. } => if kind == .EnrollUnknown { "unknown" } else { "failed" },
             std.sys.IoError { .. } | Invalid { .. } | Missing { .. } | NameConflict { .. } => "failed",
         }
@@ -51,12 +51,12 @@ test "after a power cut at any disk operation, every directory change and role g
                         defer Repo.close(move r)
                         let d = r.directory()
                         assert d.records().len() == i - 1 || (answer == "unknown" && d.records().len() == i)
-                        if i > 1 && d.records().len() == i - 1 { assert d.holds(ops[i - 2]) }
-                        assert answer == "unknown" || !d.holds(ops[i - 1])
+                        if i > 1 && d.records().len() == i - 1 { assert d.holds(ops[i - 2], "") }
+                        assert answer == "unknown" || !d.holds(ops[i - 1], "")
                         if answer == "unknown" {
                             unknown += 1
-                            r.enroll(ops[i - 1], .None)?
-                            assert r.directory().holds(ops[i - 1]) && r.directory().records().len() == i
+                            r.enroll(ops[i - 1], .None, "k$i")?
+                            assert r.directory().holds(ops[i - 1], "") && r.directory().records().len() == i
                         }
                     }
                 }
@@ -64,4 +64,31 @@ test "after a power cut at any disk operation, every directory change and role g
         }
     }
     assert unknown > 0
+}
+
+test "a join answered unknown, then undone by someone else, is not redone when sent again with its key, and is made once when its record was lost" {
+    let lost: u64 = 0
+    let ops = cut_runs()[0].clone()
+    for k in 1..80 {
+        for kept in [true, false] {
+            provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, LogStore.None } {
+                let (i, answer) = first_failed_enroll(k, ops)?
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
+                let log = std.sys.Fs.read("/r/log")?
+                std.sim.Disk.crash(k)
+                if kept { std.sys.Fs.write("/r/log", log)? }
+                if i == 4 && answer == "unknown" {
+                    lost += 1
+                    let r = Repo.open_with("/r", 1)?
+                    defer Repo.close(move r)
+                    let held = r.directory().holds(ops[3], "k4")
+                    r.enroll(Enrollment.Leave { org: "acme", team: "eng", user: "ada" }, .None, "other")?
+                    r.enroll(ops[3], .None, "k4")?
+                    let t = r.directory().team("acme", "eng") ?? Team { org: "", name: "", made: Made { at: 0 } }
+                    assert t.members.contains("ada") == !held
+                }
+            }
+        }
+    }
+    assert lost > 0
 }

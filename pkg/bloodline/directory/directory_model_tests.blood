@@ -22,6 +22,10 @@ priv enum DirAct {
     DisableUser { n: u8 },
     DisableOrg { n: u8 },
     DisableTeam { t: u8 },
+    /// A join (or, without `join`, a leave) answered unknown, whose record a power cut kept or
+    /// dropped; then another client makes the opposite change, and the first sends its own again
+    /// with the same key. One in effect already writes no record, so a cut has none to keep.
+    Lost { t: u8, n: u8, join: bool, kept: bool },
 }
 
 /// A name is a user or an org, never both, and never given again. A team is made in an org
@@ -44,10 +48,17 @@ impl verify.Model<DirState, DirAct> for DirModel {
             for n in 0u8..2 {
                 out.push(DirAct.Join { t: i, n })
                 out.push(DirAct.Leave { t: i, n })
+                for join in [true, false] { for kept in [true, false] { out.push(DirAct.Lost { t: i, n, join, kept }) } }
             }
         }
     }
-    fn step(_m: Self, s: DirState, a: DirAct) -> Option<DirState> {
+    fn step(m: Self, s: DirState, a: DirAct) -> Option<DirState> {
+        if a is DirAct.Lost { t, n, join, kept } {
+            let (mine, theirs) = if join { (DirAct.Join { t, n }, DirAct.Leave { t, n }) } else { (DirAct.Leave { t, n }, DirAct.Join { t, n }) }
+            let first = if kept { verify.Model.step(m, s, mine)? } else { s.clone() }
+            let other = verify.Model.step(m, first, theirs)?
+            return if kept && first != s { .Some(other) } else { verify.Model.step(m, other, mine) }
+        }
         let next = s.clone()
         match a {
             DirAct.User { n } => { if s.who[n.to_u64()] == 0 { next.who[n.to_u64()] = 1 } },
@@ -63,6 +74,7 @@ impl verify.Model<DirState, DirAct> for DirModel {
                 if s.who[0] == 3 && s.teams[t.to_u64()] != 0 && s.teams[t.to_u64()] < 10 && s.who[n.to_u64()] == 1 { next.members[t.to_u64()] = s.members[t.to_u64()] | (1u8 << n) }
             },
             DirAct.Leave { t, n } => { next.members[t.to_u64()] = s.members[t.to_u64()] & (255u8 - (1u8 << n)) },
+            DirAct.Lost { .. } => {},
         }
         .Some(next)
     }
@@ -86,6 +98,7 @@ priv fn dir_change(a: DirAct) -> Enrollment {
         DirAct.DisableTeam { t } => Enrollment.Disable { who: Principal.Team { org: "a", name: dir_team(t) }, why: "model" },
         DirAct.Join { t, n } => Enrollment.Join { org: "a", team: dir_team(t), user: dir_name(n) },
         DirAct.Leave { t, n } => Enrollment.Leave { org: "a", team: dir_team(t), user: dir_name(n) },
+        DirAct.Lost { t, n, join, .. } => dir_change(if join { DirAct.Join { t, n } } else { DirAct.Leave { t, n } }),
     }
 }
 
@@ -108,11 +121,28 @@ priv fn dir_seen(x: Directory) -> DirState {
     s
 }
 
-/// Folds `a` in at offset `at` as a writer would: nothing when it holds, nothing when refused.
+/// The acts a client sends for `a`, each with its request key: a `Lost` act is its own change
+/// when the cut kept it, the opposite change by someone else, and its own sent again with the
+/// same key; any other act is itself, without a key. Act `i` of a run keys its sends apart.
+priv fn dir_sends(a: DirAct, i: u64) -> Vec<(DirAct, str)> {
+    let .Lost { t, n, join, kept } = a else { return [(a, "")] }
+    let mine = if join { DirAct.Join { t, n } } else { DirAct.Leave { t, n } }
+    let theirs = if join { DirAct.Leave { t, n } } else { DirAct.Join { t, n } }
+    let out: Vec<(DirAct, str)> = if kept { [(mine, "lost$i")] } else { [] }
+    out.push((theirs, "other$i"))
+    out.push((mine, "lost$i"))
+    out
+}
+
+/// Folds `a` in from offset `at` on as a writer would: nothing when it holds, nothing when refused.
 priv fn dir_step(mut x: Directory, a: DirAct, at: u64) {
-    let e = dir_change(a)
-    if x.holds(e) { return }
-    let _: Option<()> = try { .Some(x.apply(e, .None, at)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
+    let sends = dir_sends(a, at)
+    for i in 0..sends.len() {
+        let (b, key) = sends[i]
+        let e = dir_change(b)
+        if x.holds(e, key) { continue }
+        let _: Option<()> = try { .Some(x.apply(e, .None, at + i, key)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
+    }
 }
 
 priv struct DirSut {
@@ -126,7 +156,7 @@ impl verify.Sut<DirState, DirAct> for DirSut {
         provide { std.sys.Random.Fixed } {
             let got: Option<DirState> = try {
                 let x = Directory.new(std.crypto.SipKey.random()?)
-                for i in 0..sut.acts.len() { dir_step(mut x, sut.acts[i], i + 1) }
+                for i in 0..sut.acts.len() { dir_step(mut x, sut.acts[i], 3 * i + 3) }
                 dir_seen(x)
             }
             got ?? DirState { who: [], teams: [], members: [] }
@@ -143,8 +173,10 @@ test "users, orgs and nested teams are made, joined, left, refused and disabled 
 }
 
 /// Sends `a` to the directory `r` keeps, as a client would; a refusal changes nothing.
-priv fn dir_send(r: Repo, a: DirAct) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Broken } {
-    let _: Option<()> = try { .Some(r.enroll(dir_change(a), .None)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None, _ => ? }
+priv fn dir_send(r: Repo, a: DirAct, i: u64) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Broken } {
+    for (b, key) in dir_sends(a, i) {
+        let _: Option<()> = try { .Some(r.enroll(dir_change(b), .None, key)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None, _ => ? }
+    }
 }
 
 /// Runs `acts` on the directory of `/r`, reopening it after each act whose index is in `breaks`,
@@ -155,7 +187,7 @@ priv fn dir_sessions(acts: [DirAct], breaks: Vec<u64>) -> DirState needs { std.s
         let r = Repo.open_with("/r", 1)?
         defer Repo.close(move r)
         while at < acts.len() {
-            dir_send(r, acts[at])?
+            dir_send(r, acts[at], at)?
             at += 1
             if breaks.contains(at - 1) { break }
         }

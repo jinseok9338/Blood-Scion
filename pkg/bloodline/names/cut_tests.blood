@@ -3,7 +3,7 @@ namespace bloodline
 /// Sends naming step `i` of three to `r`: tag main@1 `v1`, move `prod` to main@1, delete `v1`.
 priv fn name_op(r: Repo, i: u64) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, NameConflict, Broken } {
     if i == 1 { let _ = r.tag("v1", "main@1", .None, .None)? }
-    else if i == 2 { let _ = r.move_pointer("prod", "main@1", "deploy", .None)? }
+    else if i == 2 { let _ = r.move_pointer("prod", "main@1", "deploy", .None, "k$i")? }
     else { r.untag("v1", "bad build", .None)? }
 }
 
@@ -54,6 +54,52 @@ test "after a power cut that keeps or drops its record, a tag, pointer move or d
                         name_op(r, i)?
                         assert name_op_seen(r, i)? && r.state.with { mut s => s.index.names.records().len() } == i
                     }
+                }
+            }
+        }
+    }
+    assert unknown > 0
+}
+
+/// Opens a repository whose `k`th disk write or sync fails, lands two edits, and moves `prod` to
+/// main@1 with request key `a`: `unknown`, `failed` or `done` as the move was answered, "" when
+/// something before it failed.
+priv fn lost_move(k: u64) -> str needs { Squeeze, std.sim.Disk, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/r")?
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 1 << 40 })
+    let opened: Option<Repo> = try Repo.open_with("/r", 1)
+    let .Some(r) = move opened else { return "" }
+    defer Repo.close(move r)
+    let landed: Option<str> = try {
+        let first = r.land(edit(r, "", "f", "1")?)?
+        r.land(edit(r, first, "f", "2")?)?
+    }
+    if landed.is_none() { return "" }
+    try { let _ = r.move_pointer("prod", "main@1", "deploy", .None, "a")?; "done" } catch {
+        Broken { kind, .. } => if kind == .NameUnknown { "unknown" } else { "failed" },
+        std.sys.IoError { .. } | Invalid { .. } | Missing { .. } | NameConflict { .. } => "failed",
+    }
+}
+
+test "a pointer move answered unknown, sent again with its key after someone else moved the pointer on, never moves it back" {
+    let unknown: u64 = 0
+    for k in 1..160 {
+        for kept in [true, false] {
+            provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+                let answer = lost_move(k)?
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
+                let log = std.sys.Fs.read("/r/log")?
+                std.sim.Disk.crash(k)
+                if kept { std.sys.Fs.write("/r/log", log)? }
+                if answer == "unknown" {
+                    unknown += 1
+                    let r = Repo.open_with("/r", 1)?
+                    defer Repo.close(move r)
+                    let held = r.pointers() == [Pointer { name: "prod", pos: 1 }]
+                    let _ = r.move_pointer("prod", "main@2", "hotfix", .None, "b")?
+                    let again: Option<Pointer> = try { .Some(r.move_pointer("prod", "main@1", "deploy", .None, "a")?) } catch { NameConflict { .. } => .None, _ => ? }
+                    assert again.is_some() == held
+                    assert r.pointer("prod")?.pos == 2 && r.pointer_moves("prod")?.len() == (if held { 2 } else { 1 })
                 }
             }
         }

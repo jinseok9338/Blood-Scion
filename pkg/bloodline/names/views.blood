@@ -16,6 +16,9 @@ pub struct TagRequest {
 pub struct MoveRequest {
     pub at: str
     pub why: str
+    /// Names this request, so sending it again after an `unknown` answer writes it at most once
+    /// even when the pointer moved since; "" for none.
+    @std.Json(omit_empty) pub key: str = ""
 }
 
 /// Who wrote a record, as the API shows it.

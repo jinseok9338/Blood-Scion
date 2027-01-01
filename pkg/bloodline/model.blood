@@ -76,6 +76,9 @@ pub struct Entry {
     @std.Json(omit_empty) pub by: Option<Provenance> = .None
     @std.Json(omit_empty) pub naming: Option<Naming> = .None
     @std.Json(omit_empty) pub enrollment: Option<Enrollment> = .None
+    /// The request key a client sent with a pointer move or a team join or leave, so the same
+    /// request sent again finds this record; "" for none.
+    @std.Json(omit_empty) pub key: str = ""
 }
 
 /// The JSON a log record is written as: without a `by` field when no one is known.

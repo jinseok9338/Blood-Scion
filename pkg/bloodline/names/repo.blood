@@ -7,7 +7,7 @@ namespace bloodline
 pub fn Repo.tag(r: Repo, name: str, rev: str, note: Option<TagNote>, by: Option<Provenance>) -> Tagged needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, NameConflict, Broken } {
     check_name(name)?
     let pos = r.state.with { mut s => position(s, rev)? }
-    if name_record(r, Recorded.Name { n: Naming.Tag { name: name.clone(), pos, note: note.clone() } }, by)? is .Some(c) { fail c }
+    if name_record(r, Recorded.Name { n: Naming.Tag { name: name.clone(), pos, note: note.clone() } }, by, "")? is .Some(c) { fail c }
     r.tag_named(name)?
 }
 
@@ -15,7 +15,7 @@ pub fn Repo.tag(r: Repo, name: str, rev: str, note: Option<TagNote>, by: Option<
 /// and the name is never given again. Deleting it again writes nothing.
 pub fn Repo.untag(r: Repo, name: str, why: str, by: Option<Provenance>) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
     check_name(name)?
-    let _ = name_record(r, Recorded.Name { n: Naming.Untag { name: name.clone(), why: why.clone() } }, by)?
+    let _ = name_record(r, Recorded.Name { n: Naming.Untag { name: name.clone(), why: why.clone() } }, by, "")?
 }
 
 /// The tag `name` as reads see the log: standing, or deleted by an admin.
@@ -29,11 +29,13 @@ pub fn Repo.tags(r: Repo) -> Vec<Tagged> { r.state.with { mut s => s.index.names
 
 /// Moves environment pointer `name` to the main position `rev` names, for `why`, written by `by`,
 /// and answers where it points. Its first move makes it; after that it moves only forward along
-/// main or back to a position it held before. A move to where it points writes nothing.
-pub fn Repo.move_pointer(r: Repo, name: str, rev: str, why: str, by: Option<Provenance>) -> Pointer needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, NameConflict, Broken } {
+/// main or back to a position it held before. A move to where it points writes nothing, and so
+/// does one sent with a request `key` (not "") whose record is in the log, wherever the pointer went since.
+pub fn Repo.move_pointer(r: Repo, name: str, rev: str, why: str, by: Option<Provenance>, key: str) -> Pointer needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, NameConflict, Broken } {
     check_name(name)?
+    check_key(key)?
     let pos = r.state.with { mut s => position(s, rev)? }
-    if name_record(r, Recorded.Name { n: Naming.Move { name: name.clone(), pos, why: why.clone() } }, by)? is .Some(c) { fail c }
+    if name_record(r, Recorded.Name { n: Naming.Move { name: name.clone(), pos, why: why.clone() } }, by, key)? is .Some(c) { fail c }
     r.pointer(name)?
 }
 

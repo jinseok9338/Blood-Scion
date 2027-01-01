@@ -11,8 +11,11 @@ pub enum Recorded {
 /// Makes change `e` to the directory, written by `by`, once the directory takes it, and returns
 /// once reads see it. One in effect already writes nothing; a conflict is refused. A failure once
 /// its record may be on disk but is not yet synced is `EnrollUnknown`: sending it again answers.
-pub fn Repo.enroll(r: Repo, e: Enrollment, by: Option<Provenance>) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, NameConflict, Broken } {
-    if name_record(r, Recorded.Enroll { e: e.clone() }, by)? is .Some(c) { fail c }
+/// `key`, when not "", names the request: the same change sent again with it writes nothing once
+/// its record is in the log, whatever changed since.
+pub fn Repo.enroll(r: Repo, e: Enrollment, by: Option<Provenance>, key: str) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, NameConflict, Broken } {
+    check_key(key)?
+    if name_record(r, Recorded.Enroll { e: e.clone() }, by, key)? is .Some(c) { fail c }
 }
 
 /// The directory as reads see the log.
@@ -41,18 +44,18 @@ pub fn Directory.held_since(x: Directory, e: Enrollment) -> u64 {
 }
 
 /// The record that makes `r`, written by `by`.
-priv fn rec_entry(r: Recorded, by: Option<Provenance>) -> Entry {
+priv fn rec_entry(r: Recorded, by: Option<Provenance>, key: str) -> Entry {
     match r {
-        Recorded.Name { n } => Entry { main: false, naming: .Some(n.clone()), by: by.clone() },
-        Recorded.Enroll { e } => Entry { main: false, enrollment: .Some(e.clone()), by: by.clone() },
+        Recorded.Name { n } => Entry { main: false, naming: .Some(n.clone()), by: by.clone(), key: key.clone() },
+        Recorded.Enroll { e } => Entry { main: false, enrollment: .Some(e.clone()), by: by.clone(), key: key.clone() },
     }
 }
 
 /// What a failure is once the record of `n` may be on disk but is not yet synced.
 priv fn rec_unknown(n: Recorded) -> Broken.Kind { if n is Recorded.Name { .. } { .NameUnknown } else { .EnrollUnknown } }
 
-priv fn rec_holds(x: Index, r: Recorded) -> bool {
-    match r { Recorded.Name { n } => x.names.holds(n), Recorded.Enroll { e } => x.directory.holds(e) }
+priv fn rec_holds(x: Index, r: Recorded, key: str) -> bool {
+    match r { Recorded.Name { n } => x.names.holds(n, key), Recorded.Enroll { e } => x.directory.holds(e, key) }
 }
 
 priv fn rec_check(x: Index, r: Recorded) fails { Invalid, Missing } {
@@ -63,6 +66,6 @@ priv fn rec_conflict(x: Index, r: Recorded) -> Option<NameConflict> {
     match r { Recorded.Name { n } => x.names.conflict(n), Recorded.Enroll { e } => x.directory.conflict(e) }
 }
 
-priv fn rec_since(x: Index, r: Recorded) -> u64 {
-    match r { Recorded.Name { n } => x.names.held_since(n), Recorded.Enroll { e } => x.directory.held_since(e) }
+priv fn rec_since(x: Index, r: Recorded, key: str) -> u64 {
+    match r { Recorded.Name { n } => x.names.held_since(n, key), Recorded.Enroll { e } => x.directory.held_since(e) }
 }

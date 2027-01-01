@@ -50,7 +50,7 @@ priv fn moves_answer(repo: bloodline.Repo, op: str, name: str) -> Vec<bloodline.
 }
 
 priv fn move_answer(repo: bloodline.Repo, name: str, m: bloodline.MoveRequest, by: Option<bloodline.Provenance>) -> bloodline.Pointer needs { std.sys.Fs, bloodline.LogStore, Audit } fails { http.Answered } {
-    repo.move_pointer(name, m.at, m.why, by) catch {
+    repo.move_pointer(name, m.at, m.why, by, m.key) catch {
         bloodline.Invalid { kind, paths } => fail answer("move_pointer", 400, bloodline.Invalid { kind, paths }.problem()),
         bloodline.Missing { kind, name: missing } => fail answer("move_pointer", 404, bloodline.Missing { kind, name: missing }.problem()),
         bloodline.NameConflict { kind, name: taken } => fail answer("move_pointer", 409, bloodline.NameConflict { kind, name: taken }.problem()),
