@@ -9,10 +9,10 @@ priv struct MirrorState {
 }
 
 @derive(Copy, Eq, Show)
-priv enum MirrorAct { Land, Reopen, Cut, Rebuild }
+priv enum MirrorAct { Land, Reopen, Cut, Rebuild, LoseTable }
 
 /// Landing the next of [[land_step]]'s four, reopening, a power cut after the last acknowledged
-/// write, and dropping every mirror file. Only a landing changes what main holds, and nothing
+/// write, dropping every mirror file, and dropping only the id table. Only a landing changes what main holds, and nothing
 /// changes any position's commit.
 @derive(Copy)
 priv struct MirrorModel {}
@@ -24,6 +24,7 @@ impl verify.Model<MirrorState, MirrorAct> for MirrorModel {
         out.push(MirrorAct.Reopen)
         out.push(MirrorAct.Cut)
         out.push(MirrorAct.Rebuild)
+        out.push(MirrorAct.LoseTable)
     }
     fn step(_m: Self, s: MirrorState, a: MirrorAct) -> Option<MirrorState> {
         .Some(MirrorState { main: if a == MirrorAct.Land { s.main + 1 } else { s.main }, agrees: true })
@@ -34,10 +35,11 @@ impl verify.Named<MirrorAct> for MirrorModel {
     fn action_name(_m: Self, a: MirrorAct) -> str { "$a" }
 }
 
-/// Drives a repository and its mirror, checkpointing every second position, through `acts` on a
-/// fresh disk, opening both again after each act but a landing, and asserts after every act and
-/// every opening that the mirror shows the model's state.
-priv fn mirror_follows(acts: [MirrorAct])
+/// Drives a repository and its mirror, checkpointing every second position and ordering the id
+/// table once `lag` bytes of records are past its mark, through `acts` on a fresh disk, opening
+/// both again after each act but a landing, and asserts after every act and every opening that the
+/// mirror shows the model's state.
+priv fn mirror_follows(acts: [MirrorAct], lag: u64)
     needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore, std.sim.Disk, std.test.Asserts }
     fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported }
 {
@@ -48,9 +50,10 @@ priv fn mirror_follows(acts: [MirrorAct])
         if at > 0 && acts[at - 1] == MirrorAct.Rebuild {
             for name in ["objects", "ids", "main", "check"] { std.sys.Fs.remove("/r/git.0.$name")? }
         }
+        if at > 0 && acts[at - 1] == MirrorAct.LoseTable { std.sys.Fs.remove("/r/git.0.ids")? }
         let r = Repo.open("/r")?
         defer Repo.close(move r)
-        let m = GitMirror.open(r, 2)?
+        let m = GitMirror.open(r, 2, lag)?
         defer GitMirror.close(move m)
         assert MirrorState { main: r.shown().upto().main, agrees: mirror_agrees(r, mut m)? } == s
         while at < acts.len() && acts[at] == MirrorAct.Land {
@@ -78,12 +81,14 @@ test "every main position keeps exactly one commit, its own, after every act fro
         for a in options {
             let acts = trace.clone()
             acts.push(a)
-            provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { mirror_follows(acts)? }
+            for lag in [1u64, GIT_TABLE_LAG] {
+                provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { mirror_follows(acts, lag)? }
+            }
         }
     }
 }
 
-test "long random runs of landings, reopens, power cuts and rebuilds keep every position's one commit" (seed: u64, mut t: std.Tape) {
+test "long random runs of landings, reopens, power cuts, rebuilds and lost id tables keep every position's one commit" (seed: u64, mut t: std.Tape) {
     let s = MirrorState { main: 0, agrees: true }
     let acts: Vec<MirrorAct> = []
     for _ in 0..16 {
@@ -93,5 +98,6 @@ test "long random runs of landings, reopens, power cuts and rebuilds keep every 
         acts.push(a)
         s = verify.Model.step(MirrorModel {}, s, a) ?? s
     }
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { mirror_follows(acts)? }
+    let lag = if t.pick(2) == 0 { 1 } else { GIT_TABLE_LAG }
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { mirror_follows(acts, lag)? }
 }

@@ -76,7 +76,7 @@ priv fn GitMirror.save(mut m: GitMirror, r: Repo) needs { std.sys.Fs } fails { s
     let log = bloodline.saved.sync_log(r.log, main)?
     let rows = m.rows.order() catch { e => { bloodline.saved.unused(bloodline.saved.tables_ordered(move log, [])); fail e } }
     let tag = if m.len() == 0 { 0 } else { std.bytes.load_u64_le(m.rows.get(m.len() - 1) catch { e => { bloodline.saved.unused(bloodline.saved.tables_ordered(move log, [move rows])); fail e } }, 40) }
-    let nodes = m.store.order(move log, [move rows])?
+    let nodes = m.store.order(m.len(), move log, [move rows])?
     errdefer bloodline.saved.written(move nodes)
     let c = MirrorCheck { saves: m.last.saves + 1, len: m.len(), end: m.store.end(), tag }
     bloodline.saved.put_roots(m.check, (c.saves % 2) * MIRROR_CHECK, mirror_check_bytes(c), c.end, nodes)?

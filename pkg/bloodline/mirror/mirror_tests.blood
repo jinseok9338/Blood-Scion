@@ -84,6 +84,54 @@ test "a reopen resumes from the newest checkpoint, and a rebuild from the log gi
     }
 }
 
+test "a checkpoint orders the id table only once the records are the lag past its mark, and an open names the records after the mark again, or all of them when the table is lost" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        let end = {
+            let m = GitMirror.open(r, 1, 1)?
+            defer GitMirror.close(move m)
+            m.advance(r, r.shown())?
+            assert m.store.named() == (m.store.end(), 4)
+            m.store.end()
+        }
+        for lost in [false, true] {
+            if lost { std.sys.Fs.remove("/r/git.0.ids")? }
+            let m = GitMirror.open(r, 1)?
+            defer GitMirror.close(move m)
+            assert m.len() == 4 && m.store.end() == end && m.store.named() == (if lost { (GIT_HEAD, 0) } else { (end, 4) })
+            assert mirrored(m)? == STEP_COMMITS.to_vec()
+            for p in 1..5u64 { assert m.position(m.commit(p)?)? == .Some(p) && m.store.get(m.tree(p)?)?.is_some() }
+        }
+    }
+}
+
+test "a mirror whose object file does not hold the commits the position table names, where the id table lacks them, starts over" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_steps(r)?
+        let at = {
+            let m = GitMirror.open(r, 1)?
+            defer GitMirror.close(move m)
+            m.advance(r, r.shown())?
+            (m.store.find(m.commit(2)?)? ?? (0, 0)).0
+        }
+        assert at >= GIT_HEAD
+        {
+            let fd = std.sys.Fs.open("/r/git.0.objects", std.sys.OpenHow.ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let _ = std.sys.Fs.write_at(fd, at, [0u8, 1, 2])?
+        }
+        let m = GitMirror.open(r, 1)?
+        defer GitMirror.close(move m)
+        assert m.len() == 0 && m.store.end() == GIT_HEAD
+        m.advance(r, r.shown())?
+        assert mirrored(m)? == STEP_COMMITS.to_vec()
+    }
+}
+
 test "a damaged checkpoint falls back to the other slot, and one that main does not back starts the mirror over" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let r = Repo.open("/r")?
