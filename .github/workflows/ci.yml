@@ -57,6 +57,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: ./scripts/check-restore.sh
+      - run: ./scripts/test-services.sh
       - env:
           BLOODLINE_PG_URL: postgres://scion:scion-pg@127.0.0.1:15432/scion?sslmode=disable
           BLOODLINE_PG_REPO: restore
