@@ -27,9 +27,9 @@ test "each route needs what its reach asks: a role on its repository, or on an o
         (.Get, "/repos", "", "", Need.Token),
         (.Get, "/orgs/{org}/roles", "acme", "", Need.Token),
         (.Get, "/llms.txt", "", "", Need.Token),
-        (.Get, "/users/{name}/tokens", "ada", "", Need.Operator),
-        (.Post, "/users/{name}/tokens", "ada", "", Need.Operator),
-        (.Delete, "/users/{name}/tokens/{id}", "ada", "0123456789abcdef", Need.Operator),
+        (.Get, "/users/{name}/tokens", "ada", "", Need.Own { user: "ada" }),
+        (.Post, "/users/{name}/tokens", "ada", "", Need.Own { user: "ada" }),
+        (.Delete, "/users/{name}/tokens/{id}", "ada", "0123456789abcdef", Need.Own { user: "ada" }),
         (.Post, "/repos", "", "", Need.Token),
         (.Delete, "/repos/{org}/{repo}", "acme", "web", Need.Operator),
         (.Post, "/users", "", "", Need.Operator),
@@ -113,10 +113,10 @@ priv fn records_by(authorization: Option<str>) -> Vec<Option<bloodline.Provenanc
 test "with tokens the draft and landing records name the token, its name and the role it wrote with, and without tokens they name no one" {
     let t = Tokens.parse(token_line("bl_alice", bloodline.Role.Land, "alice", 9_999_999_999))?
     let alice = bloodline.Provenance { actor: "alice", token_id: token_id("bl_alice"), role: "land" }
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
         assert records_by(.Some("Bearer bl_alice"))? == [.Some(alice.clone()), .Some(alice.clone())]
     }
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
         assert records_by(.None)? == [.None, .None]
     }
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem } {
@@ -127,7 +127,7 @@ test "with tokens the draft and landing records name the token, its name and the
 test "with tokens a commit is recorded under the token's name, whatever author it claims" {
     let t = Tokens.parse(token_line("bl_alice", bloodline.Role.Land, "alice", 9_999_999_999))?
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem } {
-        provide { Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } { assert author_of_commit("mallory", .Some("Bearer bl_alice"))? == "alice" }
+        provide { std.sys.Clock.Fixed, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } { assert author_of_commit("mallory", .Some("Bearer bl_alice"))? == "alice" }
         provide { Identity.Anyone, Audit.Mem } { assert author_of_commit("bob", .None)? == "bob" }
     }
 }
@@ -192,6 +192,8 @@ test "a record names a token by 16 hex that are not the tokens file's key for it
 
 /// Every user has role `r` everywhere: a token may then do what its file role allows, as before roles.
 layer Roles.Fixed(r: Option<bloodline.Role>): Roles {
+    fn issued(_hash: str) -> Option<bloodline.Issued> { .None }
+    fn token_role(_hash: str, _org: str, _repo: str, _now: u64) -> Option<bloodline.Role> { .None }
     fn holder(_name: str) -> Holder { Holder.User }
     fn role(_user: str, _org: str, _repo: str) -> Option<bloodline.Role> { r }
 }

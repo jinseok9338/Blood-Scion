@@ -61,13 +61,15 @@ test "over HTTP a token reaches only what its user's roles allow on each reposit
 
 /// Every name but `root` is a user's; users have `submit` on repository `web` and nothing anywhere else.
 priv layer Roles.OnWeb: Roles {
+    fn issued(_hash: str) -> Option<bloodline.Issued> { .None }
+    fn token_role(_hash: str, _org: str, _repo: str, _now: u64) -> Option<bloodline.Role> { .None }
     fn holder(name: str) -> Holder { if name == "root" { Holder.Nobody } else { Holder.User } }
     fn role(_user: str, _org: str, repo: str) -> Option<bloodline.Role> { if repo == "web" { .Some(.Submit) } else { .None } }
 }
 
 test "a record names the role its token acts with on the repository it writes, and the operator's records admin" {
     let t = Tokens.parse("${token_line("bl_bo", bloodline.Role.Land, "bo", 9_999_999_999)}\n${token_line("bl_root", bloodline.Role.Admin, "root", 9_999_999_999)}")?
-    provide { Roles.OnWeb, Identity.FromTokens(t) } {
+    provide { std.sys.Clock.Fixed, Roles.OnWeb, Identity.FromTokens(t) } {
         assert Identity.who(.Some("Bearer bl_bo")) is .Some(p) && p.role == ""
         provide { Identity.At("acme", "web") } {
             assert Identity.who(.Some("Bearer bl_bo")) is .Some(p) && p.actor == "bo" && p.role == "submit"

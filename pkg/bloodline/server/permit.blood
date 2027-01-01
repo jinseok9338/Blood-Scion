@@ -9,6 +9,8 @@ pub enum Need {
     Public,
     Token,
     Operator,
+    /// The operator, or a token of user `user`.
+    Own { user: str },
     Role { role: bloodline.Role, org: str, repo: str },
 }
 
@@ -33,14 +35,14 @@ priv fn host_route(path: str) -> bool {
 /// git fetches and blob batches (`POST /blobs/batch`) need `read`, deleting a tag `admin`, landing, tagging and moving a pointer
 /// `land`, and the other writes (blobs, uploads, drafts) `submit`. Reading the server's own
 /// routes, and making a repository (which [[make_answer]] then decides), need a token, but a
-/// user's tokens, read or changed, the operator; giving or
+/// user's tokens, read or changed, the operator or a token of that user; giving or
 /// taking roles needs `admin` where they are given; every other write of them the operator.
 pub fn need_of(method: http.Method, pattern: str, p0: str, p1: str) -> Need {
     let path = repo_route(pattern)
     if pattern == "/health" { return Need.Public }
     let reads = method == http.Method.Get || method == http.Method.Head || path == "/git-upload-pack" || path == "/blobs/batch"
     if host_route(path) {
-        if path.starts_with("/users/{name}/tokens") { return Need.Operator }
+        if path.starts_with("/users/{name}/tokens") { return Need.Own { user: p0.clone() } }
         if reads || path == "/repos" { return Need.Token }
         if path.starts_with("/orgs/{org}/repos/{repo}/roles/") { return Need.Role { role: .Admin, org: p0.clone(), repo: p1.clone() } }
         if path.starts_with("/orgs/{org}/roles/") { return Need.Role { role: .Admin, org: p0.clone(), repo: "" } }
@@ -61,7 +63,7 @@ pub fn decide(name: str, cap: bloodline.Role, holder: Holder, need: Need, role: 
     match need {
         Need.Public => Access.Public,
         Need.Token => Access.Allowed { permit: Permit { actor: name.clone(), role: if operator { .Some(cap) } else { .None } } },
-        Need.Operator => if operator { Access.Allowed { permit: Permit { actor: name.clone(), role: .Some(cap) } } } else { Access.Forbidden { name: name.clone(), need: need.clone() } },
+        Need.Operator | Need.Own { .. } => if operator { Access.Allowed { permit: Permit { actor: name.clone(), role: .Some(cap) } } } else { Access.Forbidden { name: name.clone(), need: need.clone() } },
         Need.Role { role: wanted, org, repo } => {
             let has: Option<bloodline.Role> = if operator { .Some(cap) } else { bloodline.lower(.Some(cap), role) }
             if bloodline.allows(has, wanted) { Access.Allowed { permit: Permit { actor: name.clone(), role: has, org: org.clone(), repo: repo.clone() } } } else { Access.Forbidden { name: name.clone(), need: need.clone() } }
@@ -74,8 +76,26 @@ pub fn decide(name: str, cap: bloodline.Role, holder: Holder, need: Need, role: 
 @derive(Copy, Eq, Show)
 pub enum Holder { User, Nobody }
 
-/// The role a user has on a repository, for the [[Gate]].
+/// What an issued token `t` may do where `need` is asked at `now` (unix seconds), acting with
+/// `has` there ([[bloodline.Directory.token_role]]): 401 once withdrawn or expired; routes any
+/// token may call, its own user's token routes, and routes needing a role `has` allows.
+pub fn decide_issued(t: bloodline.Issued, need: Need, now: u64, has: Option<bloodline.Role>) -> Access {
+    if !t.live(now) { return Access.Unauthenticated }
+    match need {
+        Need.Public => Access.Public,
+        Need.Token => Access.Allowed { permit: Permit { actor: t.user.clone() } },
+        Need.Own { user } => if user == t.user { Access.Allowed { permit: Permit { actor: t.user.clone() } } } else { Access.Forbidden { name: t.user.clone(), need: need.clone() } },
+        Need.Operator => Access.Forbidden { name: t.user.clone(), need: need.clone() },
+        Need.Role { role: wanted, org, repo } => if bloodline.allows(has, wanted) { Access.Allowed { permit: Permit { actor: t.user.clone(), role: has, org: org.clone(), repo: repo.clone() } } } else { Access.Forbidden { name: t.user.clone(), need: need.clone() } },
+    }
+}
+
+/// The role a user has on a repository, and the tokens the server issued, for the [[Gate]].
 pub shareable service Roles {
+    /// The token whose secret hashes to `hash`, withdrawn or not.
+    fn issued(hash: str) -> Option<bloodline.Issued>
+    /// What that token may do on `org/repo`, or every repository of `org` when `repo` is "", at `now`.
+    fn token_role(hash: str, org: str, repo: str, now: u64) -> Option<bloodline.Role>
     /// Whom `name` names.
     fn holder(name: str) -> Holder
     /// The role user `user` has on repository `org/repo`, or on every repository of `org` when
@@ -86,6 +106,8 @@ pub shareable service Roles {
 /// The roles of the directory the [[Repos]] keep.
 pub layer Roles.Kept: Roles needs { Repos } {
     fn holder(name: str) -> Holder { if Repos.has_user(name) { Holder.User } else { Holder.Nobody } }
+    fn issued(hash: str) -> Option<bloodline.Issued> { Repos.issued(hash) }
+    fn token_role(hash: str, org: str, repo: str, now: u64) -> Option<bloodline.Role> { Repos.token_role(hash, org, repo, now) }
     fn role(user: str, org: str, repo: str) -> Option<bloodline.Role> {
         if !bloodline.hosts.is_part(org) || !(repo.is_empty() || bloodline.hosts.is_part(repo)) { return .None }
         Repos.role(user, org, repo)
@@ -97,7 +119,8 @@ pub fn needed(need: Need) -> str {
     match need {
         Need.Public => "nothing",
         Need.Token => "a token",
-        Need.Operator => "an admin token",
+        Need.Operator => "the operator's token",
+        Need.Own { user } => "a token of $user, or the operator's",
         Need.Role { role, org, repo } => if repo.is_empty() { "${role.word()} on every repository of $org" } else { "${role.word()} on $org/$repo" },
     }
 }

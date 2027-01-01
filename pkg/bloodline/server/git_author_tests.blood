@@ -23,7 +23,7 @@ test "an admin token keeps the git author of a changeset with a git origin and i
         ("bl_alice", .None, "alice", "alice"),
     ]
     for (token, git, author, actor) in cases {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
+        provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
             let (got, by) = recorded("Ann <ann@example.com>", git, .Some("Bearer $token"))?
             assert got == author && by == .Some(bloodline.Provenance { actor: actor.clone(), token_id: token_id(token), role: if token == "bl_imp" { "admin" } else { "land" } })
         }
@@ -32,7 +32,7 @@ test "an admin token keeps the git author of a changeset with a git origin and i
 
 test "only an admin token keeps git authors: a write or read token, or a server without tokens, does not" {
     let t = Tokens.parse("${token_line("bl_imp", bloodline.Role.Admin, "importer", 2000)}\n${token_line("bl_w", bloodline.Role.Land, "w", 2000)}\n${token_line("bl_r", bloodline.Role.Read, "r", 2000)}")?
-    provide { Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t) } {
+    provide { std.sys.Clock.Fixed, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t) } {
         assert Identity.imports(.Some("Bearer bl_imp")) && !Identity.imports(.Some("Bearer bl_w")) && !Identity.imports(.Some("Bearer bl_r"))
         assert !Identity.imports(.Some("Bearer bl_other")) && !Identity.imports(.None)
     }
