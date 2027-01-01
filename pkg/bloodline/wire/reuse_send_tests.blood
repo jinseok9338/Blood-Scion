@@ -42,7 +42,7 @@ priv fn served(b: [u8]) -> Option<(Vec<str>, u64)> fails { bloodline.git.Refused
     .Some((ids, deltas))
 }
 
-test "a fetch that takes deltas gets the export's stored packs as they are and fresh objects after, each object once" {
+test "a fetch that takes deltas gets the export's stored packs as they are and fresh objects after, each object once, though a directory returns to a tree a pack holds" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
@@ -58,14 +58,15 @@ test "a fetch that takes deltas gets the export's stored packs as they are and f
         let _ = r.export_git(mut m, r.git_packs())?
         sent_five(r)?
         land_sent(r, [("doc/big.txt", versions[0].clone()), ("doc/new.txt", versions[1].clone())])?
+        land_sent(r, [("doc/big.txt", versions[2].clone()), ("doc/new.txt", "")])?
         r.mirror_all(mut m)?
         let cases: Vec<(u64, bool, bool)> = [(0, false, false), (0, true, true), (3, true, false), (5, true, false)]
         for (from, ofs, reused) in cases {
-            let s = r.pack_send(m, FetchPlan { to: 9, sends: .Since { from } }, [], std.bytes.of_str("000dpackfile\n"), ofs)?
+            let s = r.pack_send(m, FetchPlan { to: 10, sends: .Since { from } }, [], std.bytes.of_str("000dpackfile\n"), ofs)?
             let out = std.bytes.Bytes.new()
             while !r.send_step(mut s, mut out)? {}
             let .Some((ids, deltas)) = served(out.view_of())? else { assert false; continue }
-            let reach = sent_reach(m, from + 1, 9)?
+            let reach = sent_reach(m, from + 1, 10)?
             let had = sent_reach(m, 1, from)?
             for id in ids { assert reach.contains(id) }
             for id in reach.items_view() { assert ids.contains(id) || had.contains(id) }

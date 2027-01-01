@@ -1,0 +1,86 @@
+namespace bloodline
+
+/// Lands nested directories, then returns one to its older bytes and adds another that is the
+/// same as one there, so the mirror stores two records of a tree and reads each through places.
+priv fn land_nested(r: Repo) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken } {
+    let steps: Vec<Vec<(str, str)>> = [
+        [("a/b/c/f1", "1\n"), ("a/b/c/f2", "2\n"), ("a/x", "x\n"), ("top", "t\n")],
+        [("a/b/c/f1", "1 again\n")],
+        [("a/b/c/f1", "1\n")],
+        [("copy/c/f1", "1\n"), ("copy/c/f2", "2\n")],
+    ]
+    for i in 0..steps.len() {
+        let changes = [Change { path: p.clone(), blob: r.put_blob(std.bytes.of_str(t), "")? } for (p, t) in steps[i]]
+        let _ = r.land(r.commit(Changeset { parent: r.head(), author: "Ann <ann@example.com>", message: "nested $i\n", time: 1700000000 + i, changes })?)?
+    }
+}
+
+/// [[land_nested]] mirrored whole by an older version of the mirror; the run opens it, which starts
+/// the mirror over, and derives it again with a checkpoint after each position. A reboot must find
+/// a mirror that holds a prefix of `want`, the commits derived without a cut, whose every tree
+/// reads back through the places its parents keep, and that derives the rest.
+priv layer UpgradeSweep(want: Vec<str>): std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
+    fn setup() fails { std.sys.IoError } {
+        try {
+            std.sys.Fs.make_dir_all("/r")?
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            land_nested(r)?
+            let m = GitMirror.open(r)?
+            defer GitMirror.close(move m)
+            m.advance(r, r.shown())?
+        } catch {
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            _ => ?,
+        }
+        as_format(2)?
+    }
+    fn run() fails { std.sys.IoError } {
+        try {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let m = GitMirror.open(r, 1)?
+            defer GitMirror.close(move m)
+            m.advance(r, r.shown())?
+        } catch {
+            Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            _ => ?,
+        }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        try {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let m = GitMirror.open(r, 1)?
+            defer GitMirror.close(move m)
+            let n = r.shown().upto().main
+            if m.len() > n || mirrored(m)? != want[0..m.len()].to_vec() { return false }
+            m.advance(r, r.shown())?
+            if mirrored(m)? != want[0..n].to_vec() { return false }
+            for p in 1..n + 1 { let _ = trees_through(m, m.top(p)?)? }
+            true
+        } catch {
+            Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => false,
+            _ => ?,
+        }
+    }
+}
+
+test "a power cut at any disk operation while a mirror an older version wrote is derived again, with directories that return to older trees and repeat others, leaves a mirror that derives the same commits and reads every tree through its places" {
+    let want = provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        land_nested(r)?
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        m.advance(r, r.shown())?
+        assert trees_through(m, m.top(3)?)? == 4 && trees_through(m, m.top(4)?)? == 6
+        mirrored(m)?
+    }
+    assert want.len() == 4
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, UpgradeSweep(want) } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.edges > 10
+        assert s.passed()
+    }
+}

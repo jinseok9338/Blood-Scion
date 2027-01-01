@@ -104,10 +104,12 @@ test "places_fit holds only for one place per entry, inside the store and before
     assert places_fit([], [], GIT_HEAD)
 }
 
-test "places_before and starts_within hold only for places inside the store" {
+test "places_before, starts_within and rise_strictly hold only for places inside the store and places that rise" {
     let cases: Vec<(Vec<u64>, u64, bool)> = [([], GIT_HEAD, true), ([GIT_HEAD, 90], 91, true), ([GIT_HEAD - 1], 91, false), ([91], 91, false), ([GIT_HEAD, 200], 91, false)]
     for (places, end, want) in cases { assert places_before(places, end) == want }
     let tree = bloodline.git.Oid.of(.Tree, [])
     let within: Vec<(Option<GitAt>, u64, bool)> = [(.None, GIT_HEAD, true), (.Some(GitAt { id: tree, at: GIT_HEAD }), GIT_HEAD + 1, true), (.Some(GitAt { id: tree, at: GIT_HEAD }), GIT_HEAD, false), (.Some(GitAt { id: tree, at: GIT_HEAD - 1 }), 99, false)]
     for (t, end, want) in within { assert starts_within(t, end) == want }
+    let rising: Vec<(Vec<u64>, bool)> = [([], true), ([5], true), ([1, 2, 9], true), ([1, 1], false), ([3, 2], false)]
+    for (xs, want) in rising { assert rise_strictly(xs) == want }
 }

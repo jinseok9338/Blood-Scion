@@ -6,7 +6,7 @@ namespace bloodline
 /// 40 files, `src` and the root. Measured at 290,489 and 290,507 once every path exists, with each
 /// directory's trees stored as deltas: rebuilding a directory's tree goes through up to
 /// [[GIT_CHAIN]] deltas and writing the next one computes a delta (213,753 and 213,789 whole).
-/// With each tree keeping its directories' places (format 3): 305,085 and 296,399.
+/// With each tree keeping its directories' places (format 3): 304,776 and 297,494.
 priv const MIRROR_HEAP_PER_POSITION: u64 = 363_000
 
 /// Lands `n` changesets from number `from` on as [[land_window]] does, then mirrors them, and

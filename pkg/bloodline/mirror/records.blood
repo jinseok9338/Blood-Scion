@@ -203,38 +203,51 @@ pub fn GitStore.end_of(g: GitStore, id: bloodline.git.Oid) -> Option<u64> needs 
     .Some(at + GIT_RECORD + std.bytes.load_u32_le(head, 21).to_u64())
 }
 
-/// The records of `fd` ([[GitReader.open]]) from `at` up to `end`, both where a record starts:
-/// each object's kind, id and body, stopping after about `want` bytes but never before one, and
-/// where the next one starts.
-pub fn GitReader.records(r: GitReader, fd: std.os.Fd, at: u64, end: u64, want: u64) -> (Vec<(bloodline.git.Kind, bloodline.git.Oid, Vec<u8>)>, u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires GIT_HEAD <= at && at < end && end <= r.end() ensures { x => x.1 > at && x.1 <= end && !x.0.is_empty() } {
+/// The records of `fd` ([[GitReader.open]]) from `at` up to `end`, both where a record starts,
+/// but those starting at `skip`: each object's kind, id and body, stopping after about `want`
+/// bytes, and where the next one starts.
+pub fn GitReader.records(r: GitReader, fd: std.os.Fd, at: u64, end: u64, want: u64, skip: [u64]) -> (Vec<(bloodline.git.Kind, bloodline.git.Oid, Vec<u8>)>, u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires GIT_HEAD <= at && at < end && end <= r.end() && rise_strictly(skip) ensures { x => x.1 > at && x.1 <= end } {
     let out: Vec<(bloodline.git.Kind, bloodline.git.Oid, Vec<u8>)> = []
     let next = at
+    let s: u64 = 0
     let buf = std.sys.Fs.read_exact_at(fd, at, std.num.min(SCAN_CHUNK, end - at))?
-    while next < end && (out.is_empty() || next - at < want) {
+    while next < end && (next == at || next - at < want) {
         let (k, id, len) = record_head(fd, buf, at, next)?
         if next + GIT_RECORD + len > end { fail Broken { kind: .CorruptDerived, at: next, detail: "git object ${id.hex()}" } }
-        out.push((k, id, record_at(fd, [], r.end, next, id)?.1))
+        while s < skip.len() && skip[s] < next { s += 1 }
+        if s == skip.len() || skip[s] != next { out.push((k, id, record_at(fd, [], r.end, next, id)?.1)) }
         next += GIT_RECORD + len
     }
     (out, next)
 }
 
-/// How many records lie from `at` up to `end`, both where a record starts.
-pub fn GitStore.count_records(g: GitStore, at: u64, end: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires GIT_HEAD <= at && at <= end && end <= g.end() && g.settled() {
+/// Whether `xs` rise strictly.
+pub fn rise_strictly(xs: [u64]) -> bool {
+    for i in 1..xs.len() { if xs[i - 1] >= xs[i] { return false } }
+    true
+}
+
+/// How many records lie from `at` up to `end`, both where a record starts, and where each one
+/// starts that holds a tree a record before it there or a pack of `packs` holds: a pack sends
+/// each object once.
+pub fn GitStore.count_records(g: GitStore, at: u64, end: u64, packs: [StoredPack]) -> (u64, Vec<u64>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires GIT_HEAD <= at && at <= end && end <= g.end() && g.settled() ensures { c => c.1.len() <= c.0 && rise_strictly(c.1) } {
     let n: u64 = 0
+    let seen: Set<bloodline.git.Oid> = Set.new()
+    let again: Vec<u64> = []
     let next = at
     while next < end {
         let start = next
         let buf = std.sys.Fs.read_exact_at(g.fd, start, std.num.min(SCAN_CHUNK, end - start))?
         while next < end && next - start + GIT_RECORD <= buf.len() {
-            let (_, _, len) = record_head(g.fd, buf, start, next)?
+            let (k, id, len) = record_head(g.fd, buf, start, next)?
+            if k == .Tree && (!seen.insert(id) || packs_hold(packs, id)?) { again.push(next) }
             next += GIT_RECORD + len
             n += 1
         }
         if next == start { fail Broken { kind: .CorruptDerived, at: start, detail: "git objects end inside a record" } }
     }
     if next != end { fail Broken { kind: .CorruptDerived, at: end, detail: "git objects end inside a record" } }
-    n
+    (n, again)
 }
 
 /// The kind, id and stored length of the record at `next`, read from `buf`, which holds `fd`
