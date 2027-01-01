@@ -150,6 +150,7 @@ priv fn every_version_reads() -> bool needs { std.sys.Fs, std.sys.Random, BlobSt
     true
 }
 
+@tag("slow")
 test "a power cut at any disk operation of a repack leaves every version readable" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, RepackSweep } {
         let s = std.sim.sim_fs_cut_sweep()?

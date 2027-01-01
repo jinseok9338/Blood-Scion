@@ -51,6 +51,7 @@ priv fn same_answers(mut d: Derived, r: Ref, j: u64, paths: [str]) -> bool needs
     true
 }
 
+@tag("slow")
 test "the derived tree reads the same as the index at every root, across reopens" (seed: u64, mut t: std.Tape) {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/d")?

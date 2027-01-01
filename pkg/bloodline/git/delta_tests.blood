@@ -98,6 +98,7 @@ test "a delta entry head is the delta length then the distance back as git write
     for b in [[0x30u8].to_vec(), [0x60], [0xe0, 0x01], [0x60, 0x80]] { assert delta_head(b).is_none() }
 }
 
+@tag("slow")
 test "a random edit of a random base is rebuilt byte for byte by its delta" (seed: u64, mut t: std.Tape) {
     for _ in 0..40 {
         let base = t.bytes(4096)

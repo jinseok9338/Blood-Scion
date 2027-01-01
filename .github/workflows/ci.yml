@@ -9,22 +9,49 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  test:
+    name: test (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: fast
+            select: --skip-tag slow
+          - part: slow
+            select: --tag slow
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: ./scripts/test-services.sh
+      - env:
+          BLOOD_TEST_TIMEOUT_MS: 90000
+        run: blood test ${{ matrix.select }} --slowest 10
+
+  scripts:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check
-      - run: ./scripts/test-services.sh
-      - env:
-          BLOOD_TEST_TIMEOUT_MS: 90000
-        run: blood test --slowest 10
       - run: ./scripts/check-contracts.sh
       - run: ./scripts/check-comments.sh
       - run: ./scripts/check-size.sh
       - run: ./scripts/check-held.sh
       - run: ./scripts/check-proofs.sh
+
+  resources:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: ./scripts/check-resources.sh
+
+  git:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: ./scripts/check-restore.sh
       - env:
           BLOODLINE_PG_URL: postgres://scion:scion-pg@127.0.0.1:15432/scion?sslmode=disable
@@ -35,6 +62,17 @@ jobs:
           BLOODLINE_S3_SECRET_KEY: scion-secret
         run: ./scripts/check-restore.sh
       - run: ./scripts/check-git-conformance.sh
+
+  check:
+    if: always()
+    needs: [test, scripts, resources, git]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
 
   release:
     if: github.event_name == 'push'

@@ -167,6 +167,7 @@ impl verify.Sut<BState, BAct> for BlobSut {
     fn observe(sut: Self) -> BState { sut.seen.clone() }
 }
 
+@tag("slow")
 test "blobs put, written and waited on later, marked, reopened and repacked in any order are found by reads only once a sync covers them, every reachable step" {
     let sp = verify.spec<BlobModel, BState, BAct>(BlobModel {})
     let space = sp.explore(.{ name: "blobs" })

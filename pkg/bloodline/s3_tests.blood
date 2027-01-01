@@ -63,6 +63,7 @@ priv fn noise(len: u64, seed: u64) -> Vec<u8> {
     out
 }
 
+@tag("slow")
 test "a record longer than one part goes up in parts and reads back after the local pack is lost" {
     let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
