@@ -53,6 +53,12 @@ pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Sq
     }
     fn guide() -> http.Response { http.Response.text(200, llms_txt()) }
     fn repository(org: str, repo: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response { repo_answer(root, org, repo, quotas, mut r) }
+    fn audit(actor: Option<str>, behalf: Option<str>, repo: Option<str>, since: Option<u64>, until: Option<u64>, after: Option<str>, limit: Option<u64>, authorization: Option<str>) -> Vec<bloodline.AuditLine> fails { http.Answered } {
+        audit_answer(AuditQuery { actor: (actor ?? "").clone(), behalf: (behalf ?? "").clone(), repo: (repo ?? "").clone(), since: since ?? 0, until: until ?? 0 }, (after ?? "").clone(), limit ?? bloodline.AUDIT_PAGE, authorization)?
+    }
+    fn audit_export(actor: Option<str>, behalf: Option<str>, repo: Option<str>, since: Option<u64>, until: Option<u64>, authorization: Option<str>) -> http.Response fails { http.Answered } {
+        export_answer(AuditQuery { actor: (actor ?? "").clone(), behalf: (behalf ?? "").clone(), repo: (repo ?? "").clone(), since: since ?? 0, until: until ?? 0 }, authorization)?
+    }
     fn quota(name: str, authorization: Option<str>) -> bloodline.QuotaLine fails { http.Answered } { quota_answer(quotas, name, authorization)? }
 }
 

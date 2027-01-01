@@ -22,6 +22,8 @@ pub shareable service Repos {
     fn delete(n: bloodline.RepoName, by: Option<bloodline.Provenance>, p: bloodline.permit.Permit) fails { std.sys.IoError, bloodline.Missing, bloodline.Broken, bloodline.Forbidden }
     /// The root's users, orgs and teams, as reads see its directory's log.
     fn directory() -> bloodline.Directory
+    /// Up to `limit` records of the directory's log from offset `from` on ([[bloodline.Repo.records_from]]).
+    fn directory_records(from: u64, limit: u64) -> Vec<bloodline.Logged> fails { std.sys.IoError, bloodline.Broken, bloodline.BadCursor }
     /// Whether a user named `name` is on record, disabled or not, once its record is written.
     fn has_user(name: str) -> bool
     /// The user agent `name` acts for, or "" for no agent ([[bloodline.Repo.owner_of]]).
@@ -57,6 +59,7 @@ pub layer Repos.On(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>): 
         delete_kept(h, people, kept, admin, n, by)?
     }
     fn directory() -> bloodline.Directory { people.directory() }
+    fn directory_records(from: u64, limit: u64) -> Vec<bloodline.Logged> fails { std.sys.IoError, bloodline.Broken, bloodline.BadCursor } { people.records_from(from, std.num.max(limit, 1))? }
     fn has_user(name: str) -> bool { people.has_user(name) }
     fn owner_of(name: str) -> str { people.owner_of(name) }
     fn issued(hash: str) -> Option<bloodline.Issued> { people.issued(hash) }

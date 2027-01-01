@@ -202,6 +202,21 @@ pub enum Command {
         @cli.Command(help: "Bytes uploaded a day; 0 for the default, 2 GiB", default: "0")
         bytes: u64,
     },
+    /// Prints a server's audit trail, a line per recorded change: filter by --actor, --behalf (whom an agent acted for), --repo (org/repo or directory), --since and --until (unix seconds).
+    Audit {
+        @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
+        server: str,
+        @cli.Command(help: "Only changes by this user or agent", default: "")
+        actor: str,
+        @cli.Command(help: "Only changes agents made for this user", default: "")
+        behalf: str,
+        @cli.Command(help: "Only this repository, org/repo, or directory", default: "")
+        repo: str,
+        @cli.Command(help: "Only changes at or after this time, unix seconds", default: "0")
+        since: u64,
+        @cli.Command(help: "Only changes at or before this time, unix seconds", default: "0")
+        until: u64,
+    },
     /// Lists main's changesets, newest first, optionally only those touching one path.
     Log {
         @cli.Command(positional: true, help: "Only changes to this path", default: "")

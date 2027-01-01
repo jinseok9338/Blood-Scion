@@ -209,6 +209,22 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn quota(name: str, authorization: Option<str>) -> QuotaLine fails { http.Answered }
 
+    /// The audit trail: every recorded change of the repositories' logs, by repository name, then
+    /// the directory's (`repo` "directory"), oldest first in each, that matches: `actor`,
+    /// `behalf` (whom an agent acted for), `repo` (`org/repo` or `directory`), `since` and `until`
+    /// (unix seconds, a record's server time; records from before the server kept time have 0).
+    /// At most `limit` (1 to 1000, 1000 when left out); for more, send `after` as the last line's
+    /// `repo@at`. The operator reads all; `admin` on an org reads its repositories when `repo` names one.
+    @http.get(path: "/audit", max_body: 0, body_plan: .Worker)
+    @http.headers(authorization: "Authorization")
+    fn audit(actor: Option<str>, behalf: Option<str>, repo: Option<str>, since: Option<u64>, until: Option<u64>, after: Option<str>, limit: Option<u64>, authorization: Option<str>) -> Vec<AuditLine> fails { http.Answered }
+
+    /// The whole trail matching the same filters as `GET /audit`, as JSON lines (one `AuditLine`
+    /// each), for the operator, or an org admin with `repo` naming one of its repositories.
+    @http.get(path: "/audit.jsonl", max_body: 0, body_plan: .Worker)
+    @http.headers(authorization: "Authorization")
+    fn audit_export(actor: Option<str>, behalf: Option<str>, repo: Option<str>, since: Option<u64>, until: Option<u64>, authorization: Option<str>) -> http.Response fails { http.Answered }
+
     /// The roles given on the repositories of org or user `org`: those on all of them first, then
     /// by repository and grantee. 404 when no org or user has the name.
     @http.get(path: "/orgs/{org}/roles", max_body: 0)

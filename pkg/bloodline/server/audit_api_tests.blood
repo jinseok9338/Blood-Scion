@@ -1,0 +1,66 @@
+namespace bloodline.server
+
+/// `req` sent through the gate with token `secret`.
+priv fn trail_as(req: http.TestReq, secret: str) -> http.TestRes needs { http.App, http.HeadGate } { http.call_gated(req.clone().header("authorization", "Bearer $secret"), http.Config {}) }
+
+/// The trail `path` answers to `secret`, as `kind what actor behalf` lines.
+priv fn trail(path: str, secret: str) -> Vec<str> needs { http.App, http.HeadGate } fails { std.Malformed, std.json.Bad } {
+    let got = std.json.decode<Vec<bloodline.AuditLine>>(std.bytes.to_str(trail_as(http.TestReq.get(path), secret).body)?)?
+    ["${l.repo} ${l.kind} ${l.actor} ${l.on_behalf_of}" for l in got]
+}
+
+test "over HTTP the audit trail finds users' and agents' writes by actor, owner, repository and time, pages through each once, and is the operator's or an org admin's" {
+    let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s", false), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+            let op = bloodline.permit.operator("root")
+            for n in ["web", "api"] { Repos.make(bloodline.RepoName { org: "acme", name: n.clone() }, .None, op)? }
+            for e in [bloodline.Enrollment.User { name: "bo", display: "" }, .User { name: "ada", display: "" }, .Grant { to: .User { name: "bo" }, org: "acme", repo: "", role: .Land }, .Grant { to: .User { name: "ada" }, org: "acme", repo: "", role: .Admin }, .Agent { name: "bot", owner: "bo", display: "", lands_per_hour: 9, bytes_per_day: 9999 }] { Repos.enroll(e, .None, "", op)? }
+            for u in ["bo", "ada", "bot"] { Repos.enroll(.Issue { id: token_id("bl_$u"), hash: token_hash("bl_$u"), user: u.clone(), expires: 9_999_999_999, scopes: [bloodline.Scope { org: "acme", role: .Admin }] }, .None, "", op)? }
+            for (who, repo) in [("bo", "web"), ("bot", "api")] {
+                let blob = std.bytes.to_str(trail_as(http.TestReq.put("/r/acme/$repo/blobs").body_text(who), "bl_$who").body)?.trim_matches("\"")
+                let c = bloodline.Changeset { parent: "", author: who.clone(), message: "m", time: 1, changes: [bloodline.Change { path: "f", blob: blob.clone() }] }
+                assert trail_as(http.TestReq.post("/r/acme/$repo/changesets").json(c), "bl_$who").status == 201
+            }
+            assert trail("/audit?actor=bo", "bl_root")? == ["acme/web AuditKind.Draft bo "]
+            assert trail("/audit?behalf=bo", "bl_root")? == ["acme/api AuditKind.Draft bot bo"]
+            assert trail("/audit?repo=acme/api", "bl_ada")? == ["acme/api AuditKind.Draft bot bo"]
+            let now = wall_secs()
+            assert trail("/audit?since=${now + 1}", "bl_root")?.is_empty() && trail("/audit?until=$now&actor=bot", "bl_root")?.len() == 1
+            let all = trail("/audit", "bl_root")?
+            assert all.len() >= 10 && all[all.len() - 1].starts_with("directory ")
+            let paged: Vec<str> = []
+            let after = ""
+            loop {
+                let got = std.json.decode<Vec<bloodline.AuditLine>>(std.bytes.to_str(trail_as(http.TestReq.get("/audit?limit=3${if after.is_empty() { "" } else { "&after=$after" }}"), "bl_root").body)?)?
+                if got.is_empty() { break }
+                for l in got { paged.push("${l.repo} ${l.kind} ${l.actor} ${l.on_behalf_of}") }
+                after = "${got[got.len() - 1].repo}@${got[got.len() - 1].at}"
+            }
+            assert paged == all
+            let jsonl = std.bytes.to_str(trail_as(http.TestReq.get("/audit.jsonl"), "bl_root").body)?
+            let exported: Vec<str> = []
+            for line in jsonl.split("\n") { if !line.is_empty() { let l = std.json.decode<bloodline.AuditLine>(line)?; exported.push("${l.repo} ${l.kind} ${l.actor} ${l.on_behalf_of}") } }
+            assert exported == all && trail_as(http.TestReq.get("/audit.jsonl"), "bl_bo").status == 403
+            for (path, who, want) in [("/audit", "bl_ada", 403u16), ("/audit?repo=acme/web", "bl_bo", 403), ("/audit?limit=0", "bl_root", 400), ("/audit?after=nope", "bl_root", 400), ("/audit?after=acme/web@3", "bl_root", 400)] {
+                assert trail_as(http.TestReq.get(path), who).status == want
+            }
+        }
+    }
+}
+
+test "a trail query matches a line by actor, owner and time, each left open when empty" {
+    let l = bloodline.AuditLine { repo: "acme/web", at: 0, time: 100, kind: .Land, what: "x", actor: "bot", on_behalf_of: "bo" }
+    for (q, want) in [
+        (AuditQuery {}, true),
+        (AuditQuery { actor: "bot" }, true),
+        (AuditQuery { actor: "bo" }, false),
+        (AuditQuery { behalf: "bo" }, true),
+        (AuditQuery { behalf: "ada" }, false),
+        (AuditQuery { since: 100, until: 100 }, true),
+        (AuditQuery { since: 101 }, false),
+        (AuditQuery { until: 99 }, false),
+    ] { assert q.matches(l) == want }
+}
