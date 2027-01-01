@@ -2,7 +2,8 @@
 namespace bloodline
 
 /// Whether `e` is in effect already, so writing it changes nothing: a principal made the same
-/// way, a member already in the team, one not in it leaving, a disabled one disabled again.
+/// way, a member already in the team, one not in it leaving, a disabled one disabled again, a
+/// role given already, one not given taken away.
 pub fn Directory.holds(x: Directory, e: Enrollment) -> bool {
     match e {
         Enrollment.User { name, display } => x.user(name) is .Some(u) && u.display == display,
@@ -11,12 +12,16 @@ pub fn Directory.holds(x: Directory, e: Enrollment) -> bool {
         Enrollment.Join { org, team, user } => x.team(org, team) is .Some(t) && t.members.contains(user),
         Enrollment.Leave { org, team, user } => x.team(org, team) is .Some(t) && !t.members.contains(user),
         Enrollment.Disable { who, .. } => x.is_disabled(who),
+        Enrollment.Grant { to, org, repo, role } => x.granted(to, org, repo) is .Some(g) && g.role == role,
+        Enrollment.Revoke { to, org, repo } => x.granted(to, org, repo) is .None,
     }
 }
 
 /// Whether `e` is well formed and names only what the directory holds: valid names, a display
 /// name that [[is_name]] takes or none, a reason, an org for a team, a parent team, a team and
-/// user to join or leave, and whom to disable.
+/// user to join or leave, whom to disable, and a user or a team of the org to give a role to or
+/// take it from, on a repository of an org or of a user, named like one part of a repository
+/// name, or on all of them.
 pub fn Directory.check(x: Directory, e: Enrollment) fails { Invalid, Missing } {
     match e {
         Enrollment.User { name, display } | Enrollment.Org { name, display } => {
@@ -38,7 +43,20 @@ pub fn Directory.check(x: Directory, e: Enrollment) fails { Invalid, Missing } {
             check_why(why)?
             check_who(x, who)?
         },
+        Enrollment.Grant { to, org, repo, .. } | Enrollment.Revoke { to, org, repo } => check_grantee(x, to, org, repo)?,
     }
+}
+
+priv fn check_grantee(x: Directory, to: Principal, org: str, repo: str) fails { Invalid, Missing } {
+    check_part(org)?
+    if !repo.is_empty() && !bloodline.hosts.is_part(repo) { fail Invalid { kind: .BadRepoName, paths: [repo.clone()] } }
+    match to {
+        Principal.Org { name } => fail Invalid { kind: .BadPrincipal, paths: [name.clone()] },
+        Principal.Team { org: of, name } => { if of != org { fail Invalid { kind: .BadPrincipal, paths: [team_key(of, name)] } } },
+        Principal.User { .. } => {},
+    }
+    if x.org(org) is .None && x.user(org) is .None { fail Missing { kind: .Org, name: org.clone() } }
+    check_who(x, to)?
 }
 
 priv fn check_who(x: Directory, who: Principal) fails { Invalid, Missing } {
@@ -61,8 +79,8 @@ priv fn check_who(x: Directory, who: Principal) fails { Invalid, Missing } {
 
 /// Why `e`, which [[Directory.holds]] does not, may not be made: a user or org name taken by
 /// either, a team name taken in its org, or a disabled org, parent team, team or user asked to
-/// take a new team or member. Leaving and disabling are never refused so.
-pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> ensures { c => c is .None || !(e is Enrollment.Leave { .. } || e is Enrollment.Disable { .. }) } {
+/// take a new team, member or role. Leaving, disabling and taking a role away are never refused so.
+pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> ensures { c => c is .None || !(e is Enrollment.Leave { .. } || e is Enrollment.Disable { .. } || e is Enrollment.Revoke { .. }) } {
     match e {
         Enrollment.User { name, .. } | Enrollment.Org { name, .. } => if x.user(name) is .Some(_) || x.org(name) is .Some(_) { .Some(NameConflict { kind: .PrincipalTaken, name: name.clone() }) } else { .None },
         Enrollment.Team { org, name, parent, .. } => {
@@ -77,7 +95,12 @@ pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> e
             if x.is_disabled(Principal.User { name: user.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: user.clone() }) }
             .None
         },
-        Enrollment.Leave { .. } | Enrollment.Disable { .. } => .None,
+        Enrollment.Grant { to, org, .. } => {
+            if x.is_disabled(Principal.Org { name: org.clone() }) || x.is_disabled(Principal.User { name: org.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: org.clone() }) }
+            if x.is_disabled(to) { return .Some(NameConflict { kind: .PrincipalDisabled, name: grantee_name(to) }) }
+            .None
+        },
+        Enrollment.Leave { .. } | Enrollment.Disable { .. } | Enrollment.Revoke { .. } => .None,
     }
 }
 
@@ -109,6 +132,8 @@ priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provena
             }
         },
         Enrollment.Disable { who, why } => x.disable(who, Disabled { by: by.clone(), why: why.clone(), at }),
+        Enrollment.Grant { to, org, repo, role } => x.grants.insert(grant_key(to, org, repo), Granted { to: to.clone(), org: org.clone(), repo: repo.clone(), role, made }),
+        Enrollment.Revoke { to, org, repo } => { let _ = x.grants.remove(grant_key(to, org, repo)) },
     }
     x.done.push(Enrolled { change: e.clone(), by: by.clone(), at })
 }
@@ -123,6 +148,10 @@ pub fn nests(t: Team, up: Option<Team>) -> bool {
         .None => t.parent.is_empty(),
         .Some(p) => !t.parent.is_empty() && p.org == t.org && p.name == t.parent && p.made.at < t.made.at,
     }
+}
+
+priv fn grantee_name(to: Principal) -> str {
+    match to { Principal.User { name } | Principal.Org { name } => name.clone(), Principal.Team { org, name } => team_key(org, name) }
 }
 
 priv fn Directory.disable(mut x: Directory, who: Principal, d: Disabled) {

@@ -11,7 +11,9 @@ pub enum Principal {
 
 /// A record's change to the directory; who made it is the record's `by`. A team nests under
 /// `parent` in its org, "" for none, set when it is made and never changed. `Disable` keeps the
-/// record, and its name stays taken for good.
+/// record, and its name stays taken for good. `Grant` gives a user, or a team of `org`, `role` on
+/// repository `org/repo`, or on every repository of `org` when `repo` is "", in place of the role
+/// it had there; `Revoke` takes it away.
 @derive(std.Json, Eq, Show)
 pub enum Enrollment {
     User { name: str, display: str },
@@ -20,6 +22,8 @@ pub enum Enrollment {
     Join { org: str, team: str, user: str },
     Leave { org: str, team: str, user: str },
     Disable { who: Principal, why: str },
+    Grant { to: Principal, org: str, repo: str, role: Role },
+    Revoke { to: Principal, org: str, repo: str },
 }
 
 /// Who made a principal, and the log offset of the record.
@@ -79,11 +83,12 @@ pub struct Directory {
     priv users: std.SecureMap<str, User>
     priv orgs: std.SecureMap<str, Org>
     priv teams: std.SecureMap<str, Team>
+    priv grants: std.SecureMap<str, Granted>
     priv done: Vec<Enrolled>
 }
 
 pub fn Directory.new(key: std.crypto.SipKey) -> Directory {
-    Directory { key, users: std.SecureMap.with_key(key), orgs: std.SecureMap.with_key(key), teams: std.SecureMap.with_key(key), done: [] }
+    Directory { key, users: std.SecureMap.with_key(key), orgs: std.SecureMap.with_key(key), teams: std.SecureMap.with_key(key), grants: std.SecureMap.with_key(key), done: [] }
 }
 
 /// Offsets of the records folded in, oldest first: what a restart point keeps so a restart reads them again.
