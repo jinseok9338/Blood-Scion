@@ -1,0 +1,32 @@
+namespace bl
+
+test "bl user, org and team make, show, list, nest, add, remove and disable a server's users, orgs and teams, a line each" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            assert user_lines(host, Ask { action: "create", name: "ada", display: "Ada L" })? == ["ada (Ada L)"]
+            assert org_lines(host, Ask { action: "create", name: "acme" })? == ["acme"]
+            assert org_lines(host, Ask { action: "list" })? == ["acme", "default"]
+            assert team_lines(host, Ask { action: "create", name: "acme/eng" })? == ["acme/eng"]
+            assert team_lines(host, Ask { action: "create", name: "acme/web", parent: "eng", display: "Web" })? == ["acme/web (Web) under eng"]
+            assert team_lines(host, Ask { action: "add", name: "acme/web", user: "ada" })? == ["acme/web (Web) under eng, members: ada"]
+            assert team_lines(host, Ask { action: "list", name: "acme" })? == ["acme/eng", "acme/web (Web) under eng, members: ada"]
+            assert team_lines(host, Ask { action: "remove", name: "acme/web", user: "ada" })? == ["acme/web (Web) under eng"]
+            assert team_lines(host, Ask { action: "disable", name: "acme/eng", why: "merged" })? == ["acme/eng, disabled: merged"]
+            assert user_lines(host, Ask { action: "disable", name: "ada", why: "left" })? == ["ada (Ada L), disabled: left"]
+            assert user_lines(host, Ask { action: "list" })? == ["ada (Ada L), disabled: left"]
+            assert org_lines(host, Ask { action: "show", name: "acme" })? == ["acme"]
+            let action = try { let _ = user_lines(host, Ask { action: "rename", name: "ada" })?; "" } catch { Refused { kind, name } => Refused { kind, name }.why(), _ => ? }
+            assert action.contains("list, show, create or disable")
+            let team = try { let _ = team_lines(host, Ask { action: "show", name: "eng" })?; "" } catch { Refused { kind, name } => Refused { kind, name }.why(), _ => ? }
+            assert team.contains("org/team")
+            let missing = try { let _ = user_lines(host, Ask { action: "show", name: "bob" })?; 0 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
+            assert missing == 404
+        }
+    }
+    let cmd = cli.parse<Command>(["team", "create", "http://localhost:8080", "acme/web", "--parent", "eng"])?
+    assert cmd is .Team { action, name, parent, .. } && action == "create" && name == "acme/web" && parent == "eng"
+    assert cli.parse<Command>(["user", "disable", "http://localhost:8080", "ada", "--why", "left"])? is .User { why, .. } && why == "left"
+}

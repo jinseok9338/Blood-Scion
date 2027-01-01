@@ -121,6 +121,49 @@ pub enum Command {
         @cli.Command(positional: true, help: "Repository to create or delete, such as acme/web", default: "")
         name: str,
     },
+    /// Lists the users of `server` (list), shows one (show), makes one (create, admin token) or disables one for good (disable --why, admin token).
+    User {
+        @cli.Command(positional: true, help: "list, show, create or disable")
+        action: str,
+        @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
+        server: str,
+        @cli.Command(positional: true, help: "User name, such as ada", default: "")
+        name: str,
+        @cli.Command(help: "Display name to create it with", default: "")
+        display: str,
+        @cli.Command(help: "Why it is disabled", default: "")
+        why: str,
+    },
+    /// Lists the orgs of `server` (list), shows one (show), makes one (create, admin token) or disables one for good (disable --why, admin token).
+    Org {
+        @cli.Command(positional: true, help: "list, show, create or disable")
+        action: str,
+        @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
+        server: str,
+        @cli.Command(positional: true, help: "Org name, such as acme", default: "")
+        name: str,
+        @cli.Command(help: "Display name to create it with", default: "")
+        display: str,
+        @cli.Command(help: "Why it is disabled", default: "")
+        why: str,
+    },
+    /// Lists an org's teams (list acme), shows one (show acme/eng), makes one (create acme/web --parent eng), disables one (disable --why) or adds or removes a member (add|remove acme/eng ada); changes need an admin token.
+    Team {
+        @cli.Command(positional: true, help: "list, show, create, disable, add or remove")
+        action: str,
+        @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
+        server: str,
+        @cli.Command(positional: true, help: "Team, such as acme/eng; for list, the org")
+        name: str,
+        @cli.Command(positional: true, help: "User to add or remove", default: "")
+        user: str,
+        @cli.Command(help: "Team of the same org to create it under, set for good", default: "")
+        parent: str,
+        @cli.Command(help: "Display name to create it with", default: "")
+        display: str,
+        @cli.Command(help: "Why it is disabled", default: "")
+        why: str,
+    },
     /// Lists main's changesets, newest first, optionally only those touching one path.
     Log {
         @cli.Command(positional: true, help: "Only changes to this path", default: "")
@@ -130,101 +173,6 @@ pub enum Command {
         @cli.Command(short: "C", help: "Working copy", default: ".")
         dir: str,
     },
-}
-
-pub fn run(cmd: Command)
-    needs { bloodline.Squeeze, http.Call, http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, std.sys.Process }
-    fails {
-        NotImported,
-        http.ClientError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, Refused, bloodline.Invalid,
-        bloodline.Broken, bloodline.Damaged, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NotExported, http.RouteConflict, http.WorkerLimitExceeded, bloodline.server.BadConfig, bloodline.server.BadTokens, bloodline.server.Insecure,
-    }
-{
-    match cmd {
-        .Serve { dir, port } => {
-            std.sys.Fs.make_dir_all(dir)?
-            std.sys.Stdio.eprintln("bl ${bloodline.server.VERSION}: serving $dir on http://localhost:$port (clone a repository with bl clone http://localhost:$port/r/default/main <dir>)")
-            let vars = bloodline.server.with_secret_files(std.sys.Env.vars())?
-            bloodline.server.serve(dir, port, bloodline.server.s3_from_env(vars)?, bloodline.server.pg_from_env(vars)?, bloodline.server.access_from_env(vars)?)?
-        },
-        .Token { name, read_only, admin, days } => {
-            if name.is_empty() || name.contains(" ") || days == 0 { fail Refused { kind: .BadTokenName, name: name.clone() } }
-            let token = bloodline.server.new_token()?
-            let expires = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + days * 86_400
-            let role = if admin { bloodline.server.Role.Admin } else if read_only { bloodline.server.Role.Read } else { bloodline.server.Role.Write }
-            let line = bloodline.server.token_line(token, role, name, expires)
-            std.sys.Stdio.write_out(std.bytes.of_str("$token\n"))?
-            std.sys.Stdio.eprintln("Give the token above to its user as BL_TOKEN; it is not shown again. Add this line to the server's BLOODLINE_TOKENS_FILE and restart it:\n$line")
-        },
-        .Repack { dir } => {
-            let done = provide { bloodline.BlobStore.None, bloodline.LogStore.None } { bloodline.repack(dir)? }
-            std.sys.Stdio.write_out(std.bytes.of_str("repacked ${done.blobs} blobs: ${done.before} -> ${done.after} bytes\n"))?
-        },
-        .Export { dir, out } => {
-            let x = provide { bloodline.BlobStore.None, bloodline.LogStore.None } { bloodline.export_git(dir, out)? }
-            std.sys.Stdio.write_out(std.bytes.of_str("exported main@${x.from}..main@${x.to}: ${x.objects} objects, ${x.bytes} bytes\n"))?
-        },
-        .Clone { server, dir } => clone(bloodline.Api.Http.Client { base: server.clone() }, dir)?,
-        .Status { dir } => {
-            let root = find_root(dir)?
-            for d in status(root)? {
-                let mark = match d.kind { .Added => "A", .Modified => "M", .Deleted => "D" }
-                std.sys.Stdio.write_out(std.bytes.of_str("$mark ${d.path}\n"))?
-            }
-        },
-        .Commit { message, amend, dir } => {
-            let author = std.sys.Env.var_non_empty("USER") ?? "unknown"
-            let time = std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
-            let root = find_root(dir)?
-            let id = if amend { bl.amend(root, message, author, time)? } else { commit(root, message, author, time)? }
-            std.sys.Stdio.write_out(std.bytes.of_str("draft $id\n"))?
-        },
-        .Submit { dir } => {
-            for d in submit(find_root(dir)?)? { std.sys.Stdio.write_out(std.bytes.of_str("submitted ${short(d.id)} as ${short(d.sent)}\n"))? }
-        },
-        .Land { dir } => {
-            let (landed, pulled) = land(find_root(dir)?)?
-            for l in landed.landed { std.sys.Stdio.write_out(std.bytes.of_str("landed ${short(l.draft)} as ${short(l.id)}\n"))? }
-            show_pulled(pulled)?
-        },
-        .Pull { dir } => show_pulled(pull(find_root(dir)?)?)?,
-        .Rebase { dir } => {
-            let r = rebase(find_root(dir)?)?
-            for p in r.updated { std.sys.Stdio.write_out(std.bytes.of_str("U $p\n"))? }
-            for p in r.deleted { std.sys.Stdio.write_out(std.bytes.of_str("D $p\n"))? }
-            for p in r.conflicts { std.sys.Stdio.write_out(std.bytes.of_str("C $p    (main's version: .bl/theirs/$p)\n"))? }
-            let next = if r.conflicts.is_empty() { "commit and land again" } else { "fix the C files, then commit and land again" }
-            std.sys.Stdio.write_out(std.bytes.of_str("now on main ${short(r.onto)}; your changes are uncommitted: $next\n"))?
-        },
-        .Tag { name, at, message, delete, why, dir } => {
-            let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
-            let tagger = std.sys.Env.var_non_empty("USER") ?? "unknown"
-            let time = std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
-            for l in tag_lines(api, name, at, message, delete, why, tagger, time)? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
-        },
-        .Env { name, at, why, dir } => {
-            let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
-            for l in env_lines(api, name, at, why)? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
-        },
-        .Import { repo, server, rev } => {
-            let api = bloodline.Api.Http.Client { base: server.clone() }
-            let done = import_all(api, repo, rev, 1000)?
-            let tip = if done.last.is_empty() { "main is empty: $rev has no commits" }
-                else if done.same { "the git mirror gives each the id it has in $repo, up to ${done.last}" }
-                else if done.diverged.is_empty() { "the git mirror gave an earlier import's commits other ids, so these too get new ones; each keeps its id in its git origin" }
-                else { "the git mirror gives each the id it has in $repo up to before ${done.diverged}, then new ones: ${done.why}. Each keeps its id in its git origin" }
-            std.sys.Stdio.write_out(std.bytes.of_str("imported ${done.commits} commits; $tip\n"))?
-        },
-        .Repo { action, server, name } => {
-            for l in repo_lines(bloodline.Host.Http.Client { base: server.clone() }, server, action, name)? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
-        },
-        .Log { path, limit, dir } => {
-            let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
-            for l in api.log(if path.is_empty() { .None } else { .Some(path.clone()) }, .Some(limit))? {
-                std.sys.Stdio.write_out(std.bytes.of_str("${short(l.id)} ${printable(l.author)}: ${printable(l.message)}\n"))?
-            }
-        },
-    }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
