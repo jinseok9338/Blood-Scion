@@ -1,25 +1,32 @@
 namespace bloodline
 
-/// Directory step `i` of five: make user `ada`, org `acme`, team `eng` of it, put `ada` in it, disable `ada`.
-priv fn dir_op(i: u64) -> Enrollment {
-    if i == 1 { Enrollment.User { name: "ada", display: "" } }
-    else if i == 2 { Enrollment.Org { name: "acme", display: "" } }
-    else if i == 3 { Enrollment.Team { org: "acme", name: "eng", parent: "", display: "" } }
-    else if i == 4 { Enrollment.Join { org: "acme", team: "eng", user: "ada" } }
-    else { Enrollment.Disable { who: Principal.User { name: "ada" }, why: "left" } }
+/// Two runs of five directory changes, each sent in order: make user `ada`, org `acme`, team `eng`
+/// of it, put `ada` in it, disable `ada`; and make `ada` and `acme`, give `ada` `land` on
+/// `acme/site`, then `admin` in its place, then take it away.
+priv fn cut_runs() -> Vec<Vec<Enrollment>> {
+    let ada = Principal.User { name: "ada" }
+    let people: Vec<Enrollment> = [.Team { org: "acme", name: "eng", parent: "", display: "" }, .Join { org: "acme", team: "eng", user: "ada" }, .Disable { who: ada.clone(), why: "left" }]
+    let roles: Vec<Enrollment> = [.Grant { to: ada.clone(), org: "acme", repo: "site", role: .Land }, .Grant { to: ada.clone(), org: "acme", repo: "site", role: .Admin }, .Revoke { to: ada.clone(), org: "acme", repo: "site" }]
+    let runs: Vec<Vec<Enrollment>> = []
+    for rest in [people, roles] {
+        let run: Vec<Enrollment> = [.User { name: "ada", display: "" }, .Org { name: "acme", display: "" }]
+        for e in rest { run.push(e.clone()) }
+        runs.push(run)
+    }
+    runs
 }
 
-/// Opens a repository whose `k`th disk write or sync fails and sends the five directory steps
-/// until one fails. That step, `unknown` or `failed` as it was answered; step 0 when nothing failed
-/// or the open failed.
-priv fn first_failed_enroll(k: u64) -> (u64, str) needs { std.sim.Disk, std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError } {
+/// Opens a repository whose `k`th disk write or sync fails and sends the changes of `ops` until
+/// one fails. That change, counted from 1, `unknown` or `failed` as it was answered; 0 when nothing
+/// failed or the open failed.
+priv fn first_failed_enroll(k: u64, ops: Vec<Enrollment>) -> (u64, str) needs { std.sim.Disk, std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("/r")?
     std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 1 << 40 })
     let opened: Option<Repo> = try Repo.open_with("/r", 1)
     let .Some(r) = move opened else { return (0, "") }
     defer Repo.close(move r)
-    for i in 1..6u64 {
-        let answer = try { r.enroll(dir_op(i), .None)?; "done" } catch {
+    for i in 1..ops.len() + 1 {
+        let answer = try { r.enroll(ops[i - 1], .None)?; "done" } catch {
             Broken { kind, .. } => if kind == .EnrollUnknown { "unknown" } else { "failed" },
             std.sys.IoError { .. } | Invalid { .. } | Missing { .. } | NameConflict { .. } => "failed",
         }
@@ -28,26 +35,29 @@ priv fn first_failed_enroll(k: u64) -> (u64, str) needs { std.sim.Disk, std.sys.
     (0, "")
 }
 
-test "after a power cut at any disk operation, every directory change answered is in effect, one answered failed is not, and one answered unknown is written once when sent again" {
+test "after a power cut at any disk operation, every directory change and role given or taken answered is in effect, one answered failed is not, and one answered unknown is written once when sent again" {
     let unknown: u64 = 0
-    for k in 1..80 {
-        for kept in [true, false] {
-            provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, LogStore.None } {
-                let (i, answer) = first_failed_enroll(k)?
-                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
-                let log = std.sys.Fs.read("/r/log")?
-                std.sim.Disk.crash(k)
-                if kept { std.sys.Fs.write("/r/log", log)? }
-                if i > 0 {
-                    let r = Repo.open_with("/r", 1)?
-                    defer Repo.close(move r)
-                    let d = r.directory()
-                    for j in 1..i { assert d.holds(dir_op(j)) }
-                    assert answer == "unknown" || !d.holds(dir_op(i))
-                    if answer == "unknown" {
-                        unknown += 1
-                        r.enroll(dir_op(i), .None)?
-                        assert r.directory().holds(dir_op(i)) && r.directory().records().len() == i
+    for ops in cut_runs() {
+        for k in 1..80 {
+            for kept in [true, false] {
+                provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, LogStore.None } {
+                    let (i, answer) = first_failed_enroll(k, ops)?
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
+                    let log = std.sys.Fs.read("/r/log")?
+                    std.sim.Disk.crash(k)
+                    if kept { std.sys.Fs.write("/r/log", log)? }
+                    if i > 0 {
+                        let r = Repo.open_with("/r", 1)?
+                        defer Repo.close(move r)
+                        let d = r.directory()
+                        assert d.records().len() == i - 1 || (answer == "unknown" && d.records().len() == i)
+                        if i > 1 && d.records().len() == i - 1 { assert d.holds(ops[i - 2]) }
+                        assert answer == "unknown" || !d.holds(ops[i - 1])
+                        if answer == "unknown" {
+                            unknown += 1
+                            r.enroll(ops[i - 1], .None)?
+                            assert r.directory().holds(ops[i - 1]) && r.directory().records().len() == i
+                        }
                     }
                 }
             }

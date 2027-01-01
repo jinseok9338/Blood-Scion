@@ -1,0 +1,202 @@
+namespace bloodline
+
+/// User `a` in org `o`, whose teams are `t0` and `t1` under it, as the model sees them. `grants`
+/// holds four roles as ranks, 0 for none: `a` on repository `r`, `a` on every repository, `t0` on
+/// `r`, `t1` on every repository. `member` has bit 0 for `a` in `t0` and bit 1 for `a` in `t1`;
+/// `off` bit 0 for `a` disabled, bits 1 and 2 for `t0` and `t1`, bit 3 for `o`.
+@derive(Eq, Hash, Show)
+priv struct RoleState {
+    grants: Vec<u8>
+    member: u8
+    off: u8
+}
+
+@derive(Copy, Eq, Show)
+priv enum RoleAct {
+    Grant { slot: u8, rank: u8 },
+    Revoke { slot: u8 },
+    Join { t: u8 },
+    Leave { t: u8 },
+    DisableUser,
+    DisableTeam { t: u8 },
+    DisableOrg,
+}
+
+/// Which `off` bit keeps grant `slot` from being given: `a`'s for the first two, the team's else.
+priv fn slot_off(slot: u8) -> u8 { if slot < 2 { 1 } else { 1u8 << (slot - 1) } }
+
+/// A role is given only to a grantee standing in an org standing, and replaces the one before; one
+/// is taken away always. Only a standing user joins, and only a standing team of a standing org.
+/// What is disabled stays so.
+@derive(Copy)
+priv struct RoleModel {}
+
+impl verify.Model<RoleState, RoleAct> for RoleModel {
+    fn init(_m: Self, mut out: Vec<RoleState>) { out.push(RoleState { grants: [0, 0, 0, 0], member: 0, off: 0 }) }
+    fn actions(_m: Self, _s: RoleState, mut out: Vec<RoleAct>) {
+        for slot in 0u8..4 {
+            out.push(RoleAct.Grant { slot, rank: 1 })
+            out.push(RoleAct.Grant { slot, rank: 3 })
+            out.push(RoleAct.Revoke { slot })
+        }
+        for t in 0u8..2 {
+            out.push(RoleAct.Join { t })
+            out.push(RoleAct.Leave { t })
+            out.push(RoleAct.DisableTeam { t })
+        }
+        out.push(RoleAct.DisableUser)
+        out.push(RoleAct.DisableOrg)
+    }
+    fn step(_m: Self, s: RoleState, a: RoleAct) -> Option<RoleState> {
+        let next = s.clone()
+        match a {
+            RoleAct.Grant { slot, rank } => { if s.off & (slot_off(slot) | 8) == 0 { next.grants[slot.to_u64()] = rank } },
+            RoleAct.Revoke { slot } => { next.grants[slot.to_u64()] = 0 },
+            RoleAct.Join { t } => { if s.off & (9u8 | (2u8 << t)) == 0 { next.member = s.member | (1u8 << t) } },
+            RoleAct.Leave { t } => { next.member = s.member & (3u8 - (1u8 << t)) },
+            RoleAct.DisableUser => { next.off = s.off | 1 },
+            RoleAct.DisableTeam { t } => { next.off = s.off | (2u8 << t) },
+            RoleAct.DisableOrg => { next.off = s.off | 8 },
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<RoleAct> for RoleModel {
+    fn action_name(_m: Self, a: RoleAct) -> str { "$a" }
+}
+
+/// The rank of `a`'s role on repository `r`, or on another repository `s` when `on_r` is false,
+/// as the roles are meant to add up: its own, `t0`'s for a member of `t0` or of `t1` under it,
+/// `t1`'s for a member of `t1`, none through a disabled team, none at all for `a` or `o` disabled.
+priv fn spec_rank(s: RoleState, on_r: bool) -> u8 {
+    if s.off & 9 != 0 { return 0 }
+    let r = if on_r { 1u8 } else { 0u8 }
+    let best = std.num.max(s.grants[1], s.grants[0] * r)
+    let t0 = s.off & 2 == 0
+    let t1 = s.off & 4 == 0
+    if t1 && s.member & 2 != 0 { best = std.num.max(best, s.grants[3]) }
+    if t0 && (s.member & 1 != 0 || (t1 && s.member & 2 != 0)) { best = std.num.max(best, s.grants[2] * r) }
+    best
+}
+
+priv fn slot_grantee(slot: u8) -> Principal {
+    if slot < 2 { .User { name: "a" } } else { .Team { org: "o", name: if slot == 2 { "t0" } else { "t1" } } }
+}
+
+priv fn slot_repo(slot: u8) -> str { if slot % 2 == 0 { "r" } else { "" } }
+
+priv fn rank_role(rank: u8) -> Role { if rank == 1 { .Read } else { .Land } }
+
+priv fn role_rank(r: Option<Role>) -> u8 { if r is .Some(v) { v.rank() } else { 0 } }
+
+priv fn role_change(a: RoleAct) -> Enrollment {
+    match a {
+        RoleAct.Grant { slot, rank } => .Grant { to: slot_grantee(slot), org: "o", repo: slot_repo(slot), role: rank_role(rank) },
+        RoleAct.Revoke { slot } => .Revoke { to: slot_grantee(slot), org: "o", repo: slot_repo(slot) },
+        RoleAct.Join { t } => .Join { org: "o", team: if t == 0 { "t0" } else { "t1" }, user: "a" },
+        RoleAct.Leave { t } => .Leave { org: "o", team: if t == 0 { "t0" } else { "t1" }, user: "a" },
+        RoleAct.DisableUser => .Disable { who: .User { name: "a" }, why: "model" },
+        RoleAct.DisableTeam { t } => .Disable { who: .Team { org: "o", name: if t == 0 { "t0" } else { "t1" } }, why: "model" },
+        RoleAct.DisableOrg => .Disable { who: .Org { name: "o" }, why: "model" },
+    }
+}
+
+/// The user, org and teams every run starts from.
+priv fn role_setup() -> Vec<Enrollment> {
+    [.User { name: "a", display: "" }, .Org { name: "o", display: "" }, .Team { org: "o", name: "t0", parent: "", display: "" }, .Team { org: "o", name: "t1", parent: "t0", display: "" }]
+}
+
+/// What a client reads of the roles, teams and users; a state no model reaches when the list of
+/// grants or the roles `a` has disagree with what the reads of each say.
+priv fn role_seen(x: Directory) -> RoleState {
+    let bad = RoleState { grants: [], member: 0, off: 0 }
+    let s = RoleState { grants: [0, 0, 0, 0], member: 0, off: 0 }
+    for slot in 0u8..4 {
+        if x.granted(slot_grantee(slot), "o", slot_repo(slot)) is .Some(g) { s.grants[slot.to_u64()] = g.role.rank() }
+    }
+    if x.grants("o").len() != [g for g in s.grants if g != 0].len() { return bad }
+    for t in 0u8..2 {
+        let .Some(team) = x.team("o", if t == 0 { "t0" } else { "t1" }) else { return bad }
+        if team.members.contains("a") { s.member += 1u8 << t }
+        if team.disabled is .Some(_) { s.off += 2u8 << t }
+    }
+    if !x.standing("a") { s.off += 1 }
+    if x.is_disabled(.Org { name: "o" }) { s.off += 8 }
+    if role_rank(x.role("a", "o", "r")) != spec_rank(s, true) || role_rank(x.role("a", "o", "s")) != spec_rank(s, false) { return bad }
+    s
+}
+
+/// Folds `a` in at offset `at` as a writer would: nothing when it holds, nothing when refused.
+priv fn role_step(mut x: Directory, a: RoleAct, at: u64) {
+    let e = role_change(a)
+    if x.holds(e) { return }
+    let _: Option<()> = try { .Some(x.apply(e, .None, at)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
+}
+
+priv struct RoleSut {
+    acts: Vec<RoleAct>
+}
+
+impl verify.Sut<RoleState, RoleAct> for RoleSut {
+    fn reset(mut sut: Self) { sut.acts = [] }
+    fn apply(mut sut: Self, a: RoleAct) fails { verify.Refused } { sut.acts.push(a) }
+    fn observe(sut: Self) -> RoleState {
+        provide { std.sys.Random.Fixed } {
+            let got: Option<RoleState> = try {
+                let x = Directory.new(std.crypto.SipKey.random()?)
+                let setup = role_setup()
+                for i in 0..setup.len() { x.apply(setup[i], .None, i + 1)? }
+                for i in 0..sut.acts.len() { role_step(mut x, sut.acts[i], setup.len() + i + 1) }
+                role_seen(x)
+            }
+            got ?? RoleState { grants: [], member: 0, off: 0 }
+        }
+    }
+}
+
+test "roles are given, replaced, taken away, refused and added up through nested and disabled teams as the model does, every reachable step" {
+    let sp = verify.spec<RoleModel, RoleState, RoleAct>(RoleModel {})
+    let space = sp.explore(.{ name: "roles" })
+    let sut = RoleSut { acts: [] }
+    sp.conform(space, mut sut, .{ name: "roles" })
+    assert space.states_len() > 1000
+}
+
+/// Sends `a` to the directory `r` keeps, as a client would; a refusal changes nothing.
+priv fn role_send(r: Repo, e: Enrollment) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Broken } {
+    let _: Option<()> = try { .Some(r.enroll(e, .None)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None, _ => ? }
+}
+
+test "long random runs of role changes with restarts, from the checkpoint or the whole log, read and add up as the model does, also after a power cut" (seed: u64, mut t: std.Tape) {
+    let m = RoleModel {}
+    let s = RoleState { grants: [0, 0, 0, 0], member: 0, off: 0 }
+    let changes = role_setup()
+    let breaks: Vec<u64> = []
+    for i in 0..40u64 {
+        let options: Vec<RoleAct> = []
+        verify.Model.actions(m, s, mut options)
+        let a = options[t.pick(options.len())]
+        changes.push(role_change(a))
+        if t.pick(6) == 0 { breaks.push(i) }
+        s = verify.Model.step(m, s, a) ?? s
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, LogStore.None } {
+        std.sys.Fs.make_dir_all("/r")?
+        let at: u64 = 0
+        while at < changes.len() {
+            let r = Repo.open_with("/r", 1)?
+            defer Repo.close(move r)
+            while at < changes.len() {
+                role_send(r, changes[at])?
+                at += 1
+                if breaks.contains(at - 1) { break }
+            }
+            if at % 2 == 1 && std.sys.Fs.exists("/r/$CHECK_FILE")? { std.sys.Fs.remove("/r/$CHECK_FILE")? }
+        }
+        std.sim.Disk.crash(seed)
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        assert role_seen(r.directory()) == s
+    }
+}
