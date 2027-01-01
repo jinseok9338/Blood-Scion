@@ -38,7 +38,8 @@ pub struct PgConfig {
 
 /// From `BLOODLINE_PG_URL` and `BLOODLINE_PG_REPO` (default `main`). `.None` when `BLOODLINE_PG_URL` is not
 /// set: the log stays on the local disk only. Off this machine the URL must ask for
-/// `sslmode=require` or `verify-full`, which verify the server's certificate and name.
+/// `sslmode=require` or `verify-full`, which in Blood's `pg`, unlike libpq's `require`, both verify
+/// the server's certificate and name.
 pub fn pg_from_env(vars: Vec<(str, str)>) -> Option<PgConfig> fails { BadConfig, Insecure } {
     let url = ""
     let repo = "main"

@@ -115,7 +115,8 @@ pub fn Batch.send(mut b: Batch, api: Api.Http.Client) -> Vec<str> needs { http.C
     ids
 }
 
-priv fn all_ids(ids: [str]) -> bool {
+/// Whether every one of `ids` is a blob id.
+pub fn all_ids(ids: [str]) -> bool {
     for id in ids { if !is_id(id) { return false } }
     true
 }

@@ -5,8 +5,20 @@ namespace bl
 pub fn server_said(status: u16, body: [u8]) -> str {
     let p = std.json.decode_bytes<bloodline.Problem>(body) ?? bloodline.Problem { error: "", why: "the server answered $status" }
     let said = if p.paths.is_empty() { p.why } else { "${p.why}: ${std.text.join(p.paths, ", ")}" }
-    if status == 503 && p.error == "unknown" { return "$said (nothing is lost: run the same bl command again)" }
-    if status == 409 && p.error == "conflict" { "$said (run bl rebase, fix them, then commit and land)" } else { said }
+    match Refusal.of(p.error) {
+        .Unknown => if status == 503 { "$said (nothing is lost: run the same bl command again)" } else { said },
+        .Conflict => if status == 409 { "$said (run bl rebase, fix them, then commit and land)" } else { said },
+        .Other => said,
+    }
+}
+
+/// The `error` of a server's `Problem` that bl adds a hint to; any other is `Other`.
+@derive(Copy, Eq, Show)
+pub enum Refusal { Unknown, Conflict, Other }
+
+/// `error` as a [[Refusal]]: the one place bl reads the server's error name.
+pub fn Refusal.of(error: str) -> Refusal {
+    match error { "unknown" => .Unknown, "conflict" => .Conflict, _ => .Other }
 }
 
 priv fn show_pulled(p: Pulled) needs { std.sys.Stdio } fails { std.sys.IoError } {

@@ -48,7 +48,7 @@ BLOODLINE_TOKENS_FILE=tokens bl serve repos -p 8080
 BL_TOKEN=bl_... bl clone http://server:8080/r/default/main work
 ```
 
-The file holds only each token's SHA-256, its role (`read` or `write`), a name and an expiry. Remove a line and restart to revoke a token. Each token may make `BLOODLINE_RATE` requests a second (default 50, bursts of 500); more get 429. A commit's author is the token's name.
+The file holds only each token's SHA-256, its role (`read`, `write` or `admin`), a name and an expiry. Remove a line and restart to revoke a token. Each token may make `BLOODLINE_RATE` requests a second (default 50, bursts of 500); more get 429. A commit's author is the token's name.
 
 **Repositories.** One server keeps many repositories, each named `org/repo` and served under `/r/{org}/{repo}` (`git clone http://server:8080/r/acme/web` works too). A new folder starts with `default/main`; a folder holding one repository of an older version becomes `default/main` in place at the first start. `bl repo list http://server:8080` lists them (`GET /repos`); with an `admin` token, `bl repo create http://server:8080 acme/web` makes one (`POST /repos`) and `bl repo delete http://server:8080 acme/web` deletes one for good (`DELETE /repos/acme/web`). The server also keeps users, orgs and nested teams (in `directory/` of its folder): `bl user create http://server:8080 ada`, `bl org create http://server:8080 acme`, `bl team create http://server:8080 acme/web --parent eng`, `bl team add http://server:8080 acme/web ada`, and `disable <name> --why <reason>` for each; reads need any token, changes an `admin` one. With S3 or PostgreSQL configured (below), the server serves only `default/main`.
 
