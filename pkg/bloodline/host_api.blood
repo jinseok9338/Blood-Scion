@@ -32,10 +32,11 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn make_repo(r: RepoName, authorization: Option<str>) -> RepoName fails { http.Answered }
 
-    /// Deletes repository `org/repo` and everything in it, for good. Every route of it answers 404
-    /// at once; its files go when the requests still using it end.
+    /// Deletes repository `org/repo` and everything in it, for good, and the roles given on it. Every
+    /// route of it answers 404 at once; its files go when the requests still using it end.
     @http.delete(path: "/repos/{org}/{repo}", max_body: 0, body_plan: .Worker)
-    fn delete_repo(org: str, repo: str) -> RepoName fails { http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn delete_repo(org: str, repo: str, authorization: Option<str>) -> RepoName fails { http.Answered }
 
     /// `ok` while the server runs, from memory: it asks no store and names no repository, so it
     /// needs no token and never waits. A repository's `/r/{org}/{repo}/health` asks its stores.

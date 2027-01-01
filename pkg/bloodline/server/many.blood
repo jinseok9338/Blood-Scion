@@ -7,7 +7,7 @@ namespace bloodline.server
 pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } {
     fn repos() -> Vec<bloodline.RepoName> fails { http.Answered } { Repos.names() }
     fn make_repo(r: bloodline.RepoName, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { make_answer(r, one, authorization)? }
-    fn delete_repo(org: str, repo: str) -> bloodline.RepoName fails { http.Answered } { delete_answer(org, repo)? }
+    fn delete_repo(org: str, repo: str, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { delete_answer(org, repo, Identity.who(authorization))? }
     fn health() -> str { "ok" }
     fn users() -> Vec<bloodline.User> fails { http.Answered } { Repos.directory().users() }
     fn make_user(u: bloodline.NewPrincipal, authorization: Option<str>) -> bloodline.User fails { http.Answered } { user_after("make_user", .User { name: u.name.clone(), display: u.display.clone() }, u.name, authorization)? }
@@ -59,10 +59,11 @@ priv fn make_answer(r: bloodline.RepoName, one: bool, authorization: Option<str>
     n
 }
 
-priv fn delete_answer(org: str, name: str) -> bloodline.RepoName needs { Repos, Audit } fails { http.Answered } {
+priv fn delete_answer(org: str, name: str, by: Option<bloodline.Provenance>) -> bloodline.RepoName needs { Repos, Audit } fails { http.Answered } {
     let n = kept_name("delete_repo", org, name)?
-    Repos.delete(n) catch {
+    Repos.delete(n, by) catch {
         bloodline.Missing { kind, name: missing } => fail answer("delete_repo", 404, bloodline.Missing { kind, name: missing }.problem()),
+        bloodline.Broken { kind, at, detail } => fail answer_broken("delete_repo", kind, at, detail),
         std.sys.IoError { kind, path } => fail internal("delete_repo", "${std.text.show(kind)} $path"),
     }
     n

@@ -16,6 +16,7 @@ pub fn Directory.holds(x: Directory, e: Enrollment, key: str) -> bool {
         Enrollment.Disable { who, .. } => x.is_disabled(who),
         Enrollment.Grant { to, org, repo, role } => x.granted(to, org, repo) is .Some(g) && g.role == role,
         Enrollment.Revoke { to, org, repo } => x.granted(to, org, repo) is .None,
+        Enrollment.Drop { org, repo } => x.given_on(org, repo).is_empty(),
     }
 }
 
@@ -46,6 +47,10 @@ pub fn Directory.check(x: Directory, e: Enrollment) fails { Invalid, Missing } {
             check_who(x, who)?
         },
         Enrollment.Grant { to, org, repo, .. } | Enrollment.Revoke { to, org, repo } => check_grantee(x, to, org, repo)?,
+        Enrollment.Drop { org, repo } => {
+            check_part(org)?
+            if !bloodline.hosts.is_part(repo) { fail Invalid { kind: .BadRepoName, paths: [repo.clone()] } }
+        },
     }
 }
 
@@ -82,7 +87,7 @@ priv fn check_who(x: Directory, who: Principal) fails { Invalid, Missing } {
 /// Why `e`, which [[Directory.holds]] does not, may not be made: a user or org name taken by
 /// either, a team name taken in its org, or a disabled org, parent team, team or user asked to
 /// take a new team, member or role. Leaving, disabling and taking a role away are never refused so.
-pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> ensures { c => c is .None || !(e is Enrollment.Leave { .. } || e is Enrollment.Disable { .. } || e is Enrollment.Revoke { .. }) } {
+pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> ensures { c => c is .None || !(e is Enrollment.Leave { .. } || e is Enrollment.Disable { .. } || e is Enrollment.Revoke { .. } || e is Enrollment.Drop { .. }) } {
     match e {
         Enrollment.User { name, .. } | Enrollment.Org { name, .. } => if x.user(name) is .Some(_) || x.org(name) is .Some(_) { .Some(NameConflict { kind: .PrincipalTaken, name: name.clone() }) } else { .None },
         Enrollment.Team { org, name, parent, .. } => {
@@ -102,7 +107,7 @@ pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> e
             if x.is_disabled(to) { return .Some(NameConflict { kind: .PrincipalDisabled, name: grantee_name(to) }) }
             .None
         },
-        Enrollment.Leave { .. } | Enrollment.Disable { .. } | Enrollment.Revoke { .. } => .None,
+        Enrollment.Leave { .. } | Enrollment.Disable { .. } | Enrollment.Revoke { .. } | Enrollment.Drop { .. } => .None,
     }
 }
 
@@ -136,6 +141,7 @@ priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provena
         Enrollment.Disable { who, why } => x.disable(who, Disabled { by: by.clone(), why: why.clone(), at }),
         Enrollment.Grant { to, org, repo, role } => x.grants.insert(grant_key(to, org, repo), Granted { to: to.clone(), org: org.clone(), repo: repo.clone(), role, made }),
         Enrollment.Revoke { to, org, repo } => { let _ = x.grants.remove(grant_key(to, org, repo)) },
+        Enrollment.Drop { org, repo } => { for g in x.given_on(org, repo) { let _ = x.grants.remove(grant_key(g.to, org, repo)) } },
     }
     x.done.push(Enrolled { change: e.clone(), by: by.clone(), at, key: key.clone() })
 }

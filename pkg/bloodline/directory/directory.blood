@@ -13,7 +13,8 @@ pub enum Principal {
 /// `parent` in its org, "" for none, set when it is made and never changed. `Disable` keeps the
 /// record, and its name stays taken for good. `Grant` gives a user, or a team of `org`, `role` on
 /// repository `org/repo`, or on every repository of `org` when `repo` is "", in place of the role
-/// it had there; `Revoke` takes it away.
+/// it had there; `Revoke` takes it away. `Drop` says repository `org/repo` was deleted: every
+/// role given on it goes, and the roles on all of the org's repositories stay.
 @derive(std.Json, Eq, Show)
 pub enum Enrollment {
     User { name: str, display: str },
@@ -24,6 +25,7 @@ pub enum Enrollment {
     Disable { who: Principal, why: str },
     Grant { to: Principal, org: str, repo: str, role: Role },
     Revoke { to: Principal, org: str, repo: str },
+    Drop { org: str, repo: str },
 }
 
 /// Who made a principal, and the log offset of the record.
