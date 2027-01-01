@@ -51,7 +51,9 @@ test "objects outlive a reopen, and files of another generation or with a damage
         let id = {
             let g = GitStore.open(held, 0)?
             defer GitStore.close(move g)
-            g.put(.Blob, std.bytes.of_str("kept"), 0)?
+            let id = g.put(.Blob, std.bytes.of_str("kept"), 0)?
+            g.flush()?
+            id
         }
         for (gen, damage, found) in [(0u64, false, true), (1, false, false), (0, false, true), (0, true, false)] {
             if damage { std.sys.Fs.write("/r/git.0.objects", std.bytes.of_str("not a head at all, longer than one"))? }
@@ -68,6 +70,7 @@ test "an object whose stored bytes changed is damaged, not read" {
         let g = GitStore.open(writable("/r")?, 0)?
         defer GitStore.close(move g)
         let id = g.put(.Blob, std.bytes.of_str("abc"), 0)?
+        g.flush()?
         let fd = std.sys.Fs.open("/r/git.0.objects", std.sys.OpenHow.ReadWrite)?
         defer std.sys.Fs.close_quiet(move fd)
         let _ = std.sys.Fs.write_at(fd, GIT_HEAD + GIT_RECORD, std.bytes.of_str("x"))?
@@ -104,6 +107,7 @@ test "each version of a directory is a delta against the version its number less
         let g = GitStore.open(writable("/r")?, 0)?
         defer GitStore.close(move g)
         let dirs = grow_versions(mut g, 2 * GIT_SPAN + 2)?
+        g.flush()?
         let (stored, whole) = (0u64, 0u64)
         for v in 0..dirs.len() {
             let (n, back) = record_version(g, dirs[v])?
@@ -127,6 +131,7 @@ test "a delta record whose head names another version or a base outside the stor
             let g = GitStore.open(writable("/r")?, 0)?
             defer GitStore.close(move g)
             let dirs = grow_versions(mut g, 6)?
+            g.flush()?
             let (at, _) = g.find(dirs[5])? ?? (0, 0)
             assert at >= GIT_HEAD
             let fd = std.sys.Fs.open("/r/git.0.objects", std.sys.OpenHow.ReadWrite)?
@@ -144,7 +149,9 @@ test "an object file an older version of the mirror wrote starts over empty, so 
         let id = {
             let g = GitStore.open(held, 0)?
             defer GitStore.close(move g)
-            g.put(.Blob, std.bytes.of_str("kept"), 0)?
+            let id = g.put(.Blob, std.bytes.of_str("kept"), 0)?
+            g.flush()?
+            id
         }
         {
             let fd = std.sys.Fs.open("/r/git.0.objects", std.sys.OpenHow.ReadWrite)?
@@ -156,5 +163,47 @@ test "an object file an older version of the mirror wrote starts over empty, so 
         let g = GitStore.open(held, 0)?
         defer GitStore.close(move g)
         assert g.find(id)?.is_none() && g.end() == GIT_HEAD
+    }
+}
+
+/// Bytes of the object file on disk.
+priv fn objects_size() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("/r/git.0.objects", std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.size(fd)?
+}
+
+test "records stay in memory, readable and cut like written ones, until a flush writes them all, and a close drops them" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let held = writable("/r")?
+        let (a, c) = {
+            let g = GitStore.open(held, 0)?
+            defer GitStore.close(move g)
+            let a = g.put(.Blob, std.bytes.of_str("a"), 0)?
+            let end = g.end()
+            let b = g.put(.Blob, std.bytes.of_str("b"), 0)?
+            assert !g.settled() && objects_size()? == GIT_HEAD
+            assert g.get(a)?.is_some() && g.get(b)?.is_some() && g.end_of(a)? == .Some(end)
+            g.cut(end)?
+            assert g.find(b)?.is_none() && g.get(a)?.is_some()
+            let c = g.put(.Blob, std.bytes.of_str("c"), 0)?
+            g.flush()?
+            assert g.settled() && objects_size()? == g.end() && g.find(c)? == .Some((end, 0))
+            let _ = g.put(.Blob, std.bytes.of_str("dropped"), 0)?
+            (a, c)
+        }
+        let g = GitStore.open(held, 0)?
+        defer GitStore.close(move g)
+        assert g.get(a)?.is_some() && g.get(c)?.is_some() && g.find(text_oid("dropped"))?.is_none() && g.end() == objects_size()?
+    }
+}
+
+test "records are written once they fill the buffer, without a flush" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let g = GitStore.open(writable("/r")?, 0)?
+        defer GitStore.close(move g)
+        let big: Vec<u8> = [120u8 for _ in 0..GIT_BUFFER]
+        let id = g.put(.Blob, big, 0)?
+        assert g.settled() && objects_size()? == g.end() && g.get(id)? == .Some((bloodline.git.Kind.Blob, big))
     }
 }

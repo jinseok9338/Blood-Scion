@@ -15,15 +15,20 @@ pub const GIT_RECORD: u64 = 30
 /// A delta's base starts less than this many bytes before it: its distance takes four bytes.
 pub const GIT_BACK: u64 = 4_294_967_296
 priv const GIT_MAGIC: str = "SCNGITO1"
+/// Bytes of records kept in memory before they are written to the object file in one write.
+priv const GIT_BUFFER: u64 = 1_048_576
 
 /// The open object file of generation `gen` and its table from object id (20 bytes, then 12
 /// zero bytes) to where the object starts and, for a commit, its main position (0 for a tree).
+/// Records from `flushed` to `end` are in `tail`, not yet in the file: see [[GitStore.flush]].
 pub linear struct GitStore {
     priv held: bloodline.held.Writable
     priv fd: std.os.Fd
     priv ids: bloodline.table.IdTable
     priv gen: u64
     priv end: u64
+    priv flushed: u64
+    priv tail: Vec<u8>
 }
 
 /// The name both files of generation `gen` start with.
@@ -62,9 +67,12 @@ pub fn GitStore.open(held: bloodline.held.Writable, gen: u64) -> GitStore needs 
         let _ = write_all_at(fd, 0, git_head(gen).view_of())?
     }
     let ids = open_git_ids(held, "${git_files(gen)}.ids", !whole)?
-    GitStore { held: held.again(), fd: move fd, ids: move ids, gen, end: if whole { size } else { GIT_HEAD } }
+    let end = if whole { size } else { GIT_HEAD }
+    GitStore { held: held.again(), fd: move fd, ids: move ids, gen, end, flushed: end, tail: [] }
 }
 
+/// Closes the store. Records not yet written ([[GitStore.flush]]) are dropped: like any write not
+/// ordered, no checkpoint names them, and they are derived again.
 pub fn GitStore.close(move g: GitStore) needs { std.sys.Fs } {
     let GitStore { fd, ids, .. } = move g
     std.sys.Fs.close_quiet(move fd)
@@ -72,7 +80,9 @@ pub fn GitStore.close(move g: GitStore) needs { std.sys.Fs } {
 }
 
 /// Drops every object.
-pub fn GitStore.reset(mut g: GitStore) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } ensures { _ => g.end() == GIT_HEAD } {
+pub fn GitStore.reset(mut g: GitStore) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } ensures { _ => g.end() == GIT_HEAD && g.settled() } {
+    g.tail = []
+    g.flushed = GIT_HEAD
     g.held.cut(g.fd, 0)?
     let _ = write_all_at(g.fd, 0, git_head(g.gen).view_of())?
     let ids = open_git_ids(g.held, "${git_files(g.gen)}.ids", true)?
@@ -83,9 +93,30 @@ pub fn GitStore.reset(mut g: GitStore) needs { std.sys.Fs, std.sys.Random } fail
 /// Where the next object goes.
 pub fn GitStore.end(g: GitStore) -> u64 { g.end }
 
+/// Whether every record is written to the object file.
+pub fn GitStore.settled(g: GitStore) -> bool { g.flushed == g.end }
+
+/// Writes the records kept in memory after those in the object file, in one write.
+pub fn GitStore.flush(mut g: GitStore) needs { std.sys.Fs } fails { std.sys.IoError } ensures { _ => g.settled() } {
+    if !g.tail.is_empty() { let _ = write_all_at(g.fd, g.flushed, g.tail.view_of())? }
+    g.tail = []
+    g.flushed = g.end
+}
+
+/// `n` bytes of the store at `at`, from the file or the records not yet written.
+priv fn GitStore.bytes_at(g: GitStore, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { b => b.len() == n } {
+    read_part(g.fd, g.tail, g.flushed, at, n)?
+}
+
 /// Keeps the objects before `end`, the end a checkpoint saved: the rest is derived again.
 pub fn GitStore.cut(mut g: GitStore, end: u64) needs { std.sys.Fs } fails { std.sys.IoError } requires end >= GIT_HEAD && end <= g.end() ensures { _ => g.end() == end } {
-    if end < g.end { g.held.cut(g.fd, end)? }
+    if end >= g.flushed {
+        g.tail = g.tail[0..end - g.flushed].to_vec()
+    } else {
+        g.held.cut(g.fd, end)?
+        g.tail = []
+        g.flushed = end
+    }
     g.end = end
 }
 
@@ -114,7 +145,7 @@ pub fn GitStore.find(g: GitStore, id: bloodline.git.Oid) -> Option<(u64, u64)> n
     let .Some(v) = row else { return .None }
     let at = std.bytes.load_u64_le(v, 0)
     if at < GIT_HEAD || at > g.end || g.end - at < GIT_RECORD { return .None }
-    let head = std.sys.Fs.read_exact_at(g.fd, at, GIT_RECORD)?
+    let head = g.bytes_at(at, GIT_RECORD)?
     if head[0..20] != git_key(id)[0..20] || g.end - at - GIT_RECORD < std.bytes.load_u32_le(head, 21).to_u64() { return .None }
     .Some((at, std.bytes.load_u64_le(v, 8)))
 }
@@ -159,6 +190,7 @@ pub fn GitStore.put_tree(mut g: GitStore, body: [u8], base: Option<GitBase>) -> 
 /// Appends the record of object `id` of kind `k`, storing `bytes`: the object whole when `back`
 /// is 0, else a delta against the record `back` bytes before it, of version [[git_skip_base]] of
 /// `n`. Names it in the table with `pos`. The store, which ended at `start`, then ends after it.
+/// The record is kept in memory until [[GIT_BUFFER]] bytes are, or until [[GitStore.flush]].
 priv fn GitStore.append_from(mut g: GitStore, id: bloodline.git.Oid, k: bloodline.git.Kind, bytes: [u8], back: u64, n: u64, pos: u64, start: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires start == g.end() && (back == 0) == (n == 0) && n < GIT_SPAN && back < GIT_BACK && back <= start - GIT_HEAD ensures { _ => g.end() == start + GIT_RECORD + bytes.len() } {
     let rec = std.bytes.Bytes.with_capacity(GIT_RECORD + bytes.len())
     id.push_raw(mut rec)
@@ -167,8 +199,10 @@ priv fn GitStore.append_from(mut g: GitStore, id: bloodline.git.Oid, k: bloodlin
     rec.push_u32_le(back.to_u32())
     rec.push_byte(n.to_u8())
     rec.push_bytes(bytes)
-    g.end += write_all_at(g.fd, start, rec.view_of())?
+    g.tail.push_bytes(rec.view_of())
+    g.end += rec.len()
     g.name(id, start, pos)?
+    if g.tail.len() >= GIT_BUFFER { g.flush()? }
 }
 
 /// Names object `id` in the table as the record at `at`, with main position `pos`.
@@ -183,9 +217,13 @@ priv fn GitStore.name(mut g: GitStore, id: bloodline.git.Oid, at: u64, pos: u64)
 }
 
 /// Orders the objects and their table on disk after the log `log` proves synced and the tables
-/// in `extra`, for a checkpoint that names them ([[bloodline.saved.put_roots]]).
+/// in `extra`, for a checkpoint that names them ([[bloodline.saved.put_roots]]). Writes the
+/// records kept in memory first.
 pub fn GitStore.order(mut g: GitStore, move log: bloodline.saved.LogSynced, move extra: Vec<bloodline.table.Ordered>) -> bloodline.saved.NodesOrdered needs { std.sys.Fs } fails { std.sys.IoError } {
-    let ids = g.ids.order() catch {
+    let ids = try {
+        g.flush()?
+        g.ids.order()?
+    } catch {
         e => {
             for o in move extra { let _ = bloodline.table.spent(move o) }
             bloodline.saved.unused(bloodline.saved.tables_ordered(move log, []))

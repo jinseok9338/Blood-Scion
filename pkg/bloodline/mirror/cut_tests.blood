@@ -12,15 +12,15 @@ priv fn mirror_agrees(r: Repo, mut m: GitMirror) -> bool needs { std.sys.Fs, Blo
     true
 }
 
-/// Lands the steps and mirrors each, a checkpoint after every position, then checks what a reboot finds.
-priv layer MirrorSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
+/// Lands the steps and mirrors them, a checkpoint every `every` positions, then checks what a reboot finds.
+priv layer MirrorSweep(every: u64): std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
     fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/r")? }
     fn run() fails { std.sys.IoError } {
         try {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
             land_steps(r)?
-            let m = GitMirror.open(r, 1)?
+            let m = GitMirror.open(r, every)?
             defer GitMirror.close(move m)
             m.advance(r, r.shown())?
         } catch {
@@ -32,7 +32,7 @@ priv layer MirrorSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.
         try {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
-            let m = GitMirror.open(r, 1)?
+            let m = GitMirror.open(r, every)?
             defer GitMirror.close(move m)
             mirror_agrees(r, mut m)?
         } catch {
@@ -42,11 +42,13 @@ priv layer MirrorSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.
     }
 }
 
-test "a power cut at any disk operation while mirroring leaves a mirror that derives the same commit for every position on main" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, MirrorSweep } {
-        let s = std.sim.sim_fs_cut_sweep()?
-        assert s.edges > 10
-        assert s.passed()
+test "a power cut at any disk operation while mirroring, with a checkpoint after every position or every third, leaves a mirror that derives the same commit for every position on main" {
+    for every in [1u64, 3] {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, MirrorSweep(every) } {
+            let s = std.sim.sim_fs_cut_sweep()?
+            assert s.edges > 10
+            assert s.passed()
+        }
     }
 }
 
