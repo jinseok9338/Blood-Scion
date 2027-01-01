@@ -45,6 +45,13 @@ pub struct NewAgent {
     pub bytes_per_day: u64 = 0
 }
 
+/// A sign-in at an OpenID provider: subject `subject` of issuer `issuer` (its `iss`).
+@derive(std.Json, Eq, Show)
+pub struct SignIn {
+    pub issuer: str
+    pub subject: str
+}
+
 /// An agent's write limits.
 @derive(std.Json, Copy, Eq, Show)
 pub struct AgentLimits {
@@ -203,6 +210,21 @@ pub shareable service Host {
     @http.body(l)
     @http.headers(authorization: "Authorization")
     fn set_limits(name: str, l: AgentLimits, authorization: Option<str>) -> User fails { http.Answered }
+
+    /// Links sign-in `s` to user `name`, a standing user who is no agent, so an ID token for it
+    /// logs in as `name`: the operator may. Answers the user's sign-ins. 409 when it is linked to
+    /// another user.
+    @http.put(path: "/users/{name}/identities", max_body: 4096, body_plan: .Worker)
+    @http.body(s)
+    @http.headers(authorization: "Authorization")
+    fn link(name: str, s: SignIn, authorization: Option<str>) -> Vec<Linked> fails { http.Answered }
+
+    /// Unlinks sign-in `subject` of `issuer` from user `name`: the operator may. Answers the
+    /// user's sign-ins; one not linked writes nothing.
+    @http.delete(path: "/users/{name}/identities", max_body: 0, body_plan: .Worker)
+    @http.query_params(issuer: "issuer", subject: "subject")
+    @http.headers(authorization: "Authorization")
+    fn unlink(name: str, issuer: str, subject: str, authorization: Option<str>) -> Vec<Linked> fails { http.Answered }
 
     /// Agent `name`'s limits and what is left of them: the operator, the agent or its owner may read them.
     @http.get(path: "/users/{name}/quota", max_body: 0)

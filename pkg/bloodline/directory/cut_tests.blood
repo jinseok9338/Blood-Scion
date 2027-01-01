@@ -1,11 +1,12 @@
 namespace bloodline
 
-/// Five runs of five directory changes, each sent in order: make user `ada`, org `acme`, team `eng`
+/// Six runs of five directory changes, each sent in order: make user `ada`, org `acme`, team `eng`
 /// of it, put `ada` in it, disable `ada`; make `ada` and `acme`, give `ada` `land` on `acme/site`,
 /// then `admin` in its place, then take it away; make `ada` and `acme`, issue `ada` two
 /// tokens, and withdraw the first; and make `ada` and `acme`, issue a token, reissue it in place of
 /// the first (its answer lost), and withdraw the new one; and make `ada` and `acme`, make agent
-/// `bot` for `ada`, change its limits and disable it.
+/// `bot` for `ada`, change its limits and disable it; and make `ada` and `acme`, link two sign-ins
+/// to `ada` and unlink the first.
 priv fn cut_runs() -> Vec<Vec<Enrollment>> {
     let ada = Principal.User { name: "ada" }
     let people: Vec<Enrollment> = [.Team { org: "acme", name: "eng", parent: "", display: "" }, .Join { org: "acme", team: "eng", user: "ada" }, .Disable { who: ada.clone(), why: "left" }]
@@ -15,7 +16,8 @@ priv fn cut_runs() -> Vec<Vec<Enrollment>> {
     let lost: Vec<Enrollment> = [.Issue { id: "00000000000000b1", hash: std.text.repeat("3", 64), user: "ada", expires: 9, scopes: [Scope { org: "acme", role: .Read }] }, .Reissue { replaces: "00000000000000b1", id: "00000000000000b2", hash: std.text.repeat("4", 64), user: "ada", expires: 9, scopes: [Scope { org: "acme", role: .Read }] }, .Withdraw { id: "00000000000000b2", why: "done" }]
     let runs: Vec<Vec<Enrollment>> = []
     let agents: Vec<Enrollment> = [.Agent { name: "bot", owner: "ada", display: "", lands_per_hour: 2, bytes_per_day: 9 }, .Limits { name: "bot", lands_per_hour: 3, bytes_per_day: 9 }, .Disable { who: .User { name: "bot" }, why: "off" }]
-    for rest in [people, roles, tokens, lost, agents] {
+    let links: Vec<Enrollment> = [.Link { user: "ada", issuer: "https://i", subject: "1" }, .Link { user: "ada", issuer: "https://i", subject: "2" }, .Unlink { issuer: "https://i", subject: "1" }]
+    for rest in [people, roles, tokens, lost, agents, links] {
         let run: Vec<Enrollment> = [.User { name: "ada", display: "" }, .Org { name: "acme", display: "" }]
         for e in rest { run.push(e.clone()) }
         runs.push(run)
@@ -42,7 +44,7 @@ priv fn first_failed_enroll(k: u64, ops: Vec<Enrollment>) -> (u64, str) needs { 
     (0, "")
 }
 
-test "after a power cut at any disk operation, every directory change, role given or taken, and token issued or withdrawn answered is in effect, one answered failed is not, and one answered unknown is written once when sent again" {
+test "after a power cut at any disk operation, every directory change, role given or taken, token issued or withdrawn, and sign-in linked or unlinked answered is in effect, one answered failed is not, and one answered unknown is written once when sent again" {
     let unknown: u64 = 0
     for ops in cut_runs() {
         for k in 1..80 {

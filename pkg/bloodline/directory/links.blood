@@ -1,0 +1,52 @@
+/// Users' sign-ins at an OpenID provider: a subject of an issuer linked to one user. No IO.
+namespace bloodline
+
+/// The longest issuer URL or subject a link takes, in bytes.
+pub const MAX_IDENTITY: u64 = 255
+
+/// Subject `subject` of OpenID issuer `issuer` signs in as `user`.
+@derive(std.Json, Eq, Show)
+pub struct Linked {
+    pub user: str
+    pub issuer: str
+    pub subject: str
+    pub made: Made
+}
+
+priv fn link_key(issuer: str, subject: str) -> str { "$issuer\n$subject" }
+
+/// The user subject `subject` of `issuer` signs in as, if linked.
+pub fn Directory.linked(x: Directory, issuer: str, subject: str) -> Option<Linked> { x.links.get_cloned(link_key(issuer, subject)) }
+
+/// The sign-ins linked to `user`, by issuer then subject.
+pub fn Directory.links_of(x: Directory, user: str) -> Vec<Linked> {
+    let out = [l.clone() for k in x.links.keys_view() if (x.links.get_cloned(k) is .Some(l) && l.user == user)]
+    out.sort_by { a, b => link_key(a.issuer, a.subject).cmp(link_key(b.issuer, b.subject)) }
+    out
+}
+
+/// Whether `issuer` is an http or https URL and `subject` a value, each 1 to [[MAX_IDENTITY]] bytes
+/// of printable ASCII without spaces.
+pub fn is_identity(issuer: str, subject: str) -> bool {
+    if !(issuer.starts_with("https://") || issuer.starts_with("http://")) { return false }
+    for s in [issuer.clone(), subject.clone()] {
+        if s.is_empty() || s.len() > MAX_IDENTITY { return false }
+        for i in 0..s.len() { if s.byte(i) <= 32 || s.byte(i) >= 127 { return false } }
+    }
+    true
+}
+
+/// Refuses a link of a malformed identity, of a user the directory does not hold, or of an agent.
+pub fn Directory.check_link(x: Directory, user: str, issuer: str, subject: str) fails { Invalid, Missing } {
+    if !is_identity(issuer, subject) { fail Invalid { kind: .BadIdentity, paths: [issuer.clone()] } }
+    check_part(user)?
+    if x.user(user) is .None { fail Missing { kind: .User, name: user.clone() } }
+    if x.is_agent(user) { fail Invalid { kind: .BadAgent, paths: [user.clone()] } }
+}
+
+/// Why a link may not be made: a disabled user, or the identity linked to another user.
+pub fn Directory.link_conflict(x: Directory, user: str, issuer: str, subject: str) -> Option<NameConflict> {
+    if x.is_disabled(Principal.User { name: user.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: user.clone() }) }
+    if x.linked(issuer, subject) is .Some(l) && l.user != user { return .Some(NameConflict { kind: .IdentityTaken, name: subject.clone() }) }
+    .None
+}

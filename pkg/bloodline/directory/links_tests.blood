@@ -1,0 +1,35 @@
+namespace bloodline
+
+test "a sign-in links to one standing user who is no agent, moves only by unlinking it first, and unlinking takes it away" {
+    provide { std.sys.Random.Fixed } {
+        let x = agent_world()?
+        let iss = "https://issuer.test"
+        x.apply(.Link { user: "ada", issuer: iss.clone(), subject: "s-1" }, .None, 4000, "")?
+        x.apply(.Link { user: "ada", issuer: iss.clone(), subject: "s-2" }, .None, 4010, "")?
+        assert x.linked(iss, "s-1") is .Some(l) && l.user == "ada" && l.made.at == 4000 && x.links_of("ada").len() == 2 && x.linked(iss, "s-3") is .None
+        assert x.holds(.Link { user: "ada", issuer: iss.clone(), subject: "s-1" }, "") && !x.holds(.Link { user: "bo", issuer: iss.clone(), subject: "s-1" }, "")
+        for (e, want) in [
+            (Enrollment.Link { user: "bo", issuer: iss.clone(), subject: "s-1" }, "conflict Kind.IdentityTaken"),
+            (Enrollment.Link { user: "bot", issuer: iss.clone(), subject: "s-9" }, "invalid Kind.BadAgent"),
+            (Enrollment.Link { user: "nobody", issuer: iss.clone(), subject: "s-9" }, "missing Kind.User"),
+            (Enrollment.Link { user: "bo", issuer: "ftp://issuer", subject: "s-9" }, "invalid Kind.BadIdentity"),
+            (Enrollment.Link { user: "bo", issuer: iss.clone(), subject: "has space" }, "invalid Kind.BadIdentity"),
+            (Enrollment.Link { user: "bo", issuer: iss.clone(), subject: "" }, "invalid Kind.BadIdentity"),
+            (Enrollment.Link { user: "bo", issuer: iss.clone(), subject: std.text.repeat("s", MAX_IDENTITY + 1) }, "invalid Kind.BadIdentity"),
+            (Enrollment.Unlink { issuer: "", subject: "s-1" }, "invalid Kind.BadIdentity"),
+        ] {
+            let got = try { x.apply(e, .None, 5000, "")?; "ok" } catch {
+                NameConflict { kind, .. } => "conflict $kind",
+                Invalid { kind, .. } => "invalid $kind",
+                Missing { kind, .. } => "missing $kind",
+            }
+            assert got == want
+        }
+        x.apply(.Unlink { issuer: iss.clone(), subject: "s-1" }, .None, 5010, "")?
+        assert x.linked(iss, "s-1") is .None && x.holds(.Unlink { issuer: iss.clone(), subject: "s-1" }, "")
+        x.apply(.Link { user: "bo", issuer: iss.clone(), subject: "s-1" }, .None, 5020, "")?
+        x.apply(.Disable { who: .User { name: "ada" }, why: "left" }, .None, 5030, "")?
+        assert try { x.apply(.Link { user: "ada", issuer: iss.clone(), subject: "s-5" }, .None, 5040, "")?; false } catch { NameConflict { kind, .. } => kind == .PrincipalDisabled, _ => ? }
+        assert is_identity("http://127.0.0.1:9/i", "x") && !is_identity("https://i", "a\tb") && !is_identity("issuer", "x")
+    }
+}

@@ -51,6 +51,15 @@ pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Sq
         enroll_answer("set_limits", .Limits { name: name.clone(), lands_per_hour: l.lands_per_hour, bytes_per_day: l.bytes_per_day }, authorization, "", Need.Own { user: owner })?
         user_of("set_limits", name)?
     }
+    fn link(name: str, s: bloodline.SignIn, authorization: Option<str>) -> Vec<bloodline.Linked> fails { http.Answered } {
+        enroll_answer("link", .Link { user: name.clone(), issuer: s.issuer.clone(), subject: s.subject.clone() }, authorization, "", Need.Operator)?
+        Repos.directory().links_of(name)
+    }
+    fn unlink(name: str, issuer: str, subject: str, authorization: Option<str>) -> Vec<bloodline.Linked> fails { http.Answered } {
+        if Repos.directory().linked(issuer, subject) is .Some(l) && l.user != name { fail answer("unlink", 409, bloodline.NameConflict { kind: .IdentityTaken, name: subject.clone() }.problem()) }
+        enroll_answer("unlink", .Unlink { issuer: issuer.clone(), subject: subject.clone() }, authorization, "", Need.Operator)?
+        Repos.directory().links_of(name)
+    }
     fn guide() -> http.Response { http.Response.text(200, llms_txt()) }
     fn repository(org: str, repo: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response { repo_answer(root, org, repo, quotas, mut r) }
     fn audit(actor: Option<str>, behalf: Option<str>, repo: Option<str>, since: Option<u64>, until: Option<u64>, after: Option<str>, limit: Option<u64>, authorization: Option<str>) -> Vec<bloodline.AuditLine> fails { http.Answered } {
