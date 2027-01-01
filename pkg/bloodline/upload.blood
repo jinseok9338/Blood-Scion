@@ -88,9 +88,13 @@ pub fn send_blob(api: Api.Http.Client, bytes: [u8], base: Option<str>) -> str ne
 pub struct Batch {
     priv body: std.bytes.Bytes
     priv count: u64
+    priv ids: Vec<str>
 }
 
-pub fn Batch.new() -> Batch { Batch { body: std.bytes.Bytes.new(), count: 0 } }
+pub fn Batch.new() -> Batch { Batch { body: std.bytes.Bytes.new(), count: 0, ids: [] } }
+
+/// Whether blob `id` waits in the batch, not stored yet: a blob that grows from it must wait for the batch to go.
+pub fn Batch.holds(b: Batch, id: str) -> bool requires is_id(id) { b.ids.contains(id) }
 
 /// Whether `bytes` go up in a batch: a larger blob goes alone, through [[send_blob]].
 pub fn fits_batch(bytes: [u8]) -> bool { bytes.len() + 72 <= CHUNK }
@@ -100,18 +104,20 @@ pub fn Batch.full(b: Batch, bytes: [u8]) -> bool { b.count == BATCH_IDS || b.bod
 
 pub fn Batch.add(mut b: Batch, bytes: [u8], base: Option<str>) requires fits_batch(bytes) && !b.full(bytes) {
     push_frame(mut b.body, if base is .Some(id) && is_id(id) { id.clone() } else { NO_BASE }, bytes)
+    b.ids.push(hex_id(bytes))
     b.count += 1
 }
 
 /// Sends the batch, if it holds anything, and empties it: the ids of its blobs, in the order added.
-/// An answer with another number of ids, or one that is not an id, fails as undecodable.
-pub fn Batch.send(mut b: Batch, api: Api.Http.Client) -> Vec<str> needs { http.Call } fails { http.ClientError } ensures { ids => b.count == 0 && all_ids(ids) } {
+/// An answer other than the ids of the blobs added fails as undecodable.
+pub fn Batch.send(mut b: Batch, api: Api.Http.Client) -> Vec<str> needs { http.Call } fails { http.ClientError } ensures { ids => b.count == 0 && b.ids.is_empty() && all_ids(ids) } {
     if b.count == 0 { return [] }
     let ids = api.put_blobs(std.mem.replace(mut b.body, std.bytes.Bytes.new()).view_of())?
-    if ids.len() != b.count || !all_ids(ids) {
-        fail http.ClientError.Response { method: .Put, url: "${api.base}/blobs/many", status: 200, headers: http.ClientHeaders.new(), body: [], kind: .Decode { detail: "${ids.len()} ids for ${b.count} blobs" } }
+    if ids != b.ids {
+        fail http.ClientError.Response { method: .Put, url: "${api.base}/blobs/many", status: 200, headers: http.ClientHeaders.new(), body: [], kind: .Decode { detail: "${ids.len()} ids for ${b.count} blobs, or other ids" } }
     }
     b.count = 0
+    b.ids.clear()
     ids
 }
 
