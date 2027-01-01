@@ -188,7 +188,7 @@ test "git fields sent with a commit over HTTP come back in the log, and a gitlin
 }
 
 test "blobs sent in batches over HTTP come back as their ids in the order added, and each reads back whole" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let first = api.put_blob(std.bytes.of_str("version 1"), .None)?
         let sent: Vec<Vec<u8>> = [std.bytes.of_str("version 2"), std.bytes.of_str("other"), std.bytes.of_str("version 2"), [0u8 for _ in 0..600_000]]
