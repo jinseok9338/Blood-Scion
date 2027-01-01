@@ -1,0 +1,36 @@
+namespace bloodline.server
+
+/// A POST of `body` to `<base>/git-upload-pack`, as git sends it.
+priv fn post_git_at(base: str, body: [u8]) -> http.TestRes needs { http.Exchange } { http.call_exchange(http.TestReq.post("$base/git-upload-pack").header("content-type", "application/x-git-upload-pack-request").body_bytes(body)) }
+
+test "git reads each repository of a server under its own prefix, and a repository the server does not keep answers 404" {
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.None, Audit.Mem, std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, GitRoutes.Of, Exporter.Every, Open, Room.Plenty, Hardened(counts) } {
+            let _ = Repos.make(bloodline.RepoName { org: "acme", name: "web" })?
+            let web = bloodline.Api.Http.Client { base: "http://local/r/acme/web" }
+            let first = bloodline.Api.Http.Client { base: "http://local/r/default/main" }
+            provide { http.Call.Loopback } {
+                let _ = land_paths(web, ["a", "b/c"])?
+                let _ = land_paths(first, ["x"])?
+            }
+            let heads = provide { http.Call.Loopback } { [web.git_sha(1)?, first.git_sha(1)?] }
+            assert heads[0] != heads[1]
+            for (base, head) in [("/r/acme/web", heads[0].clone()), ("/r/default/main", heads[1].clone())] {
+                let v2 = http.call_exchange(http.TestReq.get("$base/info/refs?service=git-upload-pack").header("git-protocol", "version=2"))
+                assert v2.status == 200 && v2.body == bloodline.git_capabilities("bloodline/$VERSION")
+                assert body_text(post_git_at(base, git_req(["command=ls-refs"]))) == "0032$head HEAD\n003d$head refs/heads/main\n0000"
+                let pack = post_git_at(base, git_req(["command=fetch", "want $head", "no-progress", "done"]))
+                assert pack.status == 200 && pack.body[0..13] == std.bytes.of_str("000dpackfile\n")[..]
+            }
+            assert body_text(post_git_at("/r/acme/web", git_req(["command=fetch", "want ${heads[1]}", "done"]))).contains("ERR not our ref")
+            assert http.call_exchange(http.TestReq.get("/r/acme/nope/info/refs?service=git-upload-pack").header("git-protocol", "version=2")).status == 404
+            assert post_git_at("/r/acme/nope", git_req(["command=ls-refs"])).status == 404
+            assert Exporter.export_step(1) == .Again
+            assert std.sync.Shared.with_mutex(counts, { mut c => c.text() }).contains("route=\"/r/{org}/{repo}/git-upload-pack\"")
+        }
+    }
+}

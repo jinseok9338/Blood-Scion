@@ -28,10 +28,20 @@ test "a token reaches only what its role allows, and anything else is refused be
         (http.Method.Post, "/git-upload-pack", .Some("Bearer $reader"), Access.Allowed { name: "ci" }),
         (http.Method.Post, "/git-upload-pack", .None, Access.Unauthenticated),
         (http.Method.Get, "/info/refs", .Some("Bearer $reader"), Access.Allowed { name: "ci" }),
+        (http.Method.Get, "/r/{org}/{repo}/health", .None, Access.Public),
+        (http.Method.Get, "/r/{org}/{repo}/head", .None, Access.Unauthenticated),
+        (http.Method.Post, "/r/{org}/{repo}/git-upload-pack", .Some("Bearer $reader"), Access.Allowed { name: "ci" }),
+        (http.Method.Post, "/r/{org}/{repo}/land/{id}", .Some("Bearer $reader"), Access.Forbidden { name: "ci" }),
+        (http.Method.Get, "/repos", .Some("Bearer $reader"), Access.Allowed { name: "ci" }),
+        (http.Method.Post, "/repos", .Some("Bearer $writer"), Access.Forbidden { name: "alice" }),
+        (http.Method.Post, "/repos", .Some("Bearer $admin"), Access.Allowed { name: "root" }),
+        (http.Method.Delete, "/repos/{org}/{repo}", .Some("Bearer $writer"), Access.Forbidden { name: "alice" }),
+        (http.Method.Delete, "/repos/{org}/{repo}", .Some("Bearer $admin"), Access.Allowed { name: "root" }),
     ]
     for (method, pattern, auth, want) in cases { assert access(t, method, pattern, auth, 1000) == want }
     assert access(t, http.Method.Get, "/head", .Some("Bearer $reader"), 2000) == Access.Allowed { name: "ci" }
     assert access(t, http.Method.Get, "/head", .Some("Bearer $reader"), 2001) == Access.Unauthenticated
+    for (route, more) in [("/uploads/{id}", true), ("/r/{org}/{repo}/uploads/{id}/end", true), ("/uploads", false), ("/r/{org}/{repo}/head", false)] { assert continues_upload(route) == more }
 }
 
 test "a tokens file line that is not a hash, a role and a name is refused with its line number" {

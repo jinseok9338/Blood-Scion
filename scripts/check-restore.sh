@@ -37,7 +37,7 @@ land_forever() {
     awk -v n="$n" 'BEGIN { for (i = 0; i < 200; i++) printf "commit %d line %d\n", n, i }' > "src/d$((n % 7))/f$((n % 40)).txt"
     [ $((n % 9)) -eq 0 ] && rm -f "src/d$(((n + 3) % 7))/f$(((n + 11) % 40)).txt"
     if ! "$tmp/bl" commit -m "change $n" >/dev/null || ! "$tmp/bl" land >/dev/null; then touch "$tmp/writer.failed"; return 1; fi
-    printf '%s\n' "$(curl -fsS "http://127.0.0.1:$port/head")" >> "$tmp/heads"
+    printf '%s\n' "$(curl -fsS "http://127.0.0.1:$port/r/default/main/head")" >> "$tmp/heads"
     n=$((n + 1))
   done
 }
@@ -55,7 +55,7 @@ wait_lands() {
 }
 
 check() {
-  url="http://127.0.0.1:$1"
+  url="http://127.0.0.1:$1/r/default/main"
   head=$(curl -fsS "$url/head") || return 1
   at=$(grep -n -x "$head" "$tmp/heads" | cut -d: -f1)
   from=$(grep -n -x "$start" "$tmp/heads" | cut -d: -f1)
@@ -65,7 +65,7 @@ check() {
   awk -v n="$at" 'NR <= n { a[NR] = $0 } END { for (i = n; i > n - 100 && i > 0; i--) print a[i] }' "$tmp/heads" > "$tmp/$2.want-log"
   cmp -s "$tmp/$2.log" "$tmp/$2.want-log" || { echo "$2: /log differs from the first server's history"; return 1; }
   curl -fsS "$url/list/main" > "$tmp/$2.list" || return 1
-  curl -fsS "http://127.0.0.1:$port/list/$head" > "$tmp/$2.want-list" || return 1
+  curl -fsS "http://127.0.0.1:$port/r/default/main/list/$head" > "$tmp/$2.want-list" || return 1
   cmp -s "$tmp/$2.list" "$tmp/$2.want-list" || { echo "$2: the files on main differ from the first server's at $head"; return 1; }
   "$tmp/bl" clone "$url" "$tmp/$2.clone" >/dev/null || { echo "$2: bl clone failed"; return 1; }
   jq -r '.[] | "\(.blob)  \(.path)"' "$tmp/$2.list" > "$tmp/$2.sums"
@@ -76,26 +76,28 @@ check() {
   echo "$2: main is landing $at of $(landings) (landing $from when the copy began); $files files read back"
 }
 
-mkdir -p "$tmp/repo" "$tmp/good" "$tmp/bad"
-serve "$tmp/repo" "$port"
+mkdir -p "$tmp/root" "$tmp/good" "$tmp/bad"
+# The first repository of the root; each copy is served as a root of its own, which takes it as its first.
+repo="$tmp/root/repos/default/main"
+serve "$tmp/root" "$port"
 export USER=ci
-"$tmp/bl" clone "http://127.0.0.1:$port" "$tmp/work" >/dev/null
+"$tmp/bl" clone "http://127.0.0.1:$port/r/default/main" "$tmp/work" >/dev/null
 : > "$tmp/heads"
 land_forever > "$tmp/writer.log" 2>&1 &
 writer=$!
 pids="$pids $writer"
 wait_lands "$commits"
 
-start=$(curl -fsS "http://127.0.0.1:$port/head")
-cp "$tmp/repo/format" "$tmp/good/"
-cp "$tmp/repo/log" "$tmp/good/"
+start=$(curl -fsS "http://127.0.0.1:$port/r/default/main/head")
+cp "$repo/format" "$tmp/good/"
+cp "$repo/log" "$tmp/good/"
 wait_lands 2
-cp "$tmp/repo/blobs.pack" "$tmp/good/"
+cp "$repo/blobs.pack" "$tmp/good/"
 
-cp "$tmp/repo/format" "$tmp/bad/"
-cp "$tmp/repo/blobs.pack" "$tmp/bad/"
+cp "$repo/format" "$tmp/bad/"
+cp "$repo/blobs.pack" "$tmp/bad/"
 wait_lands 2
-cp "$tmp/repo/log" "$tmp/bad/"
+cp "$repo/log" "$tmp/bad/"
 touch "$tmp/stop"
 wait "$writer" || fail "the writer failed: $(cat "$tmp/writer.log")"
 

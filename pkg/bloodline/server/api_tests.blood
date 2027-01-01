@@ -55,11 +55,12 @@ test "llms.txt explains the server and lists every endpoint it serves" {
         let text = std.bytes.to_str(res.body.as_bytes())?
         assert text.starts_with("# Bloodline")
         assert text.contains("Server version $VERSION serves")
-        assert text.contains("`GET /log?path&limit`")
-        for ep in bloodline.Api.Http.contract().endpoints {
+        assert text.contains("`GET /r/{org}/{repo}/log?path&limit`")
+        for ep in bloodline.Host.Http.contract().endpoints {
             assert text.contains("`${http.method_name(ep.method)} ${ep.path}")
         }
-        assert text.contains("`GET /head`: The id of the newest changeset on main")
+        assert text.contains("`GET /r/{org}/{repo}/head`: The id of the newest changeset on main")
+        assert text.contains("`POST /repos`: Makes the empty repository")
     }
 }
 

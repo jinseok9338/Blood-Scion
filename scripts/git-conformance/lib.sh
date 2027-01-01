@@ -1,7 +1,9 @@
 # Helpers of scripts/check-git-conformance.sh. Each case runs in its own folder, with its own
 # repository and server.
 port=${BLOODLINE_CONFORMANCE_PORT:-18990}
-url="http://127.0.0.1:$port"
+url="http://127.0.0.1:$port/r/default/main"
+# The first repository of the server's root ./srv, where bl export reads it.
+repo=srv/repos/default/main
 pid=""
 auth=""
 reader=""
@@ -22,10 +24,10 @@ setup() {
   git config --global advice.detachedHead false
 }
 
-# serve [TOKENS]: serves ./repo, made if new, with the tokens file TOKENS if given.
+# serve [TOKENS]: serves the root ./srv, made if new, with the tokens file TOKENS if given.
 serve() {
-  if [ -n "${1:-}" ]; then BLOODLINE_TOKENS_FILE=$1 "$tmp/bloodline-server" "$PWD/repo" "$port" 2>>server.err &
-  else "$tmp/bloodline-server" "$PWD/repo" "$port" 2>>server.err &
+  if [ -n "${1:-}" ]; then BLOODLINE_TOKENS_FILE=$1 "$tmp/bloodline-server" "$PWD/srv" "$port" 2>>server.err &
+  else "$tmp/bloodline-server" "$PWD/srv" "$port" 2>>server.err &
   fi
   pid=$!
   for _ in $(seq 1 200); do curl -s -o /dev/null "$url/health" && return; sleep 0.05; done
@@ -101,10 +103,10 @@ roundtrip() {
   git clone -q --no-local "$1" plain
   same_checkout plain clone
   halt
-  "$bl" export repo out.git > /dev/null
+  "$bl" export "$repo" out.git > /dev/null
   same_history out.git want main
   same_objects "$1" HEAD out.git main
-  "$bl" export repo repo/git.export > /dev/null
+  "$bl" export "$repo" "$repo"/git.export > /dev/null
   serve
   g clone -q "$url" reused
   same_history reused want

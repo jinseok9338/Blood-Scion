@@ -10,61 +10,70 @@ pub fn torn_notice(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
     "kept ${torn.len()} log tail(s) cut off by earlier power cuts, for checking the disk: ${std.text.join(torn, ", ")}. Delete them once checked."
 }
 
-/// Serves the repository in `dir` on every address at `port` until the process stops, keeping
-/// blobs in `store` and the log in `log` too when they are given. Once the log is replayed, says
-/// whether earlier power cuts left torn tails behind.
+/// Serves the repositories of the root `dir` on every address at `port` until the process stops,
+/// keeping blobs in `store` and the log in `log` too when they are given: then only the first
+/// repository, since those stores hold one. A stage-1 repository in `dir` becomes the first. Once
+/// the logs are replayed, says whether earlier power cuts left torn tails behind.
 pub fn serve(dir: str, port: u16, store: Option<bloodline.S3Config>, log: Option<PgConfig>, access: Option<AccessConfig>)
     needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, http.Client }
     fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
 {
     if store is .Some(c) {
         std.sys.Stdio.eprintln("blobs: kept in ${c.endpoint}/${c.bucket} and on the local disk")
-        provide { bloodline.BlobStore.S3(c) } { with_log(dir, port, log, access)? }
+        provide { bloodline.BlobStore.S3(c) } { with_log(dir, port, log, access, true)? }
     } else {
         std.sys.Stdio.eprintln("blobs: on the local disk only")
-        provide { bloodline.BlobStore.None } { with_log(dir, port, log, access)? }
+        provide { bloodline.BlobStore.None } { with_log(dir, port, log, access, false)? }
     }
 }
 
-priv fn with_log(dir: str, port: u16, log: Option<PgConfig>, access: Option<AccessConfig>)
+priv fn with_log(dir: str, port: u16, log: Option<PgConfig>, access: Option<AccessConfig>, one: bool)
     needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, bloodline.BlobStore }
     fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
 {
     if log is .Some(p) {
         std.sys.Stdio.eprintln("log: kept in PostgreSQL as `${p.repo}` and on the local disk")
-        provide { bloodline.LogStore.Pg(p.url, p.repo) } { listen(dir, port, access)? }
+        provide { bloodline.LogStore.Pg(p.url, p.repo) } { listen(dir, port, access, true)? }
     } else {
         std.sys.Stdio.eprintln("log: on the local disk only")
-        provide { bloodline.LogStore.None } { listen(dir, port, access)? }
+        provide { bloodline.LogStore.None } { listen(dir, port, access, one)? }
     }
 }
 
-priv fn listen(dir: str, port: u16, access: Option<AccessConfig>)
+/// Opens the root `dir`, holding it while it serves: all its repositories, or with `one` only the first.
+priv fn listen(dir: str, port: u16, access: Option<AccessConfig>, one: bool)
     needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, bloodline.BlobStore, bloodline.LogStore }
     fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
 {
-    let notice = torn_notice(dir)?
-    if !notice.is_empty() { std.sys.Stdio.eprintln(notice) }
-    provide { Audit.Stderr } { gated(dir, port, access)? }
+    let (lock, found) = bloodline.open_root(dir)?
+    defer bloodline.hosts.RootLock.release(move lock)
+    let names: Vec<bloodline.RepoName> = [n.clone() for n in found if !one || n == bloodline.RepoName.first()]
+    if names.len() < found.len() { std.sys.Stdio.eprintln("repositories: an external store holds one repository, so only ${bloodline.RepoName.first().text()} is served; not served: ${std.text.join([n.text() for n in found if n != bloodline.RepoName.first()], ", ")}") }
+    std.sys.Stdio.eprintln("repositories: ${names.len()}, under /r/{org}/{repo}")
+    for n in names {
+        let notice = torn_notice(bloodline.repo_dir(dir, n))?
+        if !notice.is_empty() { std.sys.Stdio.eprintln("${n.text()}: $notice") }
+    }
+    provide { Audit.Stderr, Repos.On(lock.hosting(), names) } { gated(dir, port, access, one)? }
 }
 
-priv fn gated(dir: str, port: u16, access: Option<AccessConfig>)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, bloodline.BlobStore, bloodline.LogStore, Audit }
-    fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
+priv fn gated(dir: str, port: u16, access: Option<AccessConfig>, one: bool)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, bloodline.BlobStore, bloodline.LogStore, Audit, Repos }
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane } { open_to(dir, port, access)? }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane } { open_to(dir, port, access, one)? }
 }
 
-priv fn open_to(dir: str, port: u16, access: Option<AccessConfig>)
-    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, bloodline.BlobStore, bloodline.LogStore, Audit, bloodline.Squeeze }
-    fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
+priv fn open_to(dir: str, port: u16, access: Option<AccessConfig>, one: bool)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, bloodline.BlobStore, bloodline.LogStore, Audit, bloodline.Squeeze, Repos }
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
     if access is .Some(a) {
         std.sys.Stdio.eprintln("auth: ${a.tokens.len()} token(s) accepted, ${a.rate} requests a second each; listening on every address")
-        provide { Identity.FromTokens(a.tokens), Opener.Fresh, Live(dir), bloodline.Api.Http.App, Gate(a.tokens, a.rate) } { run(http.ANY_ADDR, port)? }
+        provide { Identity.FromTokens(a.tokens), Many(dir, one), bloodline.Host.Http.App, GitRoutes.Of, Exporter.Every, Gate(a.tokens, a.rate) } { run(http.ANY_ADDR, port)? }
     } else {
         std.sys.Stdio.eprintln("auth: off (no BLOODLINE_TOKENS_FILE), so only this machine may connect: listening on 127.0.0.1")
-        provide { Identity.Anyone, Opener.Fresh, Live(dir), bloodline.Api.Http.App, Open } { run(http.LOOPBACK, port)? }
+        provide { Identity.Anyone, Many(dir, one), bloodline.Host.Http.App, GitRoutes.Of, Exporter.Every, Open } { run(http.LOOPBACK, port)? }
     }
 }
 
@@ -78,11 +87,11 @@ priv layer Open: http.HeadGate {
 /// sniffing or framing it. Every request it answers is counted for `GET /metrics`, which it serves
 /// itself, and written to the [[Audit]] log as one `request` line. While the [[Room]] is full, a
 /// request that does not continue an upload is answered [[busy]] before anything else looks at it.
-priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRead, Room, Identity, Audit, std.sys.Clock } {
+priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRoutes, Room, Identity, Audit, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         b.add(http.Method.Get, "/metrics", METRICS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
-        git_routes(mut b)?
+        git_routes(mut b, GitRoutes.prefix())?
     }
 
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
@@ -103,16 +112,16 @@ priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
-        if req.route_id() == GIT_UPLOAD_ROUTE { return counted(counts, req, start, upload_pack(meta, req)) }
-        let answer = if req.route_id() == METRICS_ROUTE { http.Response.text(200, std.sync.Shared.with_mutex(counts, { mut c => c.text() })) } else if req.route_id() == GIT_REFS_ROUTE { info_refs(req) } else { http.App.handle(mut req) }
+        if req.route_id() == GIT_UPLOAD_ROUTE { return counted(counts, req, start, GitRoutes.upload(meta, req)) }
+        let answer = if req.route_id() == METRICS_ROUTE { http.Response.text(200, std.sync.Shared.with_mutex(counts, { mut c => c.text() })) } else if req.route_id() == GIT_REFS_ROUTE { GitRoutes.refs(req) } else { http.App.handle(mut req) }
         tally(counts, req, answer.status, start)
         let _ = std.mem.trim_heap()
         http.Outcome.Reply(move answer)
     }
 
-    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { pull_pack(flight, mut out) }
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { GitRoutes.pull(flight, mut out) }
 
-    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { GitRead.forget(meta.request_id) }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { GitRoutes.forget(meta.request_id) }
 
     fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
         for (name, value) in SECURITY_HEADERS { let _ = set_fixed(mut head, name, value) }
@@ -178,7 +187,7 @@ pub const WORKERS: u64 = 8
 /// of its own keeps the git export within [[EXPORT_EVERY]] positions of main and stops, after the
 /// step it is taking, when the server does.
 priv fn run(addr: u32, port: u16)
-    needs { std.sys.Fs, bloodline.Api, GitRead, Exporter, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Fs, bloodline.Host, GitRoutes, Exporter, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
     let counts = std.sync.Shared.new_mutex(Counts.empty())
@@ -202,11 +211,11 @@ priv fn run(addr: u32, port: u16)
 /// like the rest; the time counted starts when a worker takes the request. Then it hands the
 /// process's freed heap back to the system: glibc keeps each thread's arena at the most it ever
 /// held, so without this every worker and the compression lane keep their peak.
-priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Api, GitRead, Identity, Audit, std.sys.Clock } {
+priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Host, GitRoutes, Identity, Audit, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
-        if req.route_id() == GIT_UPLOAD_ROUTE { return counted(counts, req, start, upload_pack(meta, req)) }
-        let answer = provide { bloodline.Api.Http.App } { http.App.handle(mut req) }
+        if req.route_id() == GIT_UPLOAD_ROUTE { return counted(counts, req, start, GitRoutes.upload(meta, req)) }
+        let answer = provide { bloodline.Host.Http.App } { http.App.handle(mut req) }
         tally(counts, req, answer.status, start)
         let _ = std.mem.trim_heap()
         http.Outcome.Reply(move answer)

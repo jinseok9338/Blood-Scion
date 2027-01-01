@@ -3,13 +3,25 @@ namespace bloodline.server
 
 /// Serves the [[Repos]] of the root `root` over [[bloodline.Host]]: the list, making and deleting
 /// them, and each one's [[bloodline.Api]] under `/r/{org}/{repo}` from a [[Live]] over its one open
-/// [[Served]].
-pub layer Many(root: str): bloodline.Host needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } {
+/// [[Served]]. With `one`, the stores hold one repository, so making another is refused (409).
+pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } {
     fn repos() -> Vec<bloodline.RepoName> fails { http.Answered } { Repos.names() }
-    fn make_repo(r: bloodline.RepoName) -> bloodline.RepoName fails { http.Answered } { make_answer(r)? }
+    fn make_repo(r: bloodline.RepoName) -> bloodline.RepoName fails { http.Answered } { make_answer(r, one)? }
     fn delete_repo(org: str, repo: str) -> bloodline.RepoName fails { http.Answered } { delete_answer(org, repo)? }
+    fn health() -> str fails { http.Answered } { health_every()? }
     fn guide() -> http.Response { http.Response.text(200, llms_txt()) }
     fn repository(org: str, repo: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response { repo_answer(root, org, repo, mut r) }
+}
+
+priv fn health_every() -> str needs { Repos, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } fails { http.Answered } {
+    let names = Repos.names()
+    for n in names { if Repos.find(n) is .Some(s) { health_of(s)? } }
+    "${names.len()} repositories"
+}
+
+priv fn health_of(move s: std.sync.Shared<Served>) needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } fails { http.Answered } {
+    defer Served.release(move s)
+    let _ = health_on(s)?
 }
 
 /// Repository `org/name` as a name, or the 404 of a repository this server does not keep.
@@ -17,7 +29,8 @@ priv fn kept_name(op: str, org: str, name: str) -> bloodline.RepoName needs { Au
     bloodline.RepoName.of(org, name) catch { bloodline.Invalid { .. } => fail answer(op, 404, bloodline.Missing { kind: .Repository, name: "$org/$name" }.problem()) }
 }
 
-priv fn make_answer(r: bloodline.RepoName) -> bloodline.RepoName needs { Repos, Audit } fails { http.Answered } {
+priv fn make_answer(r: bloodline.RepoName, one: bool) -> bloodline.RepoName needs { Repos, Audit } fails { http.Answered } {
+    if one { fail answer("make_repo", 409, bloodline.Problem { error: "conflict", why: "this server keeps its blobs or log in an external store, which holds one repository", paths: [r.text()] }) }
     let n = bloodline.RepoName.of(r.org, r.name) catch { bloodline.Invalid { kind, paths } => fail answer("make_repo", 400, bloodline.Invalid { kind, paths }.problem()) }
     Repos.make(n) catch {
         bloodline.NameConflict { kind, name } => fail answer("make_repo", 409, bloodline.NameConflict { kind, name }.problem()),

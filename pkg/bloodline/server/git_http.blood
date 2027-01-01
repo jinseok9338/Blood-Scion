@@ -23,11 +23,20 @@ pub shareable service GitRead {
     fn forget(flight: u64)
 }
 
-/// Adds the git routes to `b`. A fetch is answered on a worker: planning a large pack reads much
-/// of the mirror before its first byte goes.
-pub fn git_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-    b.add(http.Method.Get, "/info/refs", GIT_REFS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
-    b.add(http.Method.Post, "/git-upload-pack", GIT_UPLOAD_ROUTE, http.RoutePolicy { max_body: .Some(GIT_UPLOAD_BODY), body_plan: .Worker { max_bytes: .Some(GIT_UPLOAD_BODY) } })?
+/// The git routes of the one repository [[GitRead]] serves, at the root.
+pub layer GitRoutes.One: GitRoutes needs { GitRead } {
+    fn prefix() -> str { "" }
+    fn refs(req: http.Request) -> http.Response { info_refs(req) }
+    fn upload(meta: http.RequestMeta, req: http.Request) -> http.Outcome { upload_pack(meta, req) }
+    fn pull(flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { pull_pack(flight, mut out) }
+    fn forget(flight: u64) { GitRead.forget(flight) }
+}
+
+/// Adds the git routes under `prefix` to `b`. A fetch is answered on a worker: planning a large
+/// pack reads much of the mirror before its first byte goes.
+pub fn git_routes(mut b: http.RouterBuilder, prefix: str) fails { http.RouteConflict } {
+    b.add(http.Method.Get, "$prefix/info/refs", GIT_REFS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
+    b.add(http.Method.Post, "$prefix/git-upload-pack", GIT_UPLOAD_ROUTE, http.RoutePolicy { max_body: .Some(GIT_UPLOAD_BODY), body_plan: .Worker { max_bytes: .Some(GIT_UPLOAD_BODY) } })?
 }
 
 /// Whether the query `q` asks for `service=git-upload-pack`.
@@ -44,10 +53,13 @@ pub fn asks_protocol_two(h: Option<str>) -> bool {
 
 /// The answer to `GET /info/refs`: the v2 capabilities, an `ERR` line for an older protocol, and
 /// 403 for any service but `git-upload-pack`, since this server takes no pushes.
-pub fn info_refs(req: http.Request) -> http.Response needs { GitRead } {
+pub fn info_refs(req: http.Request) -> http.Response needs { GitRead } { refs_answer(req, { => GitRead.advertise() }) }
+
+/// The answer to `GET /info/refs` with `advertise` as the v2 capabilities.
+pub fn refs_answer(req: http.Request, advertise: () -> http.Response from { advertise }) -> http.Response {
     if !asks_upload_pack(req.query()) { return http.Response.text(403, "this server serves git-upload-pack only: it takes no pushes") }
     if !asks_protocol_two(req.header("git-protocol")) { return git_body("advertisement", bloodline.git_v0_refusal()) }
-    GitRead.advertise()
+    advertise()
 }
 
 /// A `200` answer of git service type `kind` (`advertisement` or `result`).

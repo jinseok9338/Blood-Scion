@@ -23,7 +23,7 @@ case_import_linear() {
   git -C src update-ref refs/heads/main "$(cd src && raw "tree $t1\nparent $(git rev-parse HEAD)\nauthor Old <old@example.com> -86400 +0100\ncommitter Old <old@example.com> -86400 +0100\n\nbefore 1970\n")"
   serve; import src; line src > want; shas > mirrored; halt
   cmp -s mirrored want || fail "a commit dated before 1970 did not keep its id"
-  "$bl" export repo out.git > /dev/null
+  "$bl" export "$repo" out.git > /dev/null
   git -C out.git log --first-parent --reverse --format=%H main | cmp -s - want || fail "the export of a commit dated before 1970 is not the source's"
   [ "$(git -C out.git fsck --strict 2>&1 | grep -c badDate)" = "$(git -C src fsck --strict 2>&1 | grep -c badDate)" ] || fail "git fsck finds other faults in the export than in the source"
 }
@@ -64,5 +64,5 @@ case_non_utf8() {
   cmp -s mirrored want || { diff mirrored want || true; fail "GET /git/sha does not give the commits of the latin1 paths"; }
   api "$url/list/main" | grep -q 'caf\\uf7e9' || api "$url/list/main" | grep -q "caf$(printf '\357\237\251')" || fail "main does not show caf\\xe9 as caf U+F7E9: $(api "$url/list/main")"
   g clone -q --no-checkout "$url" latin; same_history latin want; same_objects src latin latin HEAD; halt
-  "$bl" export repo latin.git > /dev/null; same_history latin.git want main; same_objects src latin latin.git main
+  "$bl" export "$repo" latin.git > /dev/null; same_history latin.git want main; same_objects src latin latin.git main
 }

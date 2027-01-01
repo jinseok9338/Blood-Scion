@@ -28,7 +28,7 @@ pub fn busy_at(files: u64) -> u64 ensures { n => n > 0 && n <= max_conns(files) 
 }
 
 /// Whether a request on `route` continues an upload already started (its size, a part or its end).
-pub fn continues_upload(route: str) -> bool { route.starts_with("/uploads/") }
+pub fn continues_upload(route: str) -> bool { repo_route(route).starts_with("/uploads/") }
 
 /// The answer to a request turned away while the server is near its open-file limit.
 pub fn busy() -> http.Response {

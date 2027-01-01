@@ -19,6 +19,11 @@ pub shareable service Host {
     @http.delete(path: "/repos/{org}/{repo}", max_body: 0, body_plan: .Worker)
     fn delete_repo(org: str, repo: str) -> RepoName fails { http.Answered }
 
+    /// How many repositories this server serves, once the blob and log stores of every one
+    /// answer: 503 while one does not, so a load balancer stops sending it requests.
+    @http.get(path: "/health", max_body: 0)
+    fn health() -> str fails { http.Answered }
+
     /// This description, as plain text.
     @http.get(path: "/llms.txt", max_body: 0)
     fn guide() -> http.Response

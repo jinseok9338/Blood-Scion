@@ -18,7 +18,7 @@ blood build bloodline_server.main --release -o "$tmp/bloodline-server" >/dev/nul
 blood build bl.main --release -o "$tmp/bl" >/dev/null
 
 serve() {
-  "$tmp/bloodline-server" "$tmp/repo" "$port" 2>"$tmp/server.err" &
+  "$tmp/bloodline-server" "$tmp/root" "$port" 2>"$tmp/server.err" &
   pid=$!
   for _ in $(seq 1 200); do curl -s -o /dev/null "http://127.0.0.1:$port/health" && return; sleep 0.05; done
   echo "server did not start"; cat "$tmp/server.err"; exit 1
@@ -26,11 +26,12 @@ serve() {
 mem() { if [ -r "/proc/$pid/status" ]; then awk -v k="$1:" '$1 == k { print $2 }' "/proc/$pid/status"; else echo 0; fi }
 stop() { kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""; }
 
-mkdir -p "$tmp/repo"
+mkdir -p "$tmp/root"
+repo="$tmp/root/repos/default/main"
 serve
 empty=$(mem VmRSS)
 export USER=ci
-"$tmp/bl" clone "http://127.0.0.1:$port" "$tmp/work" >/dev/null
+"$tmp/bl" clone "http://127.0.0.1:$port/r/default/main" "$tmp/work" >/dev/null
 cd "$tmp/work"
 mkdir -p src
 awk 'BEGIN { for (i = 0; i < 1500; i++) printf "dep-%04d@%d.%d.%d integrity sha512-%08x%08x\n", i, i % 9, i % 31, i % 17, i * 2654435761 % 4294967296, i * 40503 % 4294967296 }' > deps.lock
@@ -52,10 +53,10 @@ stop
 serve
 index=$(($(mem VmRSS) - empty))
 stop
-pack=$(wc -c < "$tmp/repo/blobs.pack" | tr -d ' ')
-log=$(wc -c < "$tmp/repo/log" | tr -d ' ')
-derived=$(wc -c < "$tmp/repo/derived.pack" | tr -d ' ')
-roots=$(wc -c < "$tmp/repo/derived.roots" | tr -d ' ')
+pack=$(wc -c < "$repo/blobs.pack" | tr -d ' ')
+log=$(wc -c < "$repo/log" | tr -d ' ')
+derived=$(wc -c < "$repo/derived.pack" | tr -d ' ')
+roots=$(wc -c < "$repo/derived.roots" | tr -d ' ')
 
 if [ "${1:-}" = "--update" ]; then
   printf 'pack_bytes %s\nlog_bytes %s\nderived_bytes %s\nroots_bytes %s\npeak_kb %s\nindex_kb %s\n' "$pack" "$log" "$derived" "$roots" "$peak" "$index" > "$baseline"
