@@ -79,26 +79,28 @@ priv fn team_line(t: bloodline.Team) -> str {
 
 /// One `bl role` command: what to do, where (`org` or `org/repo`), to whom, and the role.
 pub struct RoleAsk {
-    pub action: str
     pub at: str
     pub who: str = ""
     pub role: str = ""
     pub team: bool = false
 }
 
+/// What `bl role` does.
+@derive(cli.Value, Copy, Eq, Show)
+pub enum RoleAction { List, Grant, Revoke }
+
 /// What `bl role <action> <server> <org[/repo]> [who]` prints: the org's roles once listed or changed, a line each.
-pub fn role_lines(host: bloodline.Host.Http.Client, a: RoleAsk) -> Vec<str> needs { http.Call } fails { http.ClientError, Refused } {
+pub fn role_lines(host: bloodline.Host.Http.Client, action: RoleAction, a: RoleAsk) -> Vec<str> needs { http.Call } fails { http.ClientError, Refused } {
     let parts = a.at.split("/")
-    if parts.len() > 2 || parts[0].is_empty() { fail Refused { kind: .BadRoleAction, name: a.at.clone() } }
+    if parts.len() > 2 || parts[0].is_empty() { fail Refused { kind: .BadRolePlace, name: a.at.clone() } }
     let org = parts[0].clone()
     let repo = if parts.len() == 2 { parts[1].clone() } else { "" }
     let kind = if a.team { "teams" } else { "users" }
-    let got = if a.action == "list" { host.roles(org)? }
-        else if a.action == "grant" && repo.is_empty() { host.grant_org(org, kind, a.who, a.role, .None)? }
-        else if a.action == "grant" { host.grant_repo(org, repo, kind, a.who, a.role, .None)? }
-        else if a.action == "revoke" && repo.is_empty() { host.revoke_org(org, kind, a.who, .None)? }
-        else if a.action == "revoke" { host.revoke_repo(org, repo, kind, a.who, .None)? }
-        else { fail Refused { kind: .BadRoleAction, name: a.action.clone() } }
+    let got = match action {
+        .List => host.roles(org)?,
+        .Grant => if repo.is_empty() { host.grant_org(org, kind, a.who, a.role, .None)? } else { host.grant_repo(org, repo, kind, a.who, a.role, .None)? },
+        .Revoke => if repo.is_empty() { host.revoke_org(org, kind, a.who, .None)? } else { host.revoke_repo(org, repo, kind, a.who, .None)? },
+    }
     [grant_line(g) for g in got]
 }
 

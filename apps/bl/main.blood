@@ -167,7 +167,7 @@ pub enum Command {
     /// Lists the roles given in an org or a user's repositories (list acme), or gives one (grant acme/web bo --role land; acme alone for all its repositories; --team for a team of the org) or takes it away (revoke); changes need admin there.
     Role {
         @cli.Command(positional: true, help: "list, grant or revoke")
-        action: str,
+        action: RoleAction,
         @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
         server: str,
         @cli.Command(positional: true, help: "Where: an org or user, such as acme, for all its repositories, or one repository, such as acme/web")
