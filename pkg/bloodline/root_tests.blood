@@ -82,7 +82,7 @@ test "a repository made is listed and opens, and making it again is refused" {
 }
 
 test "a repository marked deleted is not made again until it is gone, and no start finds it" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStores.None } {
         let web = RepoName.of("acme", "web")?
         {
             let (lock, _) = open_root("/s")?

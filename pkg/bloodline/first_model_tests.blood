@@ -1,0 +1,100 @@
+namespace bloodline
+
+/// Where `default/main` stands: not served, served from the records under "", or served from a key of its own.
+@derive(Copy, Eq, Hash, Show)
+priv enum First { Gone, Old, New }
+
+/// `default/main` on the disk of the server running now, and whether the stores, which outlive
+/// every disk, mark the records under "" deleted.
+@derive(Copy, Eq, Hash, Show)
+priv struct FirstState {
+    first: First
+    marked: bool
+}
+
+@derive(Copy, Eq, Show)
+priv enum FirstAct { Delete, Make, Restart, Lose }
+
+/// A new folder over stores without the mark starts with `default/main` reading the records under
+/// ""; deleting that one marks them deleted, for good. One made again has a key of its own. A
+/// restart keeps the disk; `Lose` starts on an empty folder over the same stores, where
+/// `default/main` reads "" again only while no mark is there. So `Old` and `marked` never meet.
+@derive(Copy)
+priv struct FirstModel {}
+
+impl verify.Model<FirstState, FirstAct> for FirstModel {
+    fn init(_m: Self, mut out: Vec<FirstState>) { out.push(FirstState { first: .Old, marked: false }) }
+    fn actions(_m: Self, _s: FirstState, mut out: Vec<FirstAct>) {
+        for a in [FirstAct.Delete, FirstAct.Make, FirstAct.Restart, FirstAct.Lose] { out.push(a) }
+    }
+    fn step(_m: Self, s: FirstState, a: FirstAct) -> Option<FirstState> {
+        .Some(match a {
+            .Delete => FirstState { first: .Gone, marked: s.marked || s.first == .Old },
+            .Make => if s.first == .Gone { FirstState { first: .New, marked: s.marked } } else { s },
+            .Restart => s,
+            .Lose => FirstState { first: if s.marked { .Gone } else { .Old }, marked: s.marked },
+        })
+    }
+}
+
+impl verify.Named<FirstAct> for FirstModel {
+    fn action_name(_m: Self, a: FirstAct) -> str { "$a" }
+}
+
+/// Runs `acts` on the root `/s0` over the stores given, each `Lose` moving to the next empty
+/// folder, a delete burying at once, and answers what the last start and the acts after it left.
+priv fn first_after(acts: [FirstAct]) -> FirstState needs { std.sys.Fs, std.sys.Random, LogStores } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported, NameConflict } {
+    let first = RepoName.first()
+    let folder: u64 = 0
+    let at: u64 = 0
+    let seen = FirstState { first: .Gone, marked: false }
+    while at <= acts.len() {
+        let root = "/s$folder"
+        let (lock, found) = open_root(root)?
+        defer bloodline.hosts.RootLock.release(move lock)
+        let h = lock.hosting()
+        let here = forget_first(h, found)?.contains(first)
+        while at < acts.len() && acts[at] != .Restart && acts[at] != .Lose {
+            if acts[at] == .Delete && here {
+                doom_repo(h, first)?
+                bury_repo(h, first)?
+                here = false
+            } else if acts[at] == .Make && !here {
+                create_repo(h, first)?
+                here = true
+            }
+            at += 1
+        }
+        if at == acts.len() {
+            let old = here && store_key(root, first)?.is_empty()
+            seen = FirstState { first: if !here { .Gone } else if old { .Old } else { .New }, marked: first_deleted()? }
+        } else if acts[at] == .Lose {
+            folder += 1
+        }
+        at += 1
+    }
+    seen
+}
+
+priv struct FirstSut {
+    acts: Vec<FirstAct>
+}
+
+impl verify.Sut<FirstState, FirstAct> for FirstSut {
+    fn reset(mut sut: Self) { sut.acts = [] }
+    fn apply(mut sut: Self, a: FirstAct) fails { verify.Refused } { sut.acts.push(a) }
+    fn observe(sut: Self) -> FirstState {
+        provide { std.sys.MemFs, std.sys.Random.Fixed, LogStores.Mem } {
+            let got: Option<FirstState> = try { .Some(first_after(sut.acts)?) } catch { std.sys.IoError { .. } | std.os.Errno { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | NameConflict { .. } => .None }
+            got ?? FirstState { first: .Old, marked: true }
+        }
+    }
+}
+
+test "a deleted default/main never reads the records under \"\" again, on its folder or an empty one over the same stores, every reachable step" {
+    let sp = verify.spec<FirstModel, FirstState, FirstAct>(FirstModel {})
+    let space = sp.explore(.{ name: "first repository" })
+    assert space.states_len() == 3
+    let sut = FirstSut { acts: [] }
+    sp.conform(space, mut sut, .{ name: "first repository" })
+}

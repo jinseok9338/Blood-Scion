@@ -2,7 +2,9 @@ namespace bloodline.server
 
 /// Serves `/s`, lands `main` in `default/main` and `web` in a new `acme/web`, loses both local
 /// disks, and checks that a restarted server serves each main and file from its own key in the
-/// stores; then deletes `acme/web`, makes it again, and checks the new one starts empty under a new key.
+/// stores, as does a server on an empty folder for `default/main`; then deletes `acme/web`, makes it
+/// again, and checks the new one starts empty under a new key. Deleting `default/main` too, a server
+/// on an empty folder serves none until one is made, which starts empty under a key of its own.
 priv fn each_from_its_own() needs { std.sys.Clock, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.LogStores, bloodline.BlobStores, Identity, Audit } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.ClientError } {
     let web = bloodline.RepoName { org: "acme", name: "web" }
     let (main_head, web_head) = {
@@ -11,6 +13,13 @@ priv fn each_from_its_own() needs { std.sys.Clock, bloodline.Squeeze, std.sys.Fs
         provide { Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
             let _ = bloodline.Host.Http.Client { base: "http://local" }.make_repo(web, .None)?
             (land_over("http://local/r/default/main", "main")?, land_over("http://local/r/acme/web", "web")?)
+        }
+    }
+    {
+        let (lock, names) = bloodline.open_root("/u")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), names), Many("/u"), bloodline.Host.Http.App, http.Call.Loopback } {
+            assert bloodline.Api.Http.Client { base: "http://local/r/default/main" }.head()? == main_head
         }
     }
     let key = bloodline.store_key("/s", web)?
@@ -31,6 +40,15 @@ priv fn each_from_its_own() needs { std.sys.Clock, bloodline.Squeeze, std.sys.Fs
         assert bloodline.store_key("/s", web)? != key
         assert bloodline.Api.Http.Client { base: "http://local/r/acme/web" }.head()? == ""
         assert http.call(.Get, "/r/acme/web/files/${web_head}/f").status == 404
+        let _ = host.delete_repo("default", "main", .None)?
+    }
+    let (fresh, found) = bloodline.open_root("/t")?
+    defer bloodline.hosts.RootLock.release(move fresh)
+    provide { Repos.On(fresh.hosting(), found), Many("/t"), bloodline.Host.Http.App, http.Call.Loopback } {
+        assert Repos.names().is_empty() && http.call(.Get, "/r/default/main/head").status == 404
+        let _ = bloodline.Host.Http.Client { base: "http://local" }.make_repo(bloodline.RepoName.first(), .None)?
+        assert bloodline.store_key("/t", bloodline.RepoName.first())?.starts_with("default/main/")
+        assert bloodline.Api.Http.Client { base: "http://local/r/default/main" }.head()? == ""
     }
 }
 

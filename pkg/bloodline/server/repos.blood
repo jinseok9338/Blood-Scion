@@ -38,13 +38,15 @@ pub shareable service Repos {
     fn enroll(e: bloodline.Enrollment, by: Option<bloodline.Provenance>, key: str, p: bloodline.permit.Permit) fails { std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.NameConflict, bloodline.Broken, bloodline.Forbidden }
 }
 
-/// The repositories `names` of the root `h` holds, opened at once, and its directory, whose log is
+/// The repositories `names` of the root `h` holds, but a `default/main` whose records the stores
+/// mark deleted ([[bloodline.forget_first]]), opened at once, and its directory, whose log is
 /// always on the local disk, with a record for every org of `names` that no user or org has the
 /// name of. Makes and deletes go one at a time, under `admin`; lookups take only the list's lock.
 pub layer Repos.On(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>): Repos needs { std.sys.Fs, std.sys.Random, bloodline.LogStores } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
-    let people: bloodline.Repo = open_directory(h, names)?
+    let here: Vec<bloodline.RepoName> = bloodline.forget_first(h, names)?
+    let people: bloodline.Repo = open_directory(h, here)?
     defer bloodline.Repo.close(move people)
-    let kept: Mutex<Vec<Kept>> = open_kept(h, names)?
+    let kept: Mutex<Vec<Kept>> = open_kept(h, here)?
     defer close_kept(move kept)
     let admin: Mutex<u64> = Mutex.new(0)
 
@@ -194,7 +196,7 @@ priv fn make_kept(h: bloodline.hosts.Hosting, people: bloodline.Repo, kept: Mute
 
 /// Marks `n` deleted on disk first, so a restart never serves it again, then drops it from the
 /// list and hands [[Served]] the burial for when its last hold goes.
-priv fn delete_kept(h: bloodline.hosts.Hosting, people: bloodline.Repo, kept: Mutex<Vec<Kept>>, admin: Mutex<u64>, n: bloodline.RepoName, by: Option<bloodline.Provenance>) needs { std.sys.Fs } fails { std.sys.IoError, bloodline.Missing, bloodline.Broken } requires n.valid() {
+priv fn delete_kept(h: bloodline.hosts.Hosting, people: bloodline.Repo, kept: Mutex<Vec<Kept>>, admin: Mutex<u64>, n: bloodline.RepoName, by: Option<bloodline.Provenance>) needs { std.sys.Fs, bloodline.LogStores } fails { std.sys.IoError, bloodline.Missing, bloodline.Broken } requires n.valid() {
     admin.with { mut made =>
         if (kept.with { mut v => kept_at(v, n) }).is_none() { fail bloodline.Missing { kind: .Repository, name: n.text() } }
         let _ = drop_roles(people, n, by)?
