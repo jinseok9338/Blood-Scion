@@ -1,0 +1,106 @@
+/// The audit trail route of [[Many]]: the logs' records, filtered and paged.
+namespace bloodline.server
+
+/// What a trail query asks for; "" and 0 for any.
+pub struct AuditQuery {
+    pub actor: str = ""
+    pub behalf: str = ""
+    pub repo: str = ""
+    pub since: u64 = 0
+    pub until: u64 = 0
+}
+
+/// Whether line `l` matches `q`.
+pub fn AuditQuery.matches(q: AuditQuery, l: bloodline.AuditLine) -> bool {
+    (q.actor.is_empty() || l.actor == q.actor) && (q.behalf.is_empty() || l.on_behalf_of == q.behalf) && (q.since == 0 || l.time >= q.since) && (q.until == 0 || l.time <= q.until)
+}
+
+/// The place a page starts: after the record at `at` of repository `repo`, or everything for "".
+priv fn cursor(op: str, after: str) -> (str, u64) needs { Audit } fails { http.Answered } {
+    if after.is_empty() { return ("", 0) }
+    let parts = after.split("@")
+    let at = if parts.len() == 2 { std.num.parse_u64(parts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => fail answer(op, 400, bloodline.Problem { error: "invalid", why: "after is repo@at, as a line of the trail gives it", paths: [after.clone()] }) } } else { fail answer(op, 400, bloodline.Problem { error: "invalid", why: "after is repo@at, as a line of the trail gives it", paths: [after.clone()] }) }
+    (parts[0].clone(), at)
+}
+
+/// The trail's lines matching `q` after `after`, at most `limit`, for a request sent with `authorization`.
+priv fn audit_answer(q: AuditQuery, after: str, limit: u64, authorization: Option<str>) -> Vec<bloodline.AuditLine> needs { Repos, Identity, Audit, std.sys.Fs } fails { http.Answered } {
+    if limit == 0 || limit > bloodline.AUDIT_PAGE { fail answer("audit", 400, bloodline.Problem { error: "invalid", why: "limit is 1 to ${bloodline.AUDIT_PAGE}" }) }
+    let p = audit_permit(q.repo, authorization)?
+    let (from_repo, from_at) = cursor("audit", after)?
+    let names: Vec<str> = [n.text() for n in Repos.names()]
+    names.push("directory")
+    let out: Vec<bloodline.AuditLine> = []
+    let started = from_repo.is_empty()
+    for name in names {
+        if !started && name != from_repo { continue }
+        let skip = !started
+        started = true
+        if !q.repo.is_empty() && name != q.repo { continue }
+        let at = if skip { from_at } else { 0 }
+        let first = skip
+        loop {
+            let page = records_of(p, name, at)?
+            if page.is_empty() { break }
+            for l in page {
+                if first && l.at == from_at { continue }
+                let line = bloodline.audit_line(name, l)
+                if q.matches(line) { out.push(line) }
+                if out.len() == limit { return out }
+            }
+            at = next_at(page)
+            first = false
+        }
+    }
+    out
+}
+
+/// Where the record after the last of `page` starts: the trail reads on from there.
+priv fn next_at(page: Vec<bloodline.Logged>) -> u64 { page[page.len() - 1].next }
+
+/// A page of records of repository `name` (or the directory) from offset `at`, as permit `p` may read them.
+priv fn records_of(p: bloodline.permit.Permit, name: str, at: u64) -> Vec<bloodline.Logged> needs { Repos, Audit, std.sys.Fs } fails { http.Answered } {
+    if name == "directory" {
+        return Repos.directory_records(at, bloodline.AUDIT_PAGE) catch {
+            bloodline.BadCursor { at: bad } => fail answer("audit", 400, bloodline.Problem { error: "invalid", why: "no record starts there", paths: ["directory@$bad"] }),
+            bloodline.Broken { kind, at: bad, detail } => fail answer_broken("audit", kind, bad, detail),
+            std.sys.IoError { kind, path } => fail internal("audit", "${std.text.show(kind)} $path"),
+        }
+    }
+    let parts = name.split("/")
+    let n = bloodline.RepoName { org: parts[0].clone(), name: parts[1].clone() }
+    let .Some(s) = Repos.find(n) else { return [] }
+    defer Served.release(move s)
+    on(s, p, 1, { repo, _ => try {
+        repo.records_from(at, bloodline.AUDIT_PAGE) catch {
+            bloodline.BadCursor { at: bad } => fail answer("audit", 400, bloodline.Problem { error: "invalid", why: "no record starts there", paths: ["$name@$bad"] }),
+            bloodline.Broken { kind, at: bad, detail } => fail answer_broken("audit", kind, bad, detail),
+            std.sys.IoError { kind, path } => fail internal("audit", "${std.text.show(kind)} $path"),
+        }
+    } })?
+}
+
+/// The permit a trail query sent with `authorization` reads with: the operator's, or for one
+/// repository `repo` (`org/name`), `admin` on its org.
+priv fn audit_permit(repo: str, authorization: Option<str>) -> bloodline.permit.Permit needs { Identity, Audit } fails { http.Answered } {
+    if Identity.permit(authorization, Need.Operator) is .Some(p) { return p }
+    let parts = repo.split("/")
+    if parts.len() == 2 && bloodline.hosts.is_part(parts[0]) {
+        if Identity.permit(authorization, Need.Role { role: .Admin, org: parts[0].clone(), repo: "" }) is .Some(p) { return p }
+    }
+    fail answer("audit", 403, bloodline.Problem { error: "forbidden", why: "the trail is the operator's, or an org admin's for one repository of the org", paths: [repo.clone()] })
+}
+
+/// Every line of the trail matching `q`, one JSON object a line, page by page.
+// shortcut: the export is built whole in memory; stream it in steps if trails grow past memory.
+priv fn export_answer(q: AuditQuery, authorization: Option<str>) -> http.Response needs { Repos, Identity, Audit, std.sys.Fs } fails { http.Answered } {
+    let out = ""
+    let after = ""
+    loop {
+        let page = audit_answer(q, after, bloodline.AUDIT_PAGE, authorization)?
+        if page.is_empty() { break }
+        for l in page { out.push("${std.json.encode(l)}\n") }
+        after = "${page[page.len() - 1].repo}@${page[page.len() - 1].at}"
+    }
+    http.Response.text(200, out).with_header("content-type", "application/x-ndjson")
+}

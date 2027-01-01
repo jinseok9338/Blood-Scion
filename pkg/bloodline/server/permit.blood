@@ -15,7 +15,7 @@ pub enum Need {
 
 /// Whether route `pattern` is the server's own rather than a repository's.
 priv fn host_route(path: str) -> bool {
-    path == "/llms.txt" || path == "/metrics" || path.starts_with("/repos") || path.starts_with("/users") || path.starts_with("/orgs") || path == "/agents"
+    path == "/llms.txt" || path == "/metrics" || path.starts_with("/repos") || path.starts_with("/users") || path.starts_with("/orgs") || path == "/agents" || path.starts_with("/audit")
 }
 
 /// What a request `method` on route `pattern` needs, given its first two path parameters `p0` and

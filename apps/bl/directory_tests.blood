@@ -70,3 +70,18 @@ test "bl agent makes an agent for a user and changes its limits, a line each" {
     }
     assert cli.parse<Command>(["agent", "create", "http://h", "bot", "--owner", "ada"])? is .Agent { action, name, owner, lands, .. } && action == .Create && name == "bot" && owner == "ada" && lands == 0
 }
+
+test "bl audit prints the server's trail, a line per recorded change, filtered by repository" {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            let _ = user_lines(host, .Create, Ask { name: "ada" })?
+            let lines = audit_lines(host, AuditAsk { repo: "directory" })?
+            assert lines.len() == 2 && lines[1].starts_with("0 directory@") && lines[1].contains("AuditKind.Directory") && lines[1].contains("ada")
+            assert audit_lines(host, AuditAsk { repo: "default/main" })?.is_empty()
+        }
+    }
+    assert cli.parse<Command>(["audit", "http://h", "--actor", "bo", "--since", "5"])? is .Audit { actor, since, .. } && actor == "bo" && since == 5
+}

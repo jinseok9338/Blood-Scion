@@ -1,0 +1,28 @@
+/// `bl audit`: a server's audit trail, a line per recorded change.
+namespace bl
+
+/// What `bl audit` asks the trail for; "" and 0 for any.
+pub struct AuditAsk {
+    pub actor: str = ""
+    pub behalf: str = ""
+    pub repo: str = ""
+    pub since: u64 = 0
+    pub until: u64 = 0
+}
+
+/// Every line of the trail `a` asks for, page by page: `time repo@at kind actor [for owner] [role]: what`.
+pub fn audit_lines(host: bloodline.Host.Http.Client, a: AuditAsk) -> Vec<str> needs { http.Call } fails { http.ClientError } {
+    let out: Vec<str> = []
+    let after: Option<str> = .None
+    loop {
+        let page = host.audit(some(a.actor), some(a.behalf), some(a.repo), if a.since == 0 { .None } else { .Some(a.since) }, if a.until == 0 { .None } else { .Some(a.until) }, after, .None, .None)?
+        if page.is_empty() { return out }
+        for l in page {
+            let who = "${printable(l.actor)}${if l.on_behalf_of.is_empty() { "" } else { " for ${printable(l.on_behalf_of)}" }}${if l.role.is_empty() { "" } else { " (${l.role})" }}"
+            out.push("${l.time} ${l.repo}@${l.at} ${std.text.show(l.kind)} $who: ${printable(l.what)}")
+        }
+        after = .Some("${page[page.len() - 1].repo}@${page[page.len() - 1].at}")
+    }
+}
+
+priv fn some(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }

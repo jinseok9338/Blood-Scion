@@ -5,9 +5,10 @@ namespace bloodline
 /// The most records one read of the trail answers.
 pub const AUDIT_PAGE: u64 = 1000
 
-/// One record of a log: its offset, and what it holds.
+/// One record of a log: its offset, where the next starts, and what it holds.
 pub struct Logged {
     pub at: u64
+    pub next: u64
     pub entry: Entry
 }
 
@@ -35,7 +36,7 @@ pub fn Repo.records_from(r: Repo, from: u64, limit: u64) -> Vec<Logged> needs { 
             Broken { kind, at: bad, detail } => if at == from { fail BadCursor { at } } else { fail Broken { kind, at: bad, detail } },
             _ => ?,
         }
-        out.push(Logged { at, entry })
+        out.push(Logged { at, next: at + HEADER + len, entry })
         at += HEADER + len
     }
     out
