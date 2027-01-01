@@ -1,0 +1,94 @@
+namespace bloodline
+
+priv fn tok_id(n: u64) -> str { "00000000000000${if n < 10 { "0" } else { "" }}$n" }
+
+priv fn tok_hash(n: u64) -> str { "${std.text.repeat("a", 62)}${if n < 10 { "0" } else { "" }}$n" }
+
+/// The roles world with tokens: 1 for bo with `land` on acme/web, 2 for bo with `admin` on all of
+/// acme, 3 for cy with `land` on acme/api and `read` on acme/web, 4 for bo on acme/web expired at
+/// 500, 5 for bo on acme/web withdrawn, 6 for eve (disabled later) before she was.
+priv fn token_world() -> Directory needs { std.sys.Random } fails { std.os.Errno, Invalid, Missing, NameConflict } {
+    let x = roles_world()?
+    let at: u64 = 1000
+    for (n, user, expires, scopes) in [
+        (1u64, "bo", 9000u64, [Scope { org: "acme", repo: "site", role: .Land }].to_vec()),
+        (2, "bo", 9000, [Scope { org: "acme", role: .Admin }].to_vec()),
+        (3, "cy", 9000, [Scope { org: "acme", repo: "api", role: .Land }, Scope { org: "acme", repo: "site", role: .Read }].to_vec()),
+        (4, "bo", 500, [Scope { org: "acme", repo: "site", role: .Land }].to_vec()),
+        (5, "bo", 9000, [Scope { org: "acme", repo: "site", role: .Land }].to_vec()),
+    ] {
+        x.apply(.Issue { id: tok_id(n), hash: tok_hash(n), user: user.clone(), expires, scopes: scopes.clone() }, .None, at, "")?
+        at += 10
+    }
+    x.apply(.Withdraw { id: tok_id(5), why: "lost" }, .None, at, "")?
+    x
+}
+
+test "a token acts with the lower of its scopes' cap and its user's role there, and with nothing once unknown, expired or withdrawn" {
+    provide { std.sys.Random.Fixed } {
+        let x = token_world()?
+        for (n, org, repo, now, want) in [
+            (1u64, "acme", "site", 100u64, Option<Role>.Some(Role.Land)),
+            (1, "acme", "api", 100, Option<Role>.None),
+            (1, "acme", "", 100, Option<Role>.None),
+            (2, "acme", "site", 100, .Some(Role.Land)),
+            (2, "acme", "api", 100, .Some(Role.Read)),
+            (2, "acme", "", 100, .Some(Role.Read)),
+            (3, "acme", "api", 100, .Some(Role.Submit)),
+            (3, "acme", "site", 100, .Some(Role.Read)),
+            (3, "fay", "notes", 100, Option<Role>.None),
+            (4, "acme", "site", 500, .Some(Role.Land)),
+            (4, "acme", "site", 501, Option<Role>.None),
+            (5, "acme", "site", 100, Option<Role>.None),
+            (9, "acme", "site", 100, Option<Role>.None),
+        ] { assert x.token_role(tok_hash(n), org, repo, now) == want }
+        x.apply(.Disable { who: .User { name: "bo" }, why: "left" }, .None, 2000, "")?
+        assert x.token_role(tok_hash(1), "acme", "site", 100) is .None && x.token(tok_id(1)) is .Some(t) && t.withdrawn is .None
+    }
+}
+
+test "tokens are listed by user without their hash, and one issued or withdrawn the same way again holds" {
+    provide { std.sys.Random.Fixed } {
+        let x = token_world()?
+        assert [t.id.clone() for t in x.tokens_of("bo")] == [tok_id(1), tok_id(2), tok_id(4), tok_id(5)] && x.tokens_of("ada").is_empty()
+        assert !std.json.encode(x.tokens_of("bo")).contains(tok_hash(1))
+        assert x.token_by_hash(tok_hash(3)) is .Some(t) && t.user == "cy" && t.made.at == 1020
+        let one = Enrollment.Issue { id: tok_id(1), hash: tok_hash(1), user: "bo", expires: 9000, scopes: [Scope { org: "acme", repo: "site", role: .Land }] }
+        assert x.holds(one, "") && x.holds(.Withdraw { id: tok_id(5), why: "other" }, "") && !x.holds(.Withdraw { id: tok_id(1), why: "x" }, "")
+        assert x.conflict(Enrollment.Issue { id: tok_id(1), hash: tok_hash(7), user: "bo", expires: 9000, scopes: [Scope { org: "acme", role: .Read }] }) is .Some(c) && c.kind == .TokenTaken
+        assert x.conflict(Enrollment.Issue { id: tok_id(7), hash: tok_hash(1), user: "bo", expires: 9000, scopes: [Scope { org: "acme", role: .Read }] }) is .Some(_)
+        assert x.conflict(Enrollment.Issue { id: tok_id(7), hash: tok_hash(7), user: "eve", expires: 9000, scopes: [Scope { org: "acme", role: .Read }] }) is .Some(c) && c.kind == .PrincipalDisabled
+        assert x.conflict(.Withdraw { id: tok_id(1), why: "x" }) is .None
+    }
+}
+
+test "a token without an id, hash, expiry or scopes, with a bad scope, or for no user, is refused before it folds in" {
+    provide { std.sys.Random.Fixed } {
+        let x = token_world()?
+        let read: Vec<Scope> = [Scope { org: "acme", role: .Read }]
+        let many: Vec<Scope> = [Scope { org: "acme", role: .Read } for _ in 0..17u64]
+        for (e, invalid) in [
+            (Enrollment.Issue { id: "short", hash: tok_hash(7), user: "bo", expires: 9000, scopes: read.clone() }, true),
+            (Enrollment.Issue { id: tok_id(7), hash: "nothex", user: "bo", expires: 9000, scopes: read.clone() }, true),
+            (Enrollment.Issue { id: tok_id(7), hash: tok_hash(7), user: "bo", expires: 0, scopes: read.clone() }, true),
+            (Enrollment.Issue { id: tok_id(7), hash: tok_hash(7), user: "bo", expires: 9000, scopes: [] }, true),
+            (Enrollment.Issue { id: tok_id(7), hash: tok_hash(7), user: "bo", expires: 9000, scopes: many }, true),
+            (Enrollment.Issue { id: tok_id(7), hash: tok_hash(7), user: "bo", expires: 9000, scopes: [Scope { org: "Acme", role: .Read }] }, true),
+            (Enrollment.Issue { id: tok_id(7), hash: tok_hash(7), user: "zed", expires: 9000, scopes: read.clone() }, false),
+            (Enrollment.Withdraw { id: tok_id(1), why: " " }, true),
+            (Enrollment.Withdraw { id: tok_id(8), why: "x" }, false),
+        ] {
+            let got = try { x.check(e)?; "ok" } catch { Invalid { .. } => "invalid", Missing { .. } => "missing" }
+            assert got == (if invalid { "invalid" } else { "missing" })
+        }
+    }
+}
+
+test "the predicates of the token contracts are false where they should be" {
+    assert !is_token_id("00000000000000aG") && !is_token_id("0000") && is_token_id("0123456789abcdef")
+    let scopes: Vec<Scope> = [Scope { org: "acme", repo: "web", role: .Land }, Scope { org: "acme", role: .Read }]
+    assert scope_cap(scopes, "acme", "web") == .Some(Role.Land) && scope_cap(scopes, "acme", "api") == .Some(Role.Read) && scope_cap(scopes, "other", "web") is .None
+    assert acts_with(false, .Some(Role.Admin), .Some(Role.Admin)) is .None && acts_with(true, .Some(Role.Read), .Some(Role.Land)) == .Some(Role.Read) && acts_with(true, .Some(Role.Land), .None) is .None
+    let t = Issued { id: tok_id(1), user: "bo", expires: 10, scopes: [], made: Made { at: 1 } }
+    assert t.live(10) && !t.live(11) && !Issued { withdrawn: .Some(Disabled { why: "x", at: 2 }), ..t.clone() }.live(5)
+}

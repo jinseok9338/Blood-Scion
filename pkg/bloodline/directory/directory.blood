@@ -14,7 +14,9 @@ pub enum Principal {
 /// record, and its name stays taken for good. `Grant` gives a user, or a team of `org`, `role` on
 /// repository `org/repo`, or on every repository of `org` when `repo` is "", in place of the role
 /// it had there; `Revoke` takes it away. `Drop` says repository `org/repo` was deleted: every
-/// role given on it goes, and the roles on all of the org's repositories stay.
+/// role given on it goes, and the roles on all of the org's repositories stay. `Issue` gives user
+/// `user` a token named `id`, known by the SHA-256 `hash` of its secret, until `expires` (unix
+/// seconds), within `scopes`; `Withdraw` ends it for good.
 @derive(std.Json, Eq, Show)
 pub enum Enrollment {
     User { name: str, display: str },
@@ -26,6 +28,8 @@ pub enum Enrollment {
     Grant { to: Principal, org: str, repo: str, role: Role },
     Revoke { to: Principal, org: str, repo: str },
     Drop { org: str, repo: str },
+    Issue { id: str, hash: str, user: str, expires: u64, scopes: Vec<Scope> },
+    Withdraw { id: str, why: str },
 }
 
 /// Who made a principal, and the log offset of the record.
@@ -87,11 +91,13 @@ pub struct Directory {
     priv orgs: std.SecureMap<str, Org>
     priv teams: std.SecureMap<str, Team>
     priv grants: std.SecureMap<str, Granted>
+    priv tokens: std.SecureMap<str, Minted>
+    priv hashes: std.SecureMap<str, str>
     priv done: Vec<Enrolled>
 }
 
 pub fn Directory.new(key: std.crypto.SipKey) -> Directory {
-    Directory { key, users: std.SecureMap.with_key(key), orgs: std.SecureMap.with_key(key), teams: std.SecureMap.with_key(key), grants: std.SecureMap.with_key(key), done: [] }
+    Directory { key, users: std.SecureMap.with_key(key), orgs: std.SecureMap.with_key(key), teams: std.SecureMap.with_key(key), grants: std.SecureMap.with_key(key), tokens: std.SecureMap.with_key(key), hashes: std.SecureMap.with_key(key), done: [] }
 }
 
 /// Offsets of the records folded in, oldest first: what a restart point keeps so a restart reads them again.
