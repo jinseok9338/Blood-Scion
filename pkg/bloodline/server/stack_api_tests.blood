@@ -1,0 +1,53 @@
+namespace bloodline.server
+
+/// Two drafts of file `f`, the second on the first as the client computes its id, with blobs stored through `api`.
+priv fn two_sets(api: bloodline.Api.Http.Client, author: str) -> Vec<bloodline.Changeset> needs { http.Call } fails { http.ClientError } {
+    let one = bloodline.Changeset { parent: "", author: author.clone(), message: "one", time: 1, changes: [bloodline.Change { path: "f", blob: api.put_blob(std.bytes.of_str("1"), .None)? }] }
+    let two = bloodline.Changeset { parent: one.id(), author: author.clone(), message: "two", time: 2, changes: [bloodline.Change { path: "f", blob: api.put_blob(std.bytes.of_str("2"), .None)? }] }
+    [one, two]
+}
+
+test "drafts sent together get the ids the client computed, in one log record, and land as one stack; sent again they write nothing" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let sets = two_sets(api, "t")?
+        let before = bloodline.LogStore.read_from(0)?.len()
+        let ids = api.commit_many(sets, .None)?
+        assert ids == [sets[0].id(), sets[1].id()]
+        let records = bloodline.LogStore.read_from(0)?
+        assert records.len() == before + 1 && records[before].sets.len() == 2 && !records[before].main
+        assert api.commit_many(sets, .None)? == ids
+        assert bloodline.LogStore.read_from(0)?.len() == before + 1
+        assert [l.draft.clone() for l in api.land(ids[1], .None)?.landed] == ids
+        assert api.file("main", "f")?.blob == sets[1].changes[0].blob
+    }
+}
+
+test "a stack sent under a token whose name becomes the author stays whole" {
+    let t = Tokens.parse(token_line("bl_imp", "importer", 9_999_999_999))?
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Roles.Given([("bl_alice", "alice", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let sets = two_sets(api, "t")?
+        let ids = api.commit_many(sets, .Some("Bearer bl_alice"))?
+        assert ids[0] == bloodline.Changeset { author: "alice", ..sets[0].clone() }.id()
+        assert ids[1] == bloodline.Changeset { author: "alice", parent: ids[0].clone(), ..sets[1].clone() }.id()
+        assert [l.draft.clone() for l in api.land(ids[1], .Some("Bearer bl_alice"))?.landed] == ids
+    }
+}
+
+test "a stack with one draft refused stores none of it, with the refusal's own status" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let sets = two_sets(api, "t")?
+        let missing = bloodline.Changeset { changes: [bloodline.Change { path: "g", blob: std.text.repeat("1", 64) }], ..sets[1].clone() }
+        let orphan = bloodline.Changeset { parent: std.text.repeat("2", 64), ..sets[1].clone() }
+        let many: Vec<bloodline.Changeset> = [bloodline.Changeset { time: i, ..sets[0].clone() } for i in 0..bloodline.BATCH_IDS + 1]
+        let cases: Vec<(Vec<bloodline.Changeset>, u16)> = [([sets[0].clone(), missing], 400), ([sets[0].clone(), orphan], 404), (many, 400)]
+        for (stack, status) in cases {
+            let before = bloodline.LogStore.read_from(0)?.len()
+            let res = http.call(.Post, "/changesets/many", "", std.json.encode(stack))
+            assert res.status == status
+            assert bloodline.LogStore.read_from(0)?.len() == before
+        }
+    }
+}

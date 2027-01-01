@@ -95,8 +95,8 @@ pub fn import(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64) -
     import_by(api, repo, rev, limit, IMPORT_STACK)?
 }
 
-/// [[import]], landing `stack` commits at a time.
-pub fn import_by(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64, stack: u64) -> Imported
+/// [[import]], landing `stack` commits at a time and sending at most `most` bytes of drafts at once.
+pub fn import_by(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64, stack: u64, most: u64 = SETS_BYTES) -> Imported
     needs { http.Call, std.sys.Process }
     fails { http.ClientError, std.sys.IoError, NotImported, Refused }
     requires limit >= 1 && stack >= 1
@@ -116,6 +116,8 @@ pub fn import_by(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64
     let parent = head.clone()
     let tree = if after.is_empty() { "" } else { tree_of(mut objects, after)? }
     let pending: Vec<(str, str)> = []
+    let sets: Vec<bloodline.Changeset> = []
+    let sets_bytes: u64 = 0
     while out.commits < limit {
         let .Some(sha) = commits.line()? else { break }
         let body = objects.object(sha, "commit")? ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "git cat-file gave no commit" }
@@ -126,19 +128,43 @@ pub fn import_by(api: bloodline.Api.Http.Client, repo: str, rev: str, limit: u64
         if !tree_diff(mut objects, tree, r.commit.tree.hex(), [], mut diffs)? { fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "a tree of it or its parent is missing or not a tree" } }
         tree = r.commit.tree.hex()
         let set = keep_header_bytes(imported_set(r.clone(), sha, parent, changes_of(api, mut objects, mut files, sha, diffs)?)?, r, body, sha)?
-        parent = api.commit(set, .None)?
+        let bytes = std.json.encode(set).len() + 1
+        if !sets.is_empty() && sets_bytes + bytes > most {
+            set.parent = send_sets(api, mut sets)?
+            sets_bytes = 0
+        }
+        parent = set.id()
+        sets.push(move set)
+        sets_bytes += bytes
         pending.push((sha.clone(), if out.same { why_other(r, body) } else { "" }))
         out.commits += 1
         out.last = sha.clone()
-        if pending.len() == stack { parent = land_pending(api, parent, mut pending, mut out)? }
+        if pending.len() == stack {
+            parent = land_pending(api, send_sets(api, mut sets)?, mut pending, mut out)?
+            sets_bytes = 0
+        }
     }
-    if !pending.is_empty() { let _ = land_pending(api, parent, mut pending, mut out)? }
+    if !pending.is_empty() { let _ = land_pending(api, send_sets(api, mut sets)?, mut pending, mut out)? }
     out
 }
 
-/// How many commits `bl import` lands at once: each is committed as a draft on the one before, and
-/// the last lands them all in one log record, so the server syncs its log once for them.
+/// How many commits `bl import` lands at once: they go up as drafts, each on the one before, in one
+/// `POST /changesets/many`, and land in one more request, so the server syncs its log twice for them.
 priv const IMPORT_STACK: u64 = 100
+
+/// The most JSON one `POST /changesets/many` of `bl import` carries, half the route's 64 MiB, so a
+/// stack of large commits goes up in more than one.
+priv const SETS_BYTES: u64 = 33_554_432
+
+/// Stores `sets` as a stack of drafts and answers the last one's id as stored. Leaves `sets` empty.
+priv fn send_sets(api: bloodline.Api.Http.Client, mut sets: Vec<bloodline.Changeset>) -> str needs { http.Call } fails { http.ClientError } requires !sets.is_empty() ensures { _ => sets.is_empty() } {
+    let n = sets.len()
+    let ids = api.commit_many(std.mem.take(mut sets), .None)?
+    if ids.len() != n {
+        fail http.ClientError.Response { method: .Post, url: "${api.base}/changesets/many", status: 201, headers: http.ClientHeaders.new(), body: [], kind: .Decode { detail: "${ids.len()} ids for $n drafts" } }
+    }
+    ids[n - 1].clone()
+}
 
 /// Lands draft `tip` and the drafts below it, made from the git commits `pending` lists oldest first
 /// with why the mirror might give each another id, and answers main's head. While `out` says the

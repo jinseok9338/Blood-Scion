@@ -2,7 +2,7 @@
 namespace bloodline
 
 /// How far reads see: main up to position `main`, and records that start before log offset `end`.
-/// [[Repo.wait_synced]] moves it, only once the log is on disk that far.
+/// [[wait_synced]] moves it, only once the log is on disk that far.
 @derive(Copy, Eq, Show)
 pub struct Shown {
     pub main: u64

@@ -68,6 +68,29 @@ priv fn commit_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, c: blo
     } })?
 }
 
+/// Stores `sets` as one stack, each with the token's name as author as [[commit_on]] sets it, and
+/// each parent that names the draft before it as sent moved to that draft as stored.
+priv fn commit_many_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, sets: [bloodline.Changeset], authorization: Option<str>) -> Vec<str> needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
+    let stored: Vec<bloodline.Changeset> = []
+    let sent = ""
+    for c in sets {
+        let next = bloodline.Changeset { origin: "", ..c.clone() }
+        let as_sent = next.id()
+        if Identity.of(authorization) is .Some(name) && !(next.git is .Some(_) && Identity.imports(authorization)) { next.author = name.clone() }
+        if !stored.is_empty() && next.parent == sent { next.parent = stored[stored.len() - 1].id() }
+        sent = as_sent
+        stored.push(move next)
+    }
+    on(s, p, 2, { repo, _ => try {
+        repo.commit_stack_by(stored.clone(), Identity.who(authorization)) catch {
+            bloodline.Invalid { kind, paths } => fail answer("commit_many", 400, bloodline.Invalid { kind, paths }.problem()),
+            bloodline.Missing { kind, name } => fail answer("commit_many", 404, bloodline.Missing { kind, name }.problem()),
+            bloodline.Broken { kind, at, detail } => fail answer_broken("commit_many", kind, at, detail),
+            std.sys.IoError { kind, path } => fail internal("commit_many", "${std.text.show(kind)} $path"),
+        }
+    } })?
+}
+
 priv fn land_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, id: str, authorization: Option<str>) -> bloodline.Landed needs { std.sys.Fs, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
     on(s, p, 3, { repo, _ => try {
         repo.land_stack(id, Identity.who(authorization)) catch {

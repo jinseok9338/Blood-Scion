@@ -166,7 +166,7 @@ priv fn catch_up(log: std.os.Fd, mut s: State) needs { std.sys.Fs, LogStore } fa
 /// others. A failed sync leaves the disk unknown, and reads go on seeing main as it was before.
 /// Derived tree roots are saved only up to the synced main, so none names a landing a cut can lose,
 /// and with the proof of that sync ([[bloodline.saved.LogSynced]]), so their writes are ordered after it.
-priv fn Repo.wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+priv fn wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     r.synced.with { mut done =>
         if done < end {
             let (upto, head) = r.state.with { mut s => {
@@ -194,7 +194,7 @@ pub fn Repo.commit_by(r: Repo, move c: Changeset, by: Option<Provenance>) -> str
     }
     c.origin = ""
     let id = c.id()
-    errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
+    errdefer { let _: Option<()> = try wait_synced(r, r.state.with { mut s => s.end }) }
     let end = r.state.with { mut s =>
         let known = try { let _ = s.index.chain(c.parent)?; true } catch {
             Missing { .. } => false,
@@ -208,7 +208,7 @@ pub fn Repo.commit_by(r: Repo, move c: Changeset, by: Option<Provenance>) -> str
         }
         s.end
     }
-    r.wait_synced(end)?
+    wait_synced(r, end)?
     id
 }
 
@@ -216,7 +216,7 @@ pub fn Repo.commit_by(r: Repo, move c: Changeset, by: Option<Provenance>) -> str
 /// returns once reads see it. One in effect already writes nothing, nor one that conflicts: the conflict is the answer.
 /// A failure once `n` may be on disk but is not yet synced is [[rec_unknown]]: sending it again answers whether it is.
 priv fn name_record(r: Repo, n: Recorded, by: Option<Provenance>, key: str) -> Option<NameConflict> needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
-    errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
+    errdefer { let _: Option<()> = try wait_synced(r, r.state.with { mut s => s.end }) }
     let (refused, end, unsynced) = r.state.with { mut s =>
         catch_up(r.log, mut s)?
         let refused: Option<NameConflict> = .None
@@ -231,7 +231,7 @@ priv fn name_record(r: Repo, n: Recorded, by: Option<Provenance>, key: str) -> O
         }
         (refused, s.end, refused.is_none() && rec_since(s.index, n, key) >= s.shown.upto().end)
     }
-    if !unsynced { r.wait_synced(end)? } else { r.wait_synced(end) catch { std.sys.IoError { kind, path } => fail unknown(rec_unknown(n), "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(rec_unknown(n), "$kind") } }
+    if !unsynced { wait_synced(r, end)? } else { wait_synced(r, end) catch { std.sys.IoError { kind, path } => fail unknown(rec_unknown(n), "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(rec_unknown(n), "$kind") } }
     refused
 }
 
@@ -239,7 +239,7 @@ priv fn name_record(r: Repo, n: Recorded, by: Option<Provenance>, key: str) -> O
 /// record may be written, or while a landing of `id` is not yet synced, is `LandUnknown`: a
 /// restart may find it on main or not, and landing `id` again answers which, landing it at most once.
 pub fn Repo.land_by(r: Repo, id: str, by: Option<Provenance>) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
-    errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
+    errdefer { let _: Option<()> = try wait_synced(r, r.state.with { mut s => s.end }) }
     let (landed, end, unsynced) = r.state.with { mut s =>
         if !s.index.knows(id)? { catch_up(r.log, mut s)? }
         let landed = ""
@@ -259,7 +259,7 @@ pub fn Repo.land_by(r: Repo, id: str, by: Option<Provenance>) -> str needs { std
         }
         (landed, s.end, unsynced)
     }
-    if !unsynced { r.wait_synced(end)? } else { r.wait_synced(end) catch { std.sys.IoError { kind, path } => fail unknown(.LandUnknown, "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(.LandUnknown, "$kind") } }
+    if !unsynced { wait_synced(r, end)? } else { wait_synced(r, end) catch { std.sys.IoError { kind, path } => fail unknown(.LandUnknown, "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(.LandUnknown, "$kind") } }
     landed
 }
 
@@ -279,7 +279,7 @@ pub fn Repo.refresh(r: Repo) needs { std.sys.Fs, LogStore } fails { std.sys.IoEr
         for i in seen..std.num.max(seen, fresh.len()) { append(r.log, mut s, fresh[i].clone())? }
         s.end
     }
-    r.wait_synced(end)?
+    wait_synced(r, end)?
 }
 
 /// Main once the [[BlobStore]] and the [[LogStore]] have answered, with what other servers wrote
@@ -291,7 +291,7 @@ pub fn Repo.health(r: Repo) -> str needs { std.sys.Fs, BlobStore, LogStore } fai
         catch_up(r.log, mut s)?
         s.end
     }
-    r.wait_synced(end)?
+    wait_synced(r, end)?
     r.state.with { mut s =>
         if s.broken { fail Broken { kind: .WriteFailed } }
         s.shown_head.clone()

@@ -33,6 +33,8 @@ pub layer Live(dir: str): bloodline.Api, GitRead, Exporter needs { Authorized, O
 
     fn commit(c: bloodline.Changeset, authorization: Option<str>) -> str fails { http.Answered } { commit_on(s, Authorized.permit(), c, authorization)? }
 
+    fn commit_many(sets: Vec<bloodline.Changeset>, authorization: Option<str>) -> Vec<str> fails { http.Answered } { commit_many_on(s, Authorized.permit(), sets, authorization)? }
+
     fn land(id: str, authorization: Option<str>) -> bloodline.Landed fails { http.Answered } { land_on(s, Authorized.permit(), id, authorization)? }
 
     fn file(rev: str, path: str) -> bloodline.File fails { http.Answered } { file_on(s, Authorized.permit(), rev, path)? }
