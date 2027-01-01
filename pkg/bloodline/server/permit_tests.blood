@@ -100,3 +100,22 @@ test "a repository is made by the operator, an org-wide admin in the org, or a u
         }
     }
 }
+
+test "over HTTP a role given on a repository does not come back when the repository is deleted and made again" {
+    let t = Tokens.parse("${token_line("bl_root", bloodline.Role.Admin, "root", 9_999_999_999)}\n${token_line("bl_bo", bloodline.Role.Land, "bo", 9_999_999_999)}")?
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s", false), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+            let bo = http.TestReq.post("/r/acme/web/land/x").header("authorization", "Bearer bl_bo")
+            assert http.call_gated(http.TestReq.post("/repos").header("authorization", "Bearer bl_root").json(bloodline.RepoName { org: "acme", name: "web" }), http.Config {}).status == 201
+            assert http.call_gated(http.TestReq.post("/users").header("authorization", "Bearer bl_root").json(bloodline.NewPrincipal { name: "bo" }), http.Config {}).status == 201
+            assert http.call_gated(http.TestReq.put("/orgs/acme/repos/web/roles/users/bo?role=land").header("authorization", "Bearer bl_root"), http.Config {}).status == 200
+            assert http.call_gated(bo, http.Config {}).status != 403
+            assert http.call_gated(http.TestReq.delete("/repos/acme/web").header("authorization", "Bearer bl_root"), http.Config {}).status == 200
+            assert Repos.directory().given_on("acme", "web").is_empty()
+            assert http.call_gated(http.TestReq.post("/repos").header("authorization", "Bearer bl_root").json(bloodline.RepoName { org: "acme", name: "web" }), http.Config {}).status == 201
+            assert http.call_gated(bo, http.Config {}).status == 403
+        }
+    }
+}

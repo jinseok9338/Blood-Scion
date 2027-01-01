@@ -160,3 +160,16 @@ test "a repository's role read in place is the role of the directory reads see, 
         assert x.upto(last).role("ada", "acme", "site") is .None
     }
 }
+
+test "a dropped repository loses every role given on it, the org's roles on all its repositories stay, and a drop of one with none writes nothing" {
+    provide { std.sys.Random.Fixed } {
+        let x = roles_world()?
+        let drop = Enrollment.Drop { org: "acme", repo: "api" }
+        assert !x.holds(drop, "") && x.given_on("acme", "api").len() == 2 && x.given_on("acme", "").is_empty()
+        x.apply(drop, .None, 900, "")?
+        assert x.holds(drop, "") && x.given_on("acme", "api").is_empty() && x.role("cy", "acme", "api") == .Some(Role.Read)
+        assert [g.repo.clone() for g in x.grants("acme")] == ["", "", "site"] && x.holds(Enrollment.Drop { org: "acme", repo: "never" }, "")
+        let bad = try { x.check(Enrollment.Drop { org: "acme", repo: "" })?; "ok" } catch { Invalid { .. } => "invalid", Missing { .. } => "missing" }
+        assert bad == "invalid" && x.conflict(drop) is .None
+    }
+}

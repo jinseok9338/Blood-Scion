@@ -67,6 +67,12 @@ pub fn Directory.grants(x: Directory, org: str) -> Vec<Granted> {
     out
 }
 
+/// The roles given on repository `org/repo` itself, not those on all of the org's repositories.
+pub fn Directory.given_on(x: Directory, org: str, repo: str) -> Vec<Granted> {
+    if repo.is_empty() { return [] }
+    [g.clone() for g in x.grants(org) if g.repo == repo]
+}
+
 /// Whether user `user` is on record and not disabled: only such a user has a role.
 pub fn Directory.standing(x: Directory, user: str) -> bool { x.user(user) is .Some(u) && u.disabled is .None }
 

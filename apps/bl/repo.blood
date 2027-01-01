@@ -15,6 +15,6 @@ pub fn repo_lines(host: bloodline.Host.Http.Client, server: str, action: RepoAct
         let base = server.strip_suffix("/") ?? server
         return ["made ${made.text()}: bl clone $base/r/${made.text()} <dir>"]
     }
-    let gone = host.delete_repo(n.org, n.name)?
+    let gone = host.delete_repo(n.org, n.name, .None)?
     ["deleted ${gone.text()}"]
 }

@@ -61,7 +61,7 @@ test "a deleted repository answers 404 at once, and its files go when the last r
             {
                 let held = Repos.find(web) ?? fail std.sys.IoError { kind: .NotFound, path: dir.clone() }
                 defer Served.release(move held)
-                assert host.delete_repo("acme", "web")?.text() == "acme/web"
+                assert host.delete_repo("acme", "web", .None)?.text() == "acme/web"
                 assert http.call(.Get, "/r/acme/web/head").status == 404
                 assert [n.text() for n in host.repos()?] == ["default/main"]
                 assert std.sys.Fs.exists(dir)?

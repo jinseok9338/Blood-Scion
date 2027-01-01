@@ -1,0 +1,50 @@
+namespace bloodline.server
+
+/// Makes `acme/web` in the root `/s`, gives bo `land` on it and `read` on all of acme, then deletes
+/// it with the `k`th disk write or sync since the disk was made failing, when the deletion gets
+/// that far. Whether the delete answered.
+priv fn delete_with_fault(k: u64) -> bool needs { std.sim.Disk, std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict, bloodline.Invalid, bloodline.Missing } {
+    let (lock, names) = bloodline.open_root("/s")?
+    defer bloodline.hosts.RootLock.release(move lock)
+    provide { Repos.On(lock.hosting(), names) } {
+        let web = bloodline.RepoName { org: "acme", name: "web" }
+        Repos.make(web, .None)?
+        Repos.enroll(.User { name: "bo", display: "" }, .None, "")?
+        Repos.enroll(.Grant { to: .User { name: "bo" }, org: "acme", repo: "web", role: .Land }, .None, "")?
+        Repos.enroll(.Grant { to: .User { name: "bo" }, org: "acme", repo: "", role: .Read }, .None, "")?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 1 << 40 })
+        let done = try { Repos.delete(web, .None)?; true } catch { std.sys.IoError { .. } | bloodline.Broken { .. } | bloodline.Missing { .. } => false }
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
+        done
+    }
+}
+
+test "after a power cut at any disk operation of a repository's deletion, a deleted repository has no roles left, and the org's roles stay" {
+    let (gone, kept, failed) = (0u64, 0u64, 0u64)
+    let k: u64 = 0
+    let past = false
+    while !past {
+        k += 1
+        provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None } {
+            let done = delete_with_fault(k)?
+            if !done { failed += 1 }
+            past = done && failed > 0
+            std.sim.Disk.crash(k)
+            let (lock, names) = bloodline.open_root("/s")?
+            defer bloodline.hosts.RootLock.release(move lock)
+            let web = bloodline.RepoName { org: "acme", name: "web" }
+            let here = names.contains(web)
+            provide { Repos.On(lock.hosting(), names) } {
+                let x = Repos.directory()
+                assert x.granted(.User { name: "bo" }, "acme", "") is .Some(_)
+                if here { kept += 1 } else {
+                    gone += 1
+                    assert x.given_on("acme", "web").is_empty()
+                    Repos.make(web, .None)?
+                    assert Repos.role("bo", "acme", "web") == .Some(bloodline.Role.Read)
+                }
+            }
+        }
+    }
+    assert gone > 0 && kept > 0 && failed > 0
+}

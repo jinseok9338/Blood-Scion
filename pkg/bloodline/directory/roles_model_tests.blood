@@ -20,6 +20,7 @@ priv enum RoleAct {
     DisableUser,
     DisableTeam { t: u8 },
     DisableOrg,
+    Remake,
 }
 
 /// Which `off` bit keeps grant `slot` from being given: `a`'s for the first two, the team's else.
@@ -27,7 +28,8 @@ priv fn slot_off(slot: u8) -> u8 { if slot < 2 { 1 } else { 1u8 << (slot - 1) } 
 
 /// A role is given only to a grantee standing in an org standing, and replaces the one before; one
 /// is taken away always. Only a standing user joins, and only a standing team of a standing org.
-/// What is disabled stays so.
+/// What is disabled stays so. Deleting repository `r` and making it again under the same name
+/// leaves none of the roles given on it, and every role given on all of the org's repositories.
 @derive(Copy)
 priv struct RoleModel {}
 
@@ -46,6 +48,7 @@ impl verify.Model<RoleState, RoleAct> for RoleModel {
         }
         out.push(RoleAct.DisableUser)
         out.push(RoleAct.DisableOrg)
+        out.push(RoleAct.Remake)
     }
     fn step(_m: Self, s: RoleState, a: RoleAct) -> Option<RoleState> {
         let next = s.clone()
@@ -57,6 +60,10 @@ impl verify.Model<RoleState, RoleAct> for RoleModel {
             RoleAct.DisableUser => { next.off = s.off | 1 },
             RoleAct.DisableTeam { t } => { next.off = s.off | (2u8 << t) },
             RoleAct.DisableOrg => { next.off = s.off | 8 },
+            RoleAct.Remake => {
+                next.grants[0] = 0
+                next.grants[2] = 0
+            },
         }
         .Some(next)
     }
@@ -99,6 +106,7 @@ priv fn role_change(a: RoleAct) -> Enrollment {
         RoleAct.DisableUser => .Disable { who: .User { name: "a" }, why: "model" },
         RoleAct.DisableTeam { t } => .Disable { who: .Team { org: "o", name: if t == 0 { "t0" } else { "t1" } }, why: "model" },
         RoleAct.DisableOrg => .Disable { who: .Org { name: "o" }, why: "model" },
+        RoleAct.Remake => .Drop { org: "o", repo: "r" },
     }
 }
 
