@@ -41,3 +41,46 @@ priv fn team_after(op: str, e: bloodline.Enrollment, org: str, team: str, author
     enroll_answer(op, e, authorization)?
     team_of(op, org, team)?
 }
+
+/// Where a role route gives or takes a role: on repository `org/repo`, or every repository of
+/// `org` when `repo` is "", to `kind` (`users` or `teams`) `name`.
+priv struct RoleAt {
+    org: str
+    repo: str
+    kind: str
+    name: str
+}
+
+/// Whom `at` names, or the 400 of another kind.
+priv fn grantee(op: str, at: RoleAt) -> bloodline.Principal needs { Audit } fails { http.Answered } {
+    if at.kind == "users" { return .User { name: at.name.clone() } }
+    if at.kind == "teams" { return .Team { org: at.org.clone(), name: at.name.clone() } }
+    fail answer(op, 400, bloodline.Invalid { kind: .BadPrincipal, paths: [at.kind.clone()] }.problem())
+}
+
+/// The roles of org or user `org`, or its 404.
+priv fn roles_of(op: str, org: str) -> Vec<bloodline.Granted> needs { Repos, Audit } fails { http.Answered } {
+    let x = Repos.directory()
+    if x.org(org) is .None && x.user(org) is .None { fail answer(op, 404, bloodline.Missing { kind: .Org, name: org.clone() }.problem()) }
+    x.grants(org)
+}
+
+/// Gives or, with no `role`, takes away the role `at` names, and answers the org's roles.
+priv fn role_change(op: str, at: RoleAt, role: Option<str>, authorization: Option<str>) -> Vec<bloodline.Granted> needs { Repos, Identity, Audit, std.sys.Fs } fails { http.Answered } {
+    let to = grantee(op, at)?
+    let (org, repo) = (at.org.clone(), at.repo.clone())
+    let e = if role is .Some(word) {
+        let r = bloodline.Role.of(word) ?? fail answer(op, 400, bloodline.Invalid { kind: .BadRole, paths: [word.clone()] }.problem())
+        if !repo.is_empty() { repo_kept(op, org, repo)? }
+        bloodline.Enrollment.Grant { to, org: org.clone(), repo: repo.clone(), role: r }
+    } else { bloodline.Enrollment.Revoke { to, org: org.clone(), repo: repo.clone() } }
+    enroll_answer(op, e, authorization)?
+    roles_of(op, org)?
+}
+
+/// Nothing for repository `org/repo` the server keeps, its 404 else.
+priv fn repo_kept(op: str, org: str, repo: str) needs { Repos, Audit, std.sys.Fs } fails { http.Answered } {
+    let n = kept_name(op, org, repo)?
+    let .Some(s) = Repos.find(n) else { fail answer(op, 404, bloodline.Missing { kind: .Repository, name: n.text() }.problem()) }
+    Served.release(move s)
+}

@@ -113,6 +113,37 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn leave(org: str, team: str, user: str, authorization: Option<str>) -> Team fails { http.Answered }
 
+    /// The roles given on the repositories of org or user `org`: those on all of them first, then
+    /// by repository and grantee. 404 when no org or user has the name.
+    @http.get(path: "/orgs/{org}/roles", max_body: 0)
+    fn roles(org: str) -> Vec<Granted> fails { http.Answered }
+
+    /// Gives `role` (`read`, `submit`, `land` or `admin`) on every repository of `org` to user
+    /// `name` (`kind` `users`) or team `name` of the org (`kind` `teams`), in place of the role it
+    /// had there, and answers the org's roles. The same role again writes nothing; a disabled
+    /// user, team, org or owner is refused (409).
+    @http.put(path: "/orgs/{org}/roles/{kind}/{name}", max_body: 0, body_plan: .Worker)
+    @http.query_params(role: "role")
+    @http.headers(authorization: "Authorization")
+    fn grant_org(org: str, kind: str, name: str, role: str, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
+
+    /// Takes away the role `kind` `name` has on every repository of `org`, and answers the org's roles.
+    @http.delete(path: "/orgs/{org}/roles/{kind}/{name}", max_body: 0, body_plan: .Worker)
+    @http.headers(authorization: "Authorization")
+    fn revoke_org(org: str, kind: str, name: str, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
+
+    /// Gives `role` on repository `org/repo`, which the server keeps (404 otherwise), as
+    /// `PUT /orgs/{org}/roles/{kind}/{name}` does on all of them.
+    @http.put(path: "/orgs/{org}/repos/{repo}/roles/{kind}/{name}", max_body: 0, body_plan: .Worker)
+    @http.query_params(role: "role")
+    @http.headers(authorization: "Authorization")
+    fn grant_repo(org: str, repo: str, kind: str, name: str, role: str, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
+
+    /// Takes away the role `kind` `name` has on repository `org/repo`, kept or deleted.
+    @http.delete(path: "/orgs/{org}/repos/{repo}/roles/{kind}/{name}", max_body: 0, body_plan: .Worker)
+    @http.headers(authorization: "Authorization")
+    fn revoke_repo(org: str, repo: str, kind: str, name: str, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
+
     /// This description, as plain text.
     @http.get(path: "/llms.txt", max_body: 0)
     fn guide() -> http.Response

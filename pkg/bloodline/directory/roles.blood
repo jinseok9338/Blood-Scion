@@ -8,6 +8,14 @@ namespace bloodline
 @derive(std.Json, Copy, Eq, Show)
 pub enum Role { Read, Submit, Land, Admin }
 
+/// The role named `word`: `read`, `submit`, `land` or `admin`.
+pub fn Role.of(word: str) -> Option<Role> {
+    for r in [Role.Read, Role.Submit, Role.Land, Role.Admin] { if r.word() == word { return .Some(r) } }
+    .None
+}
+
+pub fn Role.word(r: Role) -> str { match r { .Read => "read", .Submit => "submit", .Land => "land", .Admin => "admin" } }
+
 /// Where `r` stands among the roles: 1 for `Read` up to 4 for `Admin`.
 pub fn Role.rank(r: Role) -> u8 { match r { .Read => 1, .Submit => 2, .Land => 3, .Admin => 4 } }
 
