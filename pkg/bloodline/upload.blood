@@ -80,3 +80,40 @@ pub fn send_blob(api: Api.Http.Client, bytes: [u8], base: Option<str>) -> str ne
     }
     api.finish_upload(id, base)?
 }
+
+/// Blobs waiting to go up together in one `PUT /blobs/many`: what [[Batch.send]] answers comes one
+/// sync on the server.
+pub struct Batch {
+    priv body: std.bytes.Bytes
+    priv count: u64
+}
+
+pub fn Batch.new() -> Batch { Batch { body: std.bytes.Bytes.new(), count: 0 } }
+
+/// Whether `bytes` go up in this batch: a blob over [[UPLOAD_PART]] goes alone, through [[send_blob]].
+pub fn fits_batch(bytes: [u8]) -> bool { bytes.len() + 72 <= UPLOAD_PART }
+
+/// Whether adding `bytes` would take the batch past one request: send it first.
+pub fn Batch.full(b: Batch, bytes: [u8]) -> bool { b.count == BATCH_IDS || b.body.len() + 72 + bytes.len() > UPLOAD_PART }
+
+pub fn Batch.add(mut b: Batch, bytes: [u8], base: Option<str>) requires fits_batch(bytes) && !b.full(bytes) {
+    push_frame(mut b.body, if base is .Some(id) && is_id(id) { id.clone() } else { NO_BASE }, bytes)
+    b.count += 1
+}
+
+/// Sends the batch, if it holds anything, and empties it: the ids of its blobs, in the order added.
+/// An answer with another number of ids, or one that is not an id, fails as undecodable.
+pub fn Batch.send(mut b: Batch, api: Api.Http.Client) -> Vec<str> needs { http.Call } fails { http.ClientError } ensures { ids => b.count == 0 && all_ids(ids) } {
+    if b.count == 0 { return [] }
+    let ids = api.put_blobs(std.mem.replace(mut b.body, std.bytes.Bytes.new()).view_of())?
+    if ids.len() != b.count || !all_ids(ids) {
+        fail http.ClientError.Response { method: .Put, url: "${api.base}/blobs/many", status: 200, headers: http.ClientHeaders.new(), body: [], kind: .Decode { detail: "${ids.len()} ids for ${b.count} blobs" } }
+    }
+    b.count = 0
+    ids
+}
+
+priv fn all_ids(ids: [str]) -> bool {
+    for id in ids { if !is_id(id) { return false } }
+    true
+}

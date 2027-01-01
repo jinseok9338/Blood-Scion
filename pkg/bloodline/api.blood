@@ -25,6 +25,13 @@ pub shareable service Api {
     @http.query_params(base: "base")
     fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered }
 
+    /// Stores many blobs and returns their ids in order, once one sync has put them all on disk. Each
+    /// is framed as `read_frames` reads them, with the 64-hex id of the blob it grew from (as `base`
+    /// in `PUT /blobs`; 64 zeros for none) in place of its own. At most 8 MiB and 4096 blobs.
+    @http.put(path: "/blobs/many", max_body: 8388608, body_plan: .Worker)
+    @http.raw_body(data)
+    fn put_blobs(data: [u8]) -> Vec<str> fails { http.Answered }
+
     /// Opens an upload for a blob larger than 8 MiB and returns its id. Send the bytes in order
     /// with `PUT /uploads/{id}`, then store them with `POST /uploads/{id}/blob`. An upload is gone
     /// after the server restarts (404): start it again.

@@ -79,12 +79,16 @@ pub fn submit(dir: str) -> Vec<Draft>
             let d = s.drafts[i].clone()
             let was: Map<str, str> = Map.new()
             for f in d.was { was.insert(f.path.clone(), f.blob.clone()) }
+            let batch = bloodline.Batch.new()
             for ch in d.set.changes {
                 if ch.blob.is_empty() { continue }
                 let bytes = std.sys.Fs.read(std.path.join(blobs_dir(dir), ch.blob))?
                 if bloodline.hex_id(bytes) != ch.blob { fail Refused { kind: .CorruptBlob, name: ch.blob.clone() } }
-                let _ = bloodline.send_blob(api, bytes, was.get_cloned(ch.path))?
+                if !bloodline.fits_batch(bytes) { let _ = bloodline.send_blob(api, bytes, was.get_cloned(ch.path))?; continue }
+                if batch.full(bytes) { let _ = batch.send(api)? }
+                batch.add(bytes, was.get_cloned(ch.path))
             }
+            let _ = batch.send(api)?
             let set = d.set.clone()
             set.parent = parent.clone()
             s.drafts[i].sent = api.commit(set, .None)?
