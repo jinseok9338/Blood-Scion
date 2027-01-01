@@ -92,3 +92,23 @@ test "the predicates of the token contracts are false where they should be" {
     let t = Issued { id: tok_id(1), user: "bo", expires: 10, scopes: [], made: Made { at: 1 } }
     assert t.live(10) && !t.live(11) && !Issued { withdrawn: .Some(Disabled { why: "x", at: 2 }), ..t.clone() }.live(5)
 }
+
+test "an issue sent again with its request key withdraws the token its lost answer held and issues one, and one without the key, for another user or after the first was withdrawn issues plainly" {
+    provide { std.sys.Random.Fixed } {
+        let x = token_world()?
+        let read: Vec<Scope> = [Scope { org: "acme", role: .Read }]
+        x.apply(.Issue { id: tok_id(20), hash: tok_hash(20), user: "bo", expires: 9000, scopes: read.clone() }, .None, 3000, "k1")?
+        assert x.keyed_issue("k1") is .Some(t) && t.id == tok_id(20) && x.keyed_issue("k2") is .None && x.keyed_issue("") is .None
+        let again = x.issue_for("k1", .Issue { id: tok_id(21), hash: tok_hash(21), user: "bo", expires: 9000, scopes: read.clone() })
+        assert again is Enrollment.Reissue { replaces, .. } && replaces == tok_id(20)
+        for (key, user) in [("", "bo"), ("k2", "bo"), ("k1", "cy")] { assert x.issue_for(key, .Issue { id: tok_id(22), hash: tok_hash(22), user: user.clone(), expires: 9000, scopes: [] }) is Enrollment.Issue { .. } }
+        x.apply(again, .None, 3010, "k1")?
+        assert x.token(tok_id(20)) is .Some(t) && t.withdrawn is .Some(w) && w.why.starts_with("reissued") && x.token(tok_id(21)) is .Some(n) && n.withdrawn is .None
+        assert x.token_role(tok_hash(20), "acme", "site", 100) is .None && x.token_role(tok_hash(21), "acme", "site", 100) == .Some(Role.Read)
+        let third = x.issue_for("k1", .Issue { id: tok_id(23), hash: tok_hash(23), user: "bo", expires: 9000, scopes: [] })
+        assert third is Enrollment.Reissue { replaces, .. } && replaces == tok_id(21)
+        assert x.conflict(Enrollment.Reissue { replaces: tok_id(20), id: tok_id(24), hash: tok_hash(24), user: "bo", expires: 9000, scopes: read.clone() }) is .Some(c) && c.kind == .TokenReplaced
+        let other = try { x.check(Enrollment.Reissue { replaces: tok_id(3), id: tok_id(24), hash: tok_hash(24), user: "bo", expires: 9000, scopes: read })?; "ok" } catch { Invalid { .. } => "invalid", Missing { .. } => "missing" }
+        assert other == "missing"
+    }
+}

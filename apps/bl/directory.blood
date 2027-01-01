@@ -83,6 +83,8 @@ pub struct RoleAsk {
     pub who: str = ""
     pub role: str = ""
     pub team: bool = false
+    /// The [[request_key]] a grant or revoke is sent with, so the retry after an `unknown` answer writes it at most once.
+    pub key: str = ""
 }
 
 /// What `bl role` does.
@@ -98,8 +100,8 @@ pub fn role_lines(host: bloodline.Host.Http.Client, action: RoleAction, a: RoleA
     let kind = if a.team { "teams" } else { "users" }
     let got = match action {
         .List => host.roles(org)?,
-        .Grant => if repo.is_empty() { host.grant_org(org, kind, a.who, a.role, .None)? } else { host.grant_repo(org, repo, kind, a.who, a.role, .None)? },
-        .Revoke => if repo.is_empty() { host.revoke_org(org, kind, a.who, .None)? } else { host.revoke_repo(org, repo, kind, a.who, .None)? },
+        .Grant => if repo.is_empty() { host.grant_org(org, kind, a.who, a.role, .Some(a.key.clone()), .None)? } else { host.grant_repo(org, repo, kind, a.who, a.role, .Some(a.key.clone()), .None)? },
+        .Revoke => if repo.is_empty() { host.revoke_org(org, kind, a.who, .Some(a.key.clone()), .None)? } else { host.revoke_repo(org, repo, kind, a.who, .Some(a.key.clone()), .None)? },
     }
     [grant_line(g) for g in got]
 }

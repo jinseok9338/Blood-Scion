@@ -21,18 +21,22 @@ priv enum TokAct {
     Withdraw,
     Tick,
     Disable,
+    /// An issue with `land` on `o/r` answered unknown, so the client never got its secret, whose
+    /// record a power cut kept or dropped; the client sends it again with the same request key.
+    LostIssue { kept: bool },
 }
 
 /// A token is issued once, only to a standing user, and withdrawn only once issued. It acts on a
 /// repository with the lower of its scope's cap there and its user's role, and with nothing once
-/// withdrawn, past its expiry, or its user disabled.
+/// withdrawn, past its expiry, or its user disabled. No token is live whose secret no client holds:
+/// an issue sent again with its request key leaves only the token the client was answered with.
 @derive(Copy)
 priv struct TokModel {}
 
 impl verify.Model<TokState, TokAct> for TokModel {
     fn init(_m: Self, mut out: Vec<TokState>) { out.push(TokState { grant: 0, token: 0, late: false, off: false }) }
     fn actions(_m: Self, _s: TokState, mut out: Vec<TokAct>) {
-        for a in [TokAct.Grant { rank: 1 }, TokAct.Grant { rank: 3 }, TokAct.Revoke, TokAct.IssueRepo, TokAct.IssueOrg, TokAct.Withdraw, TokAct.Tick, TokAct.Disable] { out.push(a) }
+        for a in [TokAct.Grant { rank: 1 }, TokAct.Grant { rank: 3 }, TokAct.Revoke, TokAct.IssueRepo, TokAct.IssueOrg, TokAct.Withdraw, TokAct.Tick, TokAct.Disable, TokAct.LostIssue { kept: true }, TokAct.LostIssue { kept: false }] { out.push(a) }
     }
     fn step(_m: Self, s: TokState, a: TokAct) -> Option<TokState> {
         let next = s
@@ -44,6 +48,7 @@ impl verify.Model<TokState, TokAct> for TokModel {
             TokAct.Withdraw => { if s.token == 1 || s.token == 2 { next.token = s.token + 10 } },
             TokAct.Tick => { next.late = true },
             TokAct.Disable => { next.off = true },
+            TokAct.LostIssue { .. } => { if s.token == 0 && !s.off { next.token = 1 } },
         }
         .Some(next)
     }
@@ -64,6 +69,21 @@ priv const TOK_ID: str = "00000000000000aa"
 
 priv fn tok_secret_hash() -> str { std.text.repeat("b", 64) }
 
+/// The token a lost issue wrote, whose secret the client never got.
+priv const ORPHAN_ID: str = "00000000000000ab"
+
+/// The records a client's lost issue, the `i`th act of a run, writes into `x` as it stands: the
+/// first when the cut kept it, then the one it sends again with the same request key, made as
+/// the server makes it ([[Directory.issue_for]]).
+priv fn tok_lost(x: Directory, kept: bool, i: u64) -> Vec<(Enrollment, str)> {
+    let key = "issue$i"
+    let scopes: Vec<Scope> = [Scope { org: "o", repo: "r", role: .Land }]
+    let out: Vec<(Enrollment, str)> = []
+    if x.token(TOK_ID) is .Some(_) { return out }
+    if kept { out.push((.Issue { id: ORPHAN_ID, hash: std.text.repeat("c", 64), user: "a", expires: 100, scopes }, key.clone())) }
+    out
+}
+
 /// The record a client's request for `a` writes; a tick writes none.
 priv fn tok_change(a: TokAct) -> Option<Enrollment> {
     .Some(match a {
@@ -74,6 +94,7 @@ priv fn tok_change(a: TokAct) -> Option<Enrollment> {
         TokAct.IssueOrg => .Issue { id: TOK_ID, hash: tok_secret_hash(), user: "a", expires: 100, scopes: [Scope { org: "o", role: .Read }] },
         TokAct.Withdraw => .Withdraw { id: TOK_ID, why: "model" },
         TokAct.Disable => .Disable { who: .User { name: "a" }, why: "model" },
+        TokAct.LostIssue { .. } => return .None,
     })
 }
 
@@ -82,6 +103,7 @@ priv fn tok_seen(x: Directory, late: bool) -> TokState {
     let bad = TokState { grant: 99, token: 99, late, off: false }
     let s = TokState { grant: 0, token: 0, late, off: !x.standing("a") }
     if x.granted(.User { name: "a" }, "o", "") is .Some(g) { s.grant = g.role.rank() }
+    if x.token(ORPHAN_ID) is .Some(o) && o.withdrawn is .None { return bad }
     if x.token(TOK_ID) is .Some(t) {
         s.token = (if t.scopes[0].repo.is_empty() { 2u8 } else { 1u8 }) + (if t.withdrawn is .Some(_) { 10u8 } else { 0u8 })
         if x.token_by_hash(tok_secret_hash()) is .None { return bad }
@@ -96,6 +118,13 @@ priv fn tok_setup() -> Vec<Enrollment> { [.User { name: "a", display: "" }, .Org
 
 /// Sends `a`'s change to `x` as a writer would, at log offset `at`.
 priv fn tok_step(mut x: Directory, a: TokAct, at: u64) {
+    if a is TokAct.LostIssue { kept } {
+        for (e, key) in tok_lost(x, kept, at) { let _: Option<()> = try { .Some(x.apply(e, .None, at, key)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None } }
+        if x.token(TOK_ID) is .Some(_) { return }
+        let again = x.issue_for("issue$at", .Issue { id: TOK_ID, hash: tok_secret_hash(), user: "a", expires: 100, scopes: [Scope { org: "o", repo: "r", role: .Land }] })
+        let _: Option<()> = try { .Some(x.apply(again, .None, at + 1, "issue$at")?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
+        return
+    }
     let .Some(e) = tok_change(a) else { return }
     if x.holds(e, "") { return }
     let _: Option<()> = try { .Some(x.apply(e, .None, at, "")?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
@@ -114,7 +143,7 @@ impl verify.Sut<TokState, TokAct> for TokSut {
                 let x = Directory.new(std.crypto.SipKey.random()?)
                 let setup = tok_setup()
                 for i in 0..setup.len() { x.apply(setup[i], .None, i + 1, "")? }
-                for i in 0..sut.acts.len() { tok_step(mut x, sut.acts[i], setup.len() + i + 1) }
+                for i in 0..sut.acts.len() { tok_step(mut x, sut.acts[i], setup.len() + 2 * i + 2) }
                 tok_seen(x, sut.acts.contains(TokAct.Tick))
             }
             got ?? TokState { grant: 99, token: 99, late: false, off: false }
@@ -139,6 +168,7 @@ test "long random runs of token changes with restarts and a power cut read and a
         let options: Vec<TokAct> = []
         verify.Model.actions(m, s, mut options)
         let a = options[t.pick(options.len())]
+        if a is TokAct.LostIssue { .. } { continue }
         if tok_change(a) is .Some(e) { changes.push(e) } else { ticked = true }
         s = verify.Model.step(m, s, a) ?? s
     }

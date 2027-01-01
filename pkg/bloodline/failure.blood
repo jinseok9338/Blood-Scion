@@ -33,7 +33,7 @@ pub struct NameConflict {
 }
 
 @derive(Copy, Eq, Show)
-pub enum NameConflict.Kind { TagExists, TagDeleted, NotHeld, RepoExists, RepoDeleting, PrincipalTaken, PrincipalDisabled, TokenTaken }
+pub enum NameConflict.Kind { TagExists, TagDeleted, NotHeld, RepoExists, RepoDeleting, PrincipalTaken, PrincipalDisabled, TokenTaken, TokenReplaced }
 
 pub fn NameConflict.problem(e: NameConflict) -> Problem {
     let why = match e.kind {
@@ -43,6 +43,7 @@ pub fn NameConflict.problem(e: NameConflict) -> Problem {
         .RepoExists => "a repository of this name exists",
         .RepoDeleting => "a repository of this name is being deleted: try again once requests using it have ended",
         .PrincipalTaken => "a user or org of this name exists, or a team of this name in its org, made otherwise; a disabled one keeps its name",
+        .TokenReplaced => "the token this request issued first was replaced already by the same request sent again: send it again",
         .TokenTaken => "a token with this id or secret was issued already, otherwise",
         .PrincipalDisabled => "this user, org or team is disabled: it takes no new members, teams or repositories",
     }

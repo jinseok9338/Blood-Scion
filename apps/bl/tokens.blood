@@ -12,6 +12,8 @@ pub struct TokenAsk {
     pub scope: str = ""
     pub days: u64 = 90
     pub why: str = ""
+    /// The [[request_key]] an issue is sent with: its retry after an `unknown` answer withdraws the token the lost answer held.
+    pub key: str = ""
 }
 
 /// The scopes `text` names, `acme/web:land,acme:read`, or the refusal of one that is not `place:role`.
@@ -32,7 +34,7 @@ pub fn token_lines(host: bloodline.Host.Http.Client, action: TokenAction, a: Tok
         .Operator => [],
         .List => [token_line(t) for t in host.tokens(a.user)?],
         .Create => {
-            let made = host.issue_token(a.user, bloodline.NewToken { days: a.days, scopes: scopes_of(a.scope)? }, .None)?
+            let made = host.issue_token(a.user, bloodline.NewToken { days: a.days, scopes: scopes_of(a.scope)?, key: a.key.clone() }, .None)?
             [made.token.clone(), token_line(made.issued)]
         },
         .Revoke => [token_line(host.withdraw_token(a.user, a.id, a.why, .None)?)],
