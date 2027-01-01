@@ -3,60 +3,61 @@ namespace bloodline.server
 
 pub const LOG_LIMIT: u64 = 100
 
-/// Serves the repository in `dir`, as the [[Opener]] holds it, over the API and git's read protocol.
-pub layer Live(dir: str): bloodline.Api, GitRead, Exporter needs { Opener, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+/// Serves the repository in `dir`, as the [[Opener]] holds it, over the API and git's read protocol,
+/// each request with the permit the auth layer minted for it ([[Authorized]]).
+pub layer Live(dir: str): bloodline.Api, GitRead, Exporter needs { Authorized, Opener, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
     let s: std.sync.Shared<Served> = opened(dir)?
     defer Served.release(move s)
 
-    fn head() -> str fails { http.Answered } { head_on(s)? }
+    fn head() -> str fails { http.Answered } { head_on(s, Authorized.permit())? }
 
-    fn health() -> str fails { http.Answered } { health_on(s)? }
+    fn health() -> str fails { http.Answered } { health_on(s, Authorized.permit())? }
 
-    fn log(path: Option<str>, limit: Option<u64>) -> Vec<bloodline.LogLine> fails { http.Answered } { log_on(s, path, limit)? }
+    fn log(path: Option<str>, limit: Option<u64>) -> Vec<bloodline.LogLine> fails { http.Answered } { log_on(s, Authorized.permit(), path, limit)? }
 
-    fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered } { put_blob_on(s, data, base)? }
+    fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered } { put_blob_on(s, Authorized.permit(), data, base)? }
 
-    fn put_blobs(data: [u8]) -> Vec<str> fails { http.Answered } { put_blobs_on(s, data)? }
+    fn put_blobs(data: [u8]) -> Vec<str> fails { http.Answered } { put_blobs_on(s, Authorized.permit(), data)? }
 
-    fn start_upload() -> str fails { http.Answered } { start_upload_on(s)? }
+    fn start_upload() -> str fails { http.Answered } { start_upload_on(s, Authorized.permit())? }
 
-    fn upload_part(id: str, data: [u8], offset: u64) -> u64 fails { http.Answered } { upload_part_on(s, id, data, offset)? }
+    fn upload_part(id: str, data: [u8], offset: u64) -> u64 fails { http.Answered } { upload_part_on(s, Authorized.permit(), id, data, offset)? }
 
-    fn upload_size(id: str) -> u64 fails { http.Answered } { upload_size_on(s, id)? }
+    fn upload_size(id: str) -> u64 fails { http.Answered } { upload_size_on(s, Authorized.permit(), id)? }
 
-    fn finish_upload(id: str, base: Option<str>) -> str fails { http.Answered } { finish_upload_on(s, id, base)? }
+    fn finish_upload(id: str, base: Option<str>) -> str fails { http.Answered } { finish_upload_on(s, Authorized.permit(), id, base)? }
 
-    fn get_blob(id: str) -> Vec<u8> fails { http.Answered } { get_blob_on(s, id)? }
+    fn get_blob(id: str) -> Vec<u8> fails { http.Answered } { get_blob_on(s, Authorized.permit(), id)? }
 
-    fn get_blobs(ids: Vec<str>) -> http.Response fails { http.Answered } { get_blobs_on(s, ids)? }
+    fn get_blobs(ids: Vec<str>) -> http.Response fails { http.Answered } { get_blobs_on(s, Authorized.permit(), ids)? }
 
-    fn commit(c: bloodline.Changeset, authorization: Option<str>) -> str fails { http.Answered } { commit_on(s, c, authorization)? }
+    fn commit(c: bloodline.Changeset, authorization: Option<str>) -> str fails { http.Answered } { commit_on(s, Authorized.permit(), c, authorization)? }
 
-    fn land(id: str, authorization: Option<str>) -> bloodline.Landed fails { http.Answered } { land_on(s, id, authorization)? }
+    fn land(id: str, authorization: Option<str>) -> bloodline.Landed fails { http.Answered } { land_on(s, Authorized.permit(), id, authorization)? }
 
-    fn file(rev: str, path: str) -> bloodline.File fails { http.Answered } { file_on(s, rev, path)? }
+    fn file(rev: str, path: str) -> bloodline.File fails { http.Answered } { file_on(s, Authorized.permit(), rev, path)? }
 
-    fn list(rev: str, prefix: Option<str>, after: Option<str>, limit: Option<u64>) -> Vec<bloodline.File> fails { http.Answered } { list_on(s, rev, prefix, after, limit)? }
+    fn list(rev: str, prefix: Option<str>, after: Option<str>, limit: Option<u64>) -> Vec<bloodline.File> fails { http.Answered } { list_on(s, Authorized.permit(), rev, prefix, after, limit)? }
 
-    fn git_sha(pos: u64) -> str fails { http.Answered } { git_sha_on(s, pos)? }
+    fn git_sha(pos: u64) -> str fails { http.Answered } { git_sha_on(s, Authorized.permit(), pos)? }
 
-    fn git_main(sha: str) -> u64 fails { http.Answered } { git_main_on(s, sha)? }
+    fn git_main(sha: str) -> u64 fails { http.Answered } { git_main_on(s, Authorized.permit(), sha)? }
 
-    fn tags() -> Vec<bloodline.TagLine> fails { http.Answered } { tags_on(s)? }
+    fn tags() -> Vec<bloodline.TagLine> fails { http.Answered } { tags_on(s, Authorized.permit())? }
 
-    fn tag(name: str) -> bloodline.TagLine fails { http.Answered } { tag_on(s, name)? }
+    fn tag(name: str) -> bloodline.TagLine fails { http.Answered } { tag_on(s, Authorized.permit(), name)? }
 
-    fn make_tag(t: bloodline.TagRequest, authorization: Option<str>) -> bloodline.TagLine fails { http.Answered } { make_tag_on(s, t, authorization)? }
+    fn make_tag(t: bloodline.TagRequest, authorization: Option<str>) -> bloodline.TagLine fails { http.Answered } { make_tag_on(s, Authorized.permit(), t, authorization)? }
 
-    fn untag(name: str, why: str, authorization: Option<str>) -> bloodline.TagLine fails { http.Answered } { untag_on(s, name, why, authorization)? }
+    fn untag(name: str, why: str, authorization: Option<str>) -> bloodline.TagLine fails { http.Answered } { untag_on(s, Authorized.permit(), name, why, authorization)? }
 
-    fn pointers() -> Vec<bloodline.Pointer> fails { http.Answered } { pointers_on(s)? }
+    fn pointers() -> Vec<bloodline.Pointer> fails { http.Answered } { pointers_on(s, Authorized.permit())? }
 
-    fn pointer(name: str) -> bloodline.Pointer fails { http.Answered } { pointer_on(s, name)? }
+    fn pointer(name: str) -> bloodline.Pointer fails { http.Answered } { pointer_on(s, Authorized.permit(), name)? }
 
-    fn pointer_moves(name: str) -> Vec<bloodline.MoveLine> fails { http.Answered } { pointer_moves_on(s, name)? }
+    fn pointer_moves(name: str) -> Vec<bloodline.MoveLine> fails { http.Answered } { pointer_moves_on(s, Authorized.permit(), name)? }
 
-    fn move_pointer(name: str, m: bloodline.MoveRequest, authorization: Option<str>) -> bloodline.Pointer fails { http.Answered } { move_pointer_on(s, name, m, authorization)? }
+    fn move_pointer(name: str, m: bloodline.MoveRequest, authorization: Option<str>) -> bloodline.Pointer fails { http.Answered } { move_pointer_on(s, Authorized.permit(), name, m, authorization)? }
 
     fn llms() -> http.Response { http.Response.text(200, llms_txt()) }
 

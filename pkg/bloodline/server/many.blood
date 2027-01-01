@@ -78,10 +78,12 @@ priv fn delete_answer(org: str, name: str, by: Option<bloodline.Provenance>) -> 
 /// Answers `r` from repository `org/name` of the root `root`, holding it until the answer is made.
 priv fn repo_answer(root: str, org: str, name: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } {
     let n = kept_name("repo", org, name) catch { http.Answered { answer } => return answer }
+    let need = need_of(r.method(), (r.req.route_pattern() ?? "").to_owned(), n.org, n.name)
+    let .Some(p) = Identity.permit(r.header("authorization"), need) else { return answer("repo", 403, bloodline.Problem { error: "forbidden", why: "this token may not do this here" }).answer }
     let .Some(s) = Repos.find(n) else { return answer("repo", 404, bloodline.Missing { kind: .Repository, name: n.text() }.problem()).answer }
     defer Served.release(move s)
     try {
-        provide { Opener.Of(s), Identity.At(n.org, n.name), Live(bloodline.repo_dir(root, n)) } { bloodline.Api.Http.handle(mut r) }
+        provide { Opener.Of(s), Identity.At(n.org, n.name), Authorized.Of(p), Live(bloodline.repo_dir(root, n)) } { bloodline.Api.Http.handle(mut r) }
     } catch {
         std.sys.IoError { .. } | std.os.Errno { .. } | bloodline.Broken { .. } | bloodline.AlreadyOpen { .. } | bloodline.Unsupported { .. } => internal("repo", "an open repository could not be served").answer,
     }

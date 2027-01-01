@@ -192,6 +192,9 @@ pub shareable service Identity {
     fn role_on(authorization: Option<str>, org: str, repo: str) -> Option<bloodline.Role>
     /// When the token in `authorization` expires (unix seconds), or `.None` for no token the server knows.
     fn until(authorization: Option<str>) -> Option<u64>
+    /// The permit the token in `authorization` earns where `need` is asked, as the [[Gate]]
+    /// decides; `.None` when it earns none. The local operator's when the server takes no tokens.
+    fn permit(authorization: Option<str>, need: Need) -> Option<bloodline.permit.Permit>
 }
 
 /// No tokens: authors are what clients send.
@@ -201,6 +204,7 @@ pub layer Identity.Anyone: Identity {
     fn imports(_authorization: Option<str>) -> bool { false }
     fn role_on(_authorization: Option<str>, _org: str, _repo: str) -> Option<bloodline.Role> { .Some(.Admin) }
     fn until(_authorization: Option<str>) -> Option<u64> { .None }
+    fn permit(_authorization: Option<str>, _need: Need) -> Option<bloodline.permit.Permit> { .Some(bloodline.permit.operator("local")) }
 }
 
 /// Authors are the names of the tokens file's tokens the [[Gate]] let through, or the users of the
@@ -231,6 +235,12 @@ pub layer Identity.FromTokens(t: Tokens): Identity needs { Roles, std.sys.Clock 
         if t.by_hash.get_view(token_hash(bearer_secret(authorization))) is .Some(g) { return .Some(g.expires) }
         if Roles.issued(token_hash(bearer_secret(authorization))) is .Some(tok) { .Some(tok.expires) } else { .None }
     }
+    fn permit(authorization: Option<str>, need: Need) -> Option<bloodline.permit.Permit> {
+        let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+        let secret = bearer_secret(authorization)
+        let verdict = if secret.is_empty() || bearer_name(t, authorization) is .Some(_) { access(t, need, authorization, now) } else { issued_access(token_hash(secret), need, now) }
+        if verdict is Access.Allowed { permit } { .Some(permit) } else { .None }
+    }
 }
 
 /// `r` as the tokens file and records write it, "" for none.
@@ -246,6 +256,7 @@ pub layer Identity.At(org: str, repo: str): Identity needs { Identity } {
     fn imports(authorization: Option<str>) -> bool { Identity.imports(authorization) }
     fn role_on(authorization: Option<str>, o: str, r: str) -> Option<bloodline.Role> { Identity.role_on(authorization, o, r) }
     fn until(authorization: Option<str>) -> Option<u64> { Identity.until(authorization) }
+    fn permit(authorization: Option<str>, need: Need) -> Option<bloodline.permit.Permit> { Identity.permit(authorization, need) }
 }
 
 /// The name of the token an `Authorization: Bearer` header carries, if the server knows it.

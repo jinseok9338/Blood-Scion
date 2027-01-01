@@ -32,10 +32,10 @@ priv fn hand(secret: str, user: str, scopes: Vec<bloodline.Scope>) -> bloodline.
 
 test "over HTTP a token reaches only what its user's roles allow on each repository: other orgs, disabled users and disabled orgs are refused, and a user's admin token is not the operator's" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Roles.Given([]), Identity.FromTokens(t), Audit.Mem } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { Repos.On(lock.hosting(), found), Many("/s", false), bloodline.Host.Http.App, Bare, Roles.Kept, Gate(t, 1000) } {
+        provide { Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s", false), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
             permit_world()?
             for (who, method, path, refused) in [
                 ("bo", http.Method.Get, "/r/acme/web/head", false),

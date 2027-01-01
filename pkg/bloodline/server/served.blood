@@ -5,6 +5,7 @@ namespace bloodline.server
 /// a [[std.sync.Shared]]: the last hold released closes it ([[Served.release]]), and removes it
 /// from disk when it was deleted meanwhile (`grave`).
 pub struct Served {
+    priv name: bloodline.RepoName
     priv repo: bloodline.Repo
     priv git: Mutex<bloodline.GitMirror>
     priv packs: Mutex<Map<u64, bloodline.PackSend>>
@@ -18,8 +19,8 @@ priv struct Grave {
     priv name: bloodline.RepoName
 }
 
-/// Opens the repository in `dir`, which only this process may open, and its git mirror.
-pub fn Served.open(dir: str) -> std.sync.Shared<Served> needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+/// Opens repository `name` in `dir`, which only this process may open, and its git mirror.
+pub fn Served.open(dir: str, name: bloodline.RepoName) -> std.sync.Shared<Served> needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
     let repo = bloodline.Repo.open(dir)?
     let git = bloodline.GitMirror.open(repo) catch {
         e => {
@@ -27,7 +28,7 @@ pub fn Served.open(dir: str) -> std.sync.Shared<Served> needs { std.sys.Fs, std.
             fail e
         },
     }
-    std.sync.Shared.new(Served { repo: move repo, git: Mutex.new(move git), packs: Mutex.new(Map.new()), exporting: Mutex.new(.None), grave: Mutex.new(.None) })
+    std.sync.Shared.new(Served { name: name.clone(), repo: move repo, git: Mutex.new(move git), packs: Mutex.new(Map.new()), exporting: Mutex.new(.None), grave: Mutex.new(.None) })
 }
 
 /// Lets go of `s`. The last hold closes the mirror, then the repository, then removes it if it
@@ -37,7 +38,7 @@ pub fn Served.release(move s: std.sync.Shared<Served>) needs { std.sys.Fs } {
 }
 
 priv fn close_served(move s: Served) needs { std.sys.Fs } {
-    let Served { repo, git, packs, exporting, grave } = move s
+    let Served { name: _, repo, git, packs, exporting, grave } = move s
     let _ = Mutex.into_inner(move packs)
     let _ = Mutex.into_inner(move exporting)
     bloodline.GitMirror.close(Mutex.into_inner(move git))
@@ -47,9 +48,18 @@ priv fn close_served(move s: Served) needs { std.sys.Fs } {
     }
 }
 
-/// What `body` makes of the repository of `s` and its git mirror.
-priv fn on<R: ?Discard>(s: std.sync.Shared<Served>, body: (bloodline.Repo, Mutex<bloodline.GitMirror>) -> Result<R, http.Answered> from { body }) -> R fails { http.Answered } {
+/// What `body` makes of the repository of `s` and its git mirror, for a request the auth layer
+/// let through with permit `p`: refused (403) unless `p` covers rank `wanted` on this repository.
+/// Every route of a repository reaches it only here, so only with a permit.
+priv fn on<R: ?Discard>(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, wanted: u8, body: (bloodline.Repo, Mutex<bloodline.GitMirror>) -> Result<R, http.Answered> from { body }) -> R fails { http.Answered } requires wanted >= 1 && wanted <= 4 {
+    let n = std.sync.Shared.with(s, { x => x.name.clone() })
+    if !p.covers(wanted, n.org, n.name) { fail uncovered(p, n) }
     std.sync.Shared.with(s, { x => body(x.repo, x.git) })?
+}
+
+/// The refusal of a request whose permit does not cover what it asks of repository `n`.
+priv fn uncovered(p: bloodline.permit.Permit, n: bloodline.RepoName) -> http.Answered {
+    http.Answered { answer: http.Response.json(403, bloodline.Problem { error: "forbidden", why: "the permit of ${p.actor()} does not cover this on ${n.text()}" }) }
 }
 
 /// Where [[Live]] gets the repository it serves.
@@ -60,7 +70,7 @@ pub shareable service Opener {
 
 /// Opens the repository in `dir` ([[Served.open]]), which only this process may open.
 pub layer Opener.Fresh: Opener needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } {
-    fn open(dir: str) -> std.sync.Shared<Served> fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } { Served.open(dir)? }
+    fn open(dir: str) -> std.sync.Shared<Served> fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } { Served.open(dir, bloodline.RepoName.first())? }
 }
 
 /// Another hold on `s`, a repository this process already has open, whatever `dir` is asked.

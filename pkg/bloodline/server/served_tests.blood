@@ -2,13 +2,13 @@ namespace bloodline.server
 
 priv fn refused_as_open(dir: str) -> bool needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.Unsupported } {
     try {
-        Served.release(Served.open(dir)?)
+        Served.release(Served.open(dir, bloodline.RepoName.first())?)
         false
     } catch { bloodline.AlreadyOpen { .. } => true, _ => ? }
 }
 
 priv fn held_until_second_release() -> bool needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
-    let first = Served.open("/r")?
+    let first = Served.open("/r", bloodline.RepoName.first())?
     let second = first.share()
     defer Served.release(move second)
     Served.release(move first)
@@ -24,14 +24,14 @@ test "a served repository stays open until its last hold is released, then opens
 
 test "every hold of a served repository sees what another landed" {
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
-        let one = Served.open("/r")?
+        let one = Served.open("/r", bloodline.RepoName.first())?
         defer Served.release(move one)
         let two = one.share()
         defer Served.release(move two)
-        let blob = put_blob_on(one, std.bytes.of_str("1"), .None)?
-        let draft = commit_on(one, bloodline.Changeset { parent: "", author: "t", message: "f", time: 1, changes: [bloodline.Change { path: "f", blob }] }, .None)?
-        let landed = land_on(two, draft, .None)?
-        assert head_on(two)? == landed.head
-        assert [l.id.clone() for l in log_on(one, .None, .None)?] == [landed.head.clone()]
+        let blob = put_blob_on(one, bloodline.permit.operator("test"), std.bytes.of_str("1"), .None)?
+        let draft = commit_on(one, bloodline.permit.operator("test"), bloodline.Changeset { parent: "", author: "t", message: "f", time: 1, changes: [bloodline.Change { path: "f", blob }] }, .None)?
+        let landed = land_on(two, bloodline.permit.operator("test"), draft, .None)?
+        assert head_on(two, bloodline.permit.operator("test"))? == landed.head
+        assert [l.id.clone() for l in log_on(one, bloodline.permit.operator("test"), .None, .None)?] == [landed.head.clone()]
     }
 }

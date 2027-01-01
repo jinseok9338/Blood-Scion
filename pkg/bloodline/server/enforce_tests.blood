@@ -1,0 +1,32 @@
+namespace bloodline.server
+
+test "a handler reaches the store only with a permit covering what it does on that repository: a lower role or another repository's permit gets 403 and writes nothing" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem, std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Opener.Fresh } {
+        let reader = bloodline.permit.grant("bo", 1, 1, "default", "main") ?? bloodline.permit.any("nobody")
+        let elsewhere = bloodline.permit.grant("bo", 4, 4, "acme", "web") ?? bloodline.permit.any("nobody")
+        for (p, read) in [(reader, 200u16), (elsewhere, 403), (bloodline.permit.any("bo"), 403)] {
+            provide { Authorized.Of(p), Live("/r"), bloodline.Api.Http.App } {
+                assert http.call(.Get, "/head", "", "").status == read
+                assert http.call(.Put, "/blobs", "", "z").status == 403
+            }
+        }
+        provide { Authorized.Of(bloodline.permit.operator("root")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            assert api.put_blob(std.bytes.of_str("x"), .None)? == token_hash("x")
+            assert http.call(.Get, "/blobs/${token_hash("z")}", "", "").status == 404
+        }
+    }
+}
+
+test "over HTTP without the gate, a request whose token earns no permit is refused before its repository is opened" {
+    let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s", false), bloodline.Host.Http.App } {
+            assert http.call(.Put, "/r/default/main/blobs", "", "x").status == 403
+            assert http.call_req(http.TestReq.put("/r/default/main/blobs").header("authorization", "Bearer bl_nobody").body_text("x")).status == 403
+            assert http.call_req(http.TestReq.put("/r/default/main/blobs").header("authorization", "Bearer bl_root").body_text("x")).status == 200
+        }
+    }
+}
