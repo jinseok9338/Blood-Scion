@@ -19,14 +19,14 @@ pub const CHECK_FILE: str = "derived.check"
 /// A checkpoint on disk: its five numbers as 8 bytes little-endian each, then their CRC-32C.
 pub const CHECK_SIZE: u64 = 44
 /// A row of a drafts file: the [[Place]] of one draft not landed yet, or, with slot
-/// [[NAMING_SLOT]], the offset of a record with a [[Naming]].
+/// [[NAMING_SLOT]], the offset of a record with a [[Naming]] or an [[Enrollment]].
 priv const DRAFT_ROW: u64 = 16
 /// The slot of a drafts file row that names a naming record. No record holds that many sets, and
 /// a build that does not know it passes the checkpoint over and folds in the whole log.
 priv const NAMING_SLOT: u64 = 0xFFFF_FFFF_FFFF_FFFF
 
 /// The file that holds the places of the drafts not landed yet as of checkpoint `gen`, then the
-/// naming records, oldest first; the checkpoint's `drafts` counts both.
+/// naming and directory records, oldest first; the checkpoint's `drafts` counts all.
 pub fn drafts_file(gen: u64) -> str { "drafts.open.${gen % 2}" }
 
 pub fn check_bytes(c: Checkpoint) -> Vec<u8> ensures { b => b.len() == CHECK_SIZE } {
@@ -75,6 +75,7 @@ pub fn Index.write_drafts(x: Index, held: bloodline.held.Writable, gen: u64) -> 
         if x.drafts.get_view(id) is .Some(d) { rows.push(place_row(d.place))? }
     }
     for at in x.names.records() { rows.push(place_row(Place { at, slot: NAMING_SLOT }))? }
+    for at in x.directory.records() { rows.push(place_row(Place { at, slot: NAMING_SLOT }))? }
     (rows.order()?, rows.len())
 }
 
@@ -88,6 +89,10 @@ pub fn Index.restore_drafts(mut x: Index, held: bloodline.held.Writable, log: st
         let place = Place { at: std.bytes.load_u64_le(row, 0), slot: std.bytes.load_u64_le(row, 8) }
         if place.slot == NAMING_SLOT {
             let e = read_entry(log, place.at)?
+            if e.enrollment is .Some(d) {
+                x.directory.apply(d, e.by, place.at) catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => fail Broken { kind: .CorruptDerived, detail: drafts_file(c.gen) } }
+                continue
+            }
             let .Some(n) = e.naming else { fail Broken { kind: .CorruptDerived, detail: drafts_file(c.gen) } }
             x.names.apply(n, e.by, place.at, c.main) catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => fail Broken { kind: .CorruptDerived, detail: drafts_file(c.gen) } }
             continue

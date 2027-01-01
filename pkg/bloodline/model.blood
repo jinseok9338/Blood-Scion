@@ -64,7 +64,8 @@ pub struct Provenance {
 /// before it, which is all a landed changeset changes. Logs written before `lands` carry the
 /// landed changesets in `sets`, and replay still reads them. `by` is who wrote it, when known;
 /// logs written before it, and builds that do not read it, take a record without it. A record
-/// with `naming` changes a tag or pointer ([[Naming]]) and nothing else: `main` false, no sets, no lands.
+/// with `naming` changes a tag or pointer ([[Naming]]), and one with `enrollment` the directory
+/// ([[Enrollment]]), and nothing else: `main` false, no sets, no lands.
 @derive(std.Json)
 pub struct Entry {
     pub main: bool
@@ -72,6 +73,7 @@ pub struct Entry {
     pub lands: Vec<str> = []
     @std.Json(omit_empty) pub by: Option<Provenance> = .None
     @std.Json(omit_empty) pub naming: Option<Naming> = .None
+    @std.Json(omit_empty) pub enrollment: Option<Enrollment> = .None
 }
 
 /// The JSON a log record is written as: without a `by` field when no one is known.

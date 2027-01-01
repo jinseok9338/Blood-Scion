@@ -49,8 +49,8 @@ pub fn NameConflict.problem(e: NameConflict) -> Problem {
 }
 
 /// The log on disk cannot be trusted until a restart replays it, a store did not answer, or a
-/// landing (`LandUnknown`) or a tag, tag deletion or pointer move (`NameUnknown`) was written but
-/// whether it stays is not known. Answers 503.
+/// landing (`LandUnknown`), a tag, tag deletion or pointer move (`NameUnknown`) or a change to
+/// the directory (`EnrollUnknown`) was written but whether it stays is not known. Answers 503.
 pub struct Broken {
     pub kind: Broken.Kind
     pub at: u64 = 0
@@ -59,7 +59,7 @@ pub struct Broken {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Broken.Kind { CorruptLog, CorruptRecord, WrongParent, WriteFailed, StoreFailed, CorruptDerived, LandUnknown, NameUnknown }
+pub enum Broken.Kind { CorruptLog, CorruptRecord, WrongParent, WriteFailed, StoreFailed, CorruptDerived, LandUnknown, NameUnknown, EnrollUnknown }
 
 /// A stored copy of blob `id` does not match its id, or the blob it is a delta from is gone: the
 /// server's storage is at fault, not the request. Answers 500.
@@ -132,6 +132,7 @@ pub fn Broken.problem(e: Broken) -> Problem {
         .CorruptDerived => "derived data is damaged at byte ${e.at}, restart the server to rebuild it",
         .LandUnknown => "the landing may or may not be on main: land the same draft again, which lands it at most once and answers where",
         .NameUnknown => "the tag, tag deletion or pointer move may or may not be in effect: send it again, which writes it at most once and answers the name",
+        .EnrollUnknown => "the change to users, orgs or teams may or may not be in effect: send it again, which writes it at most once",
     }
-    Problem { error: if e.kind == .LandUnknown || e.kind == .NameUnknown { "unknown" } else { "broken" }, why }
+    Problem { error: if e.kind == .LandUnknown || e.kind == .NameUnknown || e.kind == .EnrollUnknown { "unknown" } else { "broken" }, why }
 }

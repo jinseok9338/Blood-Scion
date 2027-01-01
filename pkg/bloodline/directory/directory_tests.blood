@@ -31,6 +31,17 @@ test "users, orgs and nested teams fold in with who made them and where, members
     }
 }
 
+test "a read before an offset sees only the records before it" {
+    provide { std.sys.Random.Fixed } {
+        let x = folded(acme())?
+        for (end, users, teams, members) in [(0u64, 0u64, 0u64, 0u64), (21, 2, 0, 0), (50, 2, 1, 0), (61, 2, 2, 1), (1000, 2, 2, 2)] {
+            let seen = x.upto(end)
+            let web_members = if seen.team("acme", "web") is .Some(t) { t.members.len() } else { 0 }
+            assert seen.users().len() == users && seen.teams("acme").len() == teams && web_members == members
+        }
+    }
+}
+
 test "what is in effect already holds, and what would change something does not" {
     provide { std.sys.Random.Fixed } {
         let x = folded(acme())?

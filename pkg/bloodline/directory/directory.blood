@@ -89,6 +89,22 @@ pub fn Directory.new(key: std.crypto.SipKey) -> Directory {
 /// Offsets of the records folded in, oldest first: what a restart point keeps so a restart reads them again.
 pub fn Directory.records(x: Directory) -> Vec<u64> { [d.at for d in x.done] }
 
+/// The directory as a read that sees the log before offset `end` finds it.
+pub fn Directory.upto(x: Directory, end: u64) -> Directory {
+    // shortcut: every read folds the changes again, O(records); keep a folded copy once step 3 reads it on each request.
+    let out = Directory.new(x.key)
+    for d in x.done {
+        if d.at >= end { break }
+        let _ = out.again(d)
+    }
+    out
+}
+
+/// Folds `d` in again, in the order it was folded first, so it is taken again: a refusal is a bug.
+priv fn Directory.again(mut x: Directory, d: Enrolled) -> bool ensures { ok => ok } {
+    try { x.apply(d.change, d.by, d.at)?; true } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => false }
+}
+
 priv fn team_key(org: str, name: str) -> str { "$org/$name" }
 
 pub fn Directory.user(x: Directory, name: str) -> Option<User> { x.users.get_cloned(name) }
