@@ -145,7 +145,7 @@ pub shareable service Api {
     fn llms() -> http.Response
 
     /// Main as this server sees it, once its blob and log stores answer: 503 while either does
-    /// not, so a load balancer stops sending it requests.
-    @http.get(path: "/health", max_body: 0)
+    /// not, so a load balancer stops sending it requests. It needs a token and runs on a worker.
+    @http.get(path: "/health", max_body: 0, body_plan: .Worker)
     fn health() -> str fails { http.Answered }
 }

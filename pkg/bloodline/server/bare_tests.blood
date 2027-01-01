@@ -20,7 +20,7 @@ test "the stage-1 paths at the root answer as default/main, git included, and le
                 assert [l.id.clone() for l in bare.log(.Some("b/c"), .None)?] == [head.clone()]
                 assert [f.path.clone() for f in bare.list("main", .None, .None, .None)?] == ["a", "b/c"]
                 assert http.call(.Get, "/files/main/b/c").status == 200 && http.call(.Get, "/r/acme/web/files/main/b/c").status == 404
-                assert std.bytes.to_str(http.call(.Get, "/health").body.as_bytes())? == "2 repositories"
+                assert std.bytes.to_str(http.call(.Get, "/health").body.as_bytes())? == "ok"
                 assert std.bytes.to_str(http.call(.Get, "/llms.txt").body.as_bytes())?.contains("Deprecated")
                 let sha = bare.git_sha(1)?
                 let v2 = http.call_exchange(http.TestReq.get("/info/refs?service=git-upload-pack").header("git-protocol", "version=2"))

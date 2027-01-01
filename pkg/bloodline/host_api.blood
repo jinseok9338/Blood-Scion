@@ -37,10 +37,10 @@ pub shareable service Host {
     @http.delete(path: "/repos/{org}/{repo}", max_body: 0, body_plan: .Worker)
     fn delete_repo(org: str, repo: str) -> RepoName fails { http.Answered }
 
-    /// How many repositories this server serves, once the blob and log stores of every one
-    /// answer: 503 while one does not, so a load balancer stops sending it requests.
+    /// `ok` while the server runs, from memory: it asks no store and names no repository, so it
+    /// needs no token and never waits. A repository's `/r/{org}/{repo}/health` asks its stores.
     @http.get(path: "/health", max_body: 0)
-    fn health() -> str fails { http.Answered }
+    fn health() -> str
 
     /// The users, by name.
     @http.get(path: "/users", max_body: 0)

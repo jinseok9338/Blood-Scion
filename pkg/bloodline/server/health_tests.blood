@@ -21,3 +21,22 @@ test "health answers main while the stores answer, and 503 when one does not" {
         }
     }
 }
+
+test "the server's health answers ok from memory with a store down, naming no repository, while a repository's health asks the stores and answers 503" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { DownBlobs } {
+            provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+                let live = http.call(.Get, "/health")
+                assert live.status == 200 && std.bytes.to_str(live.body.as_bytes())? == "ok"
+                assert http.call(.Get, "/r/default/main/health").status == 503
+            }
+        }
+    }
+}
+
+test "a repository's health, which waits on the stores and a sync, runs on a worker, never on the thread that answers reads" {
+    let workers = [ep.operation.clone() for ep in bloodline.Api.Http.contract().endpoints if ep.body_plan is http.BodyPlan.Worker { .. }]
+    assert workers.contains("health")
+}

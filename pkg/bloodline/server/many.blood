@@ -8,7 +8,7 @@ pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Sq
     fn repos() -> Vec<bloodline.RepoName> fails { http.Answered } { Repos.names() }
     fn make_repo(r: bloodline.RepoName, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { make_answer(r, one, authorization)? }
     fn delete_repo(org: str, repo: str) -> bloodline.RepoName fails { http.Answered } { delete_answer(org, repo)? }
-    fn health() -> str fails { http.Answered } { health_every()? }
+    fn health() -> str { "ok" }
     fn users() -> Vec<bloodline.User> fails { http.Answered } { Repos.directory().users() }
     fn make_user(u: bloodline.NewPrincipal, authorization: Option<str>) -> bloodline.User fails { http.Answered } { user_after("make_user", .User { name: u.name.clone(), display: u.display.clone() }, u.name, authorization)? }
     fn user(name: str) -> bloodline.User fails { http.Answered } { user_of("user", name)? }
@@ -33,17 +33,6 @@ pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Sq
     fn revoke_repo(org: str, repo: str, kind: str, name: str, authorization: Option<str>) -> Vec<bloodline.Granted> fails { http.Answered } { role_change("revoke_repo", RoleAt { org: org.clone(), repo: repo.clone(), kind: kind.clone(), name: name.clone() }, .None, authorization)? }
     fn guide() -> http.Response { http.Response.text(200, llms_txt()) }
     fn repository(org: str, repo: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response { repo_answer(root, org, repo, mut r) }
-}
-
-priv fn health_every() -> str needs { Repos, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } fails { http.Answered } {
-    let names = Repos.names()
-    for n in names { if Repos.find(n) is .Some(s) { health_of(s)? } }
-    "${names.len()} repositories"
-}
-
-priv fn health_of(move s: std.sync.Shared<Served>) needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } fails { http.Answered } {
-    defer Served.release(move s)
-    let _ = health_on(s)?
 }
 
 /// Repository `org/name` as a name, or the 404 of a repository this server does not keep.
