@@ -66,6 +66,7 @@ test "over HTTP a token reaches only what its user's roles allow on each reposit
 
 /// bo's token `bl_bo`, with `submit` on repository `web` and nothing anywhere else.
 priv layer Roles.OnWeb: Roles {
+    fn owner_of(_name: str) -> str { "" }
     fn issued(hash: str) -> Option<bloodline.Issued> { if hash == token_hash("bl_bo") { .Some(bloodline.Issued { id: token_id("bl_bo"), user: "bo", expires: 9_999_999_999, scopes: [], made: bloodline.Made { at: 1 } }) } else { .None } }
     fn token_role(hash: str, _org: str, repo: str, _now: u64) -> Option<bloodline.Role> { if hash == token_hash("bl_bo") && repo == "web" { .Some(.Submit) } else { .None } }
 }

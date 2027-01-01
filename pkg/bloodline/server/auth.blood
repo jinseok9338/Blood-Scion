@@ -218,7 +218,7 @@ pub layer Identity.FromTokens(t: Tokens): Identity needs { Roles, std.sys.Clock 
     fn who(authorization: Option<str>) -> Option<bloodline.Provenance> {
         let .Some(name) = bearer_name(t, authorization) else {
             let .Some(tok) = Roles.issued(token_hash(bearer_secret(authorization))) else { return .None }
-            return .Some(bloodline.Provenance { actor: tok.user.clone(), token_id: tok.id.clone() })
+            return .Some(bloodline.Provenance { actor: tok.user.clone(), on_behalf_of: Roles.owner_of(tok.user), token_id: tok.id.clone() })
         }
         let token = ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim()
         .Some(bloodline.Provenance { actor: name.clone(), token_id: token_id(token), role: "admin" })

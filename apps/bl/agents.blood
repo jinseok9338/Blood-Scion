@@ -1,0 +1,30 @@
+/// `bl agent`: the agents of a server, users that act for an owner within write limits.
+namespace bl
+
+/// What `bl agent` does.
+@derive(cli.Value, Copy, Eq, Show)
+pub enum AgentAction { Create, Limits }
+
+/// One `bl agent` command: the agent, its owner and limits.
+pub struct AgentAsk {
+    pub name: str
+    pub owner: str = ""
+    pub display: str = ""
+    pub lands: u64 = 0
+    pub bytes: u64 = 0
+}
+
+/// What `bl agent <action> <server> <name>` prints: the agent made or changed.
+pub fn agent_lines(host: bloodline.Host.Http.Client, action: AgentAction, a: AgentAsk) -> Vec<str> needs { http.Call } fails { http.ClientError } {
+    let u = match action {
+        .Create => host.make_agent(bloodline.NewAgent { name: a.name.clone(), owner: a.owner.clone(), display: a.display.clone(), lands_per_hour: a.lands, bytes_per_day: a.bytes }, .None)?,
+        .Limits => host.set_limits(a.name, bloodline.AgentLimits { lands_per_hour: a.lands, bytes_per_day: a.bytes }, .None)?,
+    }
+    [agent_line(u)]
+}
+
+/// `name for owner: N lands an hour, M bytes a day`, or the name alone for a user who is no agent.
+priv fn agent_line(u: bloodline.User) -> str {
+    let .Some(a) = u.agency else { return printable(u.name) }
+    "${printable(u.name)} for ${printable(a.owner)}: ${a.lands_per_hour} lands an hour, ${a.bytes_per_day} bytes a day"
+}

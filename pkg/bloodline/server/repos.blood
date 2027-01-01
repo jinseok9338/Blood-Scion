@@ -24,6 +24,8 @@ pub shareable service Repos {
     fn directory() -> bloodline.Directory
     /// Whether a user named `name` is on record, disabled or not, once its record is written.
     fn has_user(name: str) -> bool
+    /// The user agent `name` acts for, or "" for no agent ([[bloodline.Repo.owner_of]]).
+    fn owner_of(name: str) -> str
     /// The token whose secret hashes to `hash`, withdrawn or not ([[bloodline.Directory.token_by_hash]]).
     fn issued(hash: str) -> Option<bloodline.Issued>
     /// What that token may do on `org/repo` at `now` ([[bloodline.Directory.token_role]]); none for a bad name.
@@ -56,6 +58,7 @@ pub layer Repos.On(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>): 
     }
     fn directory() -> bloodline.Directory { people.directory() }
     fn has_user(name: str) -> bool { people.has_user(name) }
+    fn owner_of(name: str) -> str { people.owner_of(name) }
     fn issued(hash: str) -> Option<bloodline.Issued> { people.issued(hash) }
     fn token_role(hash: str, org: str, repo: str, now: u64) -> Option<bloodline.Role> {
         if !bloodline.hosts.is_part(org) || !(repo.is_empty() || bloodline.hosts.is_part(repo)) { return .None }
@@ -102,13 +105,16 @@ priv fn drop_roles(d: bloodline.Repo, n: bloodline.RepoName, by: Option<bloodlin
 }
 
 /// Whether permit `p` may make directory change `e`: the operator's any; `admin` on the place a
-/// role is given or taken; a token of the user whose token is issued or withdrawn.
+/// role is given or taken; a token of the user whose token is issued or withdrawn, or who owns
+/// the agent made or whose limits change.
 priv fn may_enroll(p: bloodline.permit.Permit, e: bloodline.Enrollment, x: bloodline.Directory) -> bool {
     if p.everywhere() { return true }
     match e {
         bloodline.Enrollment.Grant { org, repo, .. } | bloodline.Enrollment.Revoke { org, repo, .. } => p.covers(4, org, repo),
         bloodline.Enrollment.Issue { user, .. } | bloodline.Enrollment.Reissue { user, .. } => p.actor() == user,
         bloodline.Enrollment.Withdraw { id, .. } => x.token(id) is .Some(t) && t.user == p.actor(),
+        bloodline.Enrollment.Agent { owner, .. } => owner == p.actor(),
+        bloodline.Enrollment.Limits { name, .. } => x.user(name) is .Some(u) && u.agency is .Some(a) && a.owner == p.actor(),
         _ => false,
     }
 }
