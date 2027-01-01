@@ -6,6 +6,7 @@ namespace bloodline.server
 /// from disk when it was deleted meanwhile (`grave`).
 pub struct Served {
     priv name: bloodline.RepoName
+    priv key: str
     priv repo: bloodline.Repo
     priv git: Mutex<bloodline.GitMirror>
     priv packs: Mutex<Map<u64, bloodline.PackSend>>
@@ -19,8 +20,21 @@ priv struct Grave {
     priv name: bloodline.RepoName
 }
 
-/// Opens repository `name` in `dir`, which only this process may open, and its git mirror.
-pub fn Served.open(dir: str, name: bloodline.RepoName) -> std.sync.Shared<Served> needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+/// Opens repository `name` in `dir`, which only this process may open, and its git mirror, over
+/// the [[bloodline.LogStore]] given.
+pub fn Served.open(dir: str, name: bloodline.RepoName) -> std.sync.Shared<Served> needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } { open_as(dir, name, "")? }
+
+/// Opens repository `name` in `dir` as [[Served.open]] does, its records kept under `key` in the
+/// stores, which it carries for every request that serves it ([[Served.key]]).
+pub fn Served.keyed(dir: str, name: bloodline.RepoName, key: str) -> std.sync.Shared<Served> needs { std.sys.Fs, std.sys.Random, bloodline.LogStores } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } requires bloodline.is_store_key(key) {
+    bloodline.LogStores.prepare(key)?
+    provide { bloodline.LogStore.In(key) } { open_as(dir, name, key)? }
+}
+
+/// The key the records of the repository of `s` are kept under in the stores.
+pub fn Served.key(s: std.sync.Shared<Served>) -> str ensures { k => bloodline.is_store_key(k) } { std.sync.Shared.with(s, { x => x.key.clone() }) }
+
+priv fn open_as(dir: str, name: bloodline.RepoName, key: str) -> std.sync.Shared<Served> needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } requires bloodline.is_store_key(key) {
     let repo = bloodline.Repo.open(dir)?
     let git = bloodline.GitMirror.open(repo) catch {
         e => {
@@ -28,7 +42,7 @@ pub fn Served.open(dir: str, name: bloodline.RepoName) -> std.sync.Shared<Served
             fail e
         },
     }
-    std.sync.Shared.new(Served { name: name.clone(), repo: move repo, git: Mutex.new(move git), packs: Mutex.new(Map.new()), exporting: Mutex.new(.None), grave: Mutex.new(.None) })
+    std.sync.Shared.new(Served { name: name.clone(), key: key.clone(), repo: move repo, git: Mutex.new(move git), packs: Mutex.new(Map.new()), exporting: Mutex.new(.None), grave: Mutex.new(.None) })
 }
 
 /// Lets go of `s`. The last hold closes the mirror, then the repository, then removes it if it
@@ -38,7 +52,7 @@ pub fn Served.release(move s: std.sync.Shared<Served>) needs { std.sys.Fs } {
 }
 
 priv fn close_served(move s: Served) needs { std.sys.Fs } {
-    let Served { name: _, repo, git, packs, exporting, grave } = move s
+    let Served { name: _, key: _, repo, git, packs, exporting, grave } = move s
     let _ = Mutex.into_inner(move packs)
     let _ = Mutex.into_inner(move exporting)
     bloodline.GitMirror.close(Mutex.into_inner(move git))

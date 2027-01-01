@@ -6,7 +6,7 @@ test "users, orgs and nested teams are made, joined, left and disabled over HTTP
     provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Roles.Given([]), Identity.FromTokens(t), Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let by: Option<str> = .Some("Bearer $admin")
             assert host.make_user(bloodline.NewPrincipal { name: "ada", display: "Ada" }, by)?.display == "Ada"
@@ -38,7 +38,7 @@ test "a bad name or reason answers 400, a missing principal 404, and a taken nam
     provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, .None)?
             let _ = host.make_team("default", bloodline.NewTeam { name: "eng" }, .None)?

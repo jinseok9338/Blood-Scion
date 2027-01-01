@@ -6,7 +6,7 @@ test "roles are given on one repository or all of an org's or a user's, replaced
     provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Roles.Given([]), Identity.FromTokens(t), Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let by: Option<str> = .Some("Bearer $admin")
             let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, by)?
@@ -32,7 +32,7 @@ test "a bad kind or role answers 400, a missing org, user, team or repository 40
     provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, .None)?
             let _ = host.make_user(bloodline.NewPrincipal { name: "bo" }, .None)?
@@ -59,7 +59,7 @@ test "a grant sent again over HTTP with its request key after someone took the r
     provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, .None)?
             let key: Option<str> = .Some("BBBBBBBBBBBBBBBBBBBBBB")

@@ -24,7 +24,7 @@ pub shareable service GitRoutes {
 }
 
 /// The git routes of the [[Repos]]: the repository is the route's `{org}` and `{repo}`.
-pub layer GitRoutes.Of: GitRoutes needs { Repos, Identity, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+pub layer GitRoutes.Of: GitRoutes needs { Repos, Identity, std.sys.Fs, bloodline.BlobStores, bloodline.LogStores, Audit } {
     let flights: Mutex<Vec<Flight>> = Mutex.new([])
     defer close_flights(move flights)
 
@@ -59,11 +59,13 @@ priv fn git_refs_in(req: http.Request) -> http.Response needs { Repos, std.sys.F
     refs_answer(req, { => git_body("advertisement", bloodline.git_capabilities("bloodline/$VERSION")) })
 }
 
-priv fn git_upload_in(flights: Mutex<Vec<Flight>>, meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { Repos, Identity, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+priv fn git_upload_in(flights: Mutex<Vec<Flight>>, meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { Repos, Identity, std.sys.Fs, bloodline.BlobStores, bloodline.LogStores, Audit } {
     let need = need_of(req.method(), (req.route_pattern() ?? "").to_owned(), req.param(0) ?? "", req.param(1) ?? "")
     let .Some(p) = Identity.permit(req.header("authorization"), need) else { return http.Outcome.Reply(http.Response.json(403, bloodline.Problem { error: "forbidden", why: "this token may not fetch this repository" })) }
     let .Some(s) = routed(req) else { return http.Outcome.Reply(no_repo()) }
-    if git_upload_held(s, p, meta.request_id, req.body_bytes(), req.header("content-encoding") ?? "") is .Some(answer) {
+    let key = Served.key(s)
+    let whole = provide { bloodline.LogStore.In(key), bloodline.BlobStore.In(key) } { git_upload_held(s, p, meta.request_id, req.body_bytes(), req.header("content-encoding") ?? "") }
+    if whole is .Some(answer) {
         Served.release(move s)
         return http.Outcome.Reply(answer)
     }
@@ -81,9 +83,9 @@ priv fn flight_of(flights: Mutex<Vec<Flight>>, flight: u64) -> Option<std.sync.S
     }
 }
 
-priv fn git_pull_in(flights: Mutex<Vec<Flight>>, flight: u64, mut out: std.bytes.Bytes) -> http.PullStep needs { std.sys.Fs, bloodline.BlobStore, Audit } {
+priv fn git_pull_in(flights: Mutex<Vec<Flight>>, flight: u64, mut out: std.bytes.Bytes) -> http.PullStep needs { std.sys.Fs, bloodline.BlobStores, Audit } {
     let .Some(s) = flight_of(flights, flight) else { return http.PullStep.Done }
-    let done = git_pull_held(s, flight, mut out)
+    let done = provide { bloodline.BlobStore.In(Served.key(s)) } { git_pull_held(s, flight, mut out) }
     Served.release(move s)
     if done { http.PullStep.Done } else { http.PullStep.More }
 }

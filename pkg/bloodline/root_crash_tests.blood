@@ -2,7 +2,8 @@ namespace bloodline
 
 /// What a fresh start of `/s` finds, with every repository it lists and its directory whole
 /// before they are opened (the format file written) and opening, and `acme/web`, when
-/// listed, holding `want` as `f` on main: `.None` when the start or a repository fails.
+/// listed, holding `want` as `f` on main and its own store key: `.None` when the start or a
+/// repository fails.
 priv fn found_after_reboot(want: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Random, BlobStore } fails { std.sys.IoError } {
     try {
         let names = names_at_start()?
@@ -16,6 +17,7 @@ priv fn found_after_reboot(want: str) -> Option<Vec<str>> needs { std.sys.Fs, st
                 defer Repo.close(move r)
                 if n == "acme/web" && !want.is_empty() && text_at(r, "main", "f")? != want { return .None }
             }
+            if n == "acme/web" && !store_key("/s", RepoName.parse(n)?)?.starts_with("acme/web/") { return .None }
         }
         .Some(names)
     } catch {
