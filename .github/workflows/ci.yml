@@ -26,6 +26,14 @@ jobs:
       - run: ./scripts/check-proofs.sh
       - run: ./scripts/check-resources.sh
       - run: ./scripts/check-restore.sh
+      - env:
+          BLOODLINE_PG_URL: postgres://scion:scion-pg@127.0.0.1:15432/scion?sslmode=disable
+          BLOODLINE_PG_REPO: restore
+          BLOODLINE_S3_ENDPOINT: http://127.0.0.1:19000
+          BLOODLINE_S3_BUCKET: scion-test
+          BLOODLINE_S3_ACCESS_KEY: scion
+          BLOODLINE_S3_SECRET_KEY: scion-secret
+        run: ./scripts/check-restore.sh
       - run: ./scripts/check-git-conformance.sh
 
   release:
