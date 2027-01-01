@@ -9,7 +9,9 @@ auth=""
 reader=""
 fail() { echo "$*" >&2; exit 1; }
 
-# setup: builds the server and bl, and makes git read no configuration of this machine.
+# setup: builds the server and bl, and makes git read no configuration of this machine. Git's
+# automatic maintenance is off: with git 2.56.1 (CI's git; 2.50 did not) a fetch leaves it
+# repacking the clone in the background, and a fsck that runs meanwhile finds its .tmp- pack gone (#258).
 setup() {
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
@@ -22,6 +24,7 @@ setup() {
   git config --global init.defaultBranch main
   git config --global protocol.file.allow always
   git config --global advice.detachedHead false
+  git config --global maintenance.auto false
 }
 
 # serve [TOKENS]: serves the root ./srv, made if new, with the tokens file TOKENS if given.
