@@ -1,0 +1,91 @@
+namespace bloodline.server
+
+/// What was taken in each of the last ten seconds, the newest first, as the model sees a window of
+/// 10 s that takes at most 3; `refused` says whether the last take was turned away.
+@derive(Eq, Hash, Show)
+priv struct WinState {
+    ages: Vec<u8>
+    refused: bool
+}
+
+@derive(Copy, Eq, Show)
+priv enum WinAct {
+    Take { n: u8 },
+    Tick { secs: u8 },
+}
+
+/// A take fits when what the last ten seconds hold and it come to at most 3; time drops the oldest.
+@derive(Copy)
+priv struct WinModel {}
+
+impl verify.Model<WinState, WinAct> for WinModel {
+    fn init(_m: Self, mut out: Vec<WinState>) { out.push(WinState { ages: [0u8 for _ in 0..10u64], refused: false }) }
+    fn actions(_m: Self, _s: WinState, mut out: Vec<WinAct>) {
+        for a in [WinAct.Take { n: 1 }, WinAct.Take { n: 2 }, WinAct.Take { n: 4 }, WinAct.Tick { secs: 1 }, WinAct.Tick { secs: 4 }, WinAct.Tick { secs: 10 }] { out.push(a) }
+    }
+    fn step(_m: Self, s: WinState, a: WinAct) -> Option<WinState> {
+        let next = WinState { ages: s.ages.clone(), refused: false }
+        match a {
+            WinAct.Take { n } => {
+                let sum: u8 = 0
+                for v in s.ages { sum += v }
+                if sum + n <= 3 { next.ages[0] += n } else { next.refused = true }
+            },
+            WinAct.Tick { secs } => {
+                let aged: Vec<u8> = [0u8 for _ in 0..10u64]
+                for i in 0..10u64 { if i + secs.to_u64() < 10 { aged[i + secs.to_u64()] = s.ages[i] } }
+                next.ages = aged
+            },
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<WinAct> for WinModel {
+    fn action_name(_m: Self, a: WinAct) -> str { "$a" }
+}
+
+priv struct WinSut {
+    acts: Vec<WinAct>
+}
+
+impl verify.Sut<WinState, WinAct> for WinSut {
+    fn reset(mut sut: Self) { sut.acts = [] }
+    fn apply(mut sut: Self, a: WinAct) fails { verify.Refused } { sut.acts.push(a) }
+    fn observe(sut: Self) -> WinState {
+        let w = Window.empty()
+        let now: u64 = 100_000
+        let refused = false
+        for a in sut.acts {
+            match a {
+                WinAct.Take { n } => { refused = w.take(now, n.to_u64(), 3, 10_000) is .Some(_) },
+                WinAct.Tick { secs } => {
+                    now += secs.to_u64() * 1000
+                    refused = false
+                },
+            }
+        }
+        let suffix: Vec<u64> = [w.total(now + j * 1000, 10_000) for j in 0..11u64]
+        let ages: Vec<u8> = [(suffix[9 - i] - suffix[10 - i]).to_u8() for i in 0..10u64]
+        WinState { ages, refused }
+    }
+}
+
+test "an agent's window takes what fits its limit over the last span and drops what ages out, as the model does, every reachable step" {
+    let sp = verify.spec<WinModel, WinState, WinAct>(WinModel {})
+    let space = sp.explore(.{ name: "window" })
+    let sut = WinSut { acts: [] }
+    sp.conform(space, mut sut, .{ name: "window" })
+    assert space.states_len() > 20
+}
+
+test "a refused take waits exactly until enough has aged out, and one over the limit on its own a whole span" {
+    let w = Window.empty()
+    assert w.take(1000, 2, 3, 10_000) is .None && w.take(4000, 1, 3, 10_000) is .None
+    assert w.take(5000, 2, 3, 10_000) == .Some(6000)
+    assert w.take(10_999, 2, 3, 10_000) is .Some(_) && w.take(11_000, 2, 3, 10_000) is .None
+    assert w.take(11_000, 9, 3, 10_000) == .Some(10_000) && w.total(11_000, 10_000) == 3
+    for (method, pattern, len, want) in [(http.Method.Post, "/r/{org}/{repo}/land/{id}", 0u64, (1u64, 0u64)), (.Put, "/blobs", 7, (0, 7)), (.Put, "/r/{org}/{repo}/uploads/{id}", 9, (0, 9)), (.Get, "/r/{org}/{repo}/head", 0, (0, 0)), (.Post, "/r/{org}/{repo}/changesets", 50, (0, 0))] {
+        assert counts(method, pattern, len) == want
+    }
+}

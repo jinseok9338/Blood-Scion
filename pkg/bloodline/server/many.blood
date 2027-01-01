@@ -4,7 +4,10 @@ namespace bloodline.server
 /// Serves the [[Repos]] of the root `root` over [[bloodline.Host]]: the list, making and deleting
 /// them, and each one's [[bloodline.Api]] under `/r/{org}/{repo}` from a [[Live]] over its one open
 /// [[Served]]. With `one`, the stores hold one repository, so making another is refused (409).
+/// An agent over its lands an hour or bytes a day gets 429 with `Retry-After` before its request reaches the store.
 pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Clock } {
+    let quotas: Quotas = Quotas.new()
+    defer Quotas.close(move quotas)
     fn repos() -> Vec<bloodline.RepoName> fails { http.Answered } { Repos.names() }
     fn make_repo(r: bloodline.RepoName, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { make_answer(r, one, authorization)? }
     fn delete_repo(org: str, repo: str, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { delete_answer(org, repo, authorization)? }
@@ -49,7 +52,8 @@ pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Sq
         user_of("set_limits", name)?
     }
     fn guide() -> http.Response { http.Response.text(200, llms_txt()) }
-    fn repository(org: str, repo: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response { repo_answer(root, org, repo, mut r) }
+    fn repository(org: str, repo: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response { repo_answer(root, org, repo, quotas, mut r) }
+    fn quota(name: str, authorization: Option<str>) -> bloodline.QuotaLine fails { http.Answered } { quota_answer(quotas, name, authorization)? }
 }
 
 /// Repository `org/name` as a name, or the 404 of a repository this server does not keep.
@@ -89,10 +93,11 @@ priv fn delete_answer(org: str, name: str, authorization: Option<str>) -> bloodl
 }
 
 /// Answers `r` from repository `org/name` of the root `root`, holding it until the answer is made.
-priv fn repo_answer(root: str, org: str, name: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } {
+priv fn repo_answer(root: str, org: str, name: str, quotas: Quotas, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Clock } {
     let n = kept_name("repo", org, name) catch { http.Answered { answer } => return answer }
     let need = need_of(r.method(), (r.req.route_pattern() ?? "").to_owned(), n.org, n.name)
     let .Some(p) = Identity.permit(r.header("authorization"), need) else { return answer("repo", 403, bloodline.Problem { error: "forbidden", why: "this token may not do this here" }).answer }
+    if limited(quotas, p.actor(), r.method(), (r.req.route_pattern() ?? "").to_owned(), r.req.body_bytes().len()) is .Some(wait) { return wait }
     let .Some(s) = Repos.find(n) else { return answer("repo", 404, bloodline.Missing { kind: .Repository, name: n.text() }.problem()).answer }
     defer Served.release(move s)
     try {
@@ -100,4 +105,25 @@ priv fn repo_answer(root: str, org: str, name: str, mut r: http.At<bloodline.Api
     } catch {
         std.sys.IoError { .. } | std.os.Errno { .. } | bloodline.Broken { .. } | bloodline.AlreadyOpen { .. } | bloodline.Unsupported { .. } => internal("repo", "an open repository could not be served").answer,
     }
+}
+
+/// The 429 an agent `actor` gets when request `method` on `pattern` with `len` bytes of body is
+/// over its limits, with `Retry-After` in seconds; `.None` for one within them or no agent's.
+priv fn limited(quotas: Quotas, actor: str, method: http.Method, pattern: str, len: u64) -> Option<http.Response> needs { Repos, Audit, std.sys.Clock } {
+    let (lands, bytes) = counts(method, pattern, len)
+    if lands == 0 && bytes == 0 { return .None }
+    let .Some(u) = Repos.directory().user(actor) else { return .None }
+    let .Some(limits) = u.agency else { return .None }
+    let .Some(ms) = quotas.take(actor, limits, std.sys.Clock.wall().ns.to_u64() / 1_000_000, lands, bytes) else { return .None }
+    let secs = (ms + 999) / 1000
+    Audit.record(Event { event: "refused", who: actor.clone(), route: pattern.clone(), status: 429, detail: "agent limit" })
+    .Some(http.Response.json(429, bloodline.Problem { error: "rate_limited", why: "this agent is over its ${if lands > 0 { "lands an hour" } else { "bytes a day" }}: try again in $secs seconds" }).with_header("retry-after", "$secs"))
+}
+
+/// Agent `name`'s limits and what is left, for the operator, the agent or its owner.
+priv fn quota_answer(quotas: Quotas, name: str, authorization: Option<str>) -> bloodline.QuotaLine needs { Repos, Identity, Audit, std.sys.Clock } fails { http.Answered } {
+    let u = user_of("quota", name)?
+    let .Some(limits) = u.agency else { fail answer("quota", 404, bloodline.Missing { kind: .User, name: name.clone() }.problem()) }
+    if Identity.permit(authorization, Need.Own { user: name.clone() }) is .None && Identity.permit(authorization, Need.Own { user: limits.owner.clone() }) is .None { fail answer("quota", 403, bloodline.Forbidden { name: name.clone() }.problem()) }
+    quotas.left(name, limits, std.sys.Clock.wall().ns.to_u64() / 1_000_000)
 }

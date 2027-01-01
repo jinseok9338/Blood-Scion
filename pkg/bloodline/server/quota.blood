@@ -1,0 +1,93 @@
+/// Agents' write limits: how many lands an hour and bytes a day each has used, in windows that
+/// slide with the clock. No IO.
+namespace bloodline.server
+
+/// An hour and a day, in milliseconds.
+pub const HOUR_MS: u64 = 3_600_000
+pub const DAY_MS: u64 = 86_400_000
+
+/// What one agent used, and when: each entry is the time (milliseconds) and the amount.
+pub struct Window {
+    priv used: Vec<(u64, u64)>
+}
+
+pub fn Window.empty() -> Window { Window { used: [] } }
+
+/// What `w` holds that is younger than `span` at `now`.
+pub fn Window.total(w: Window, now: u64, span: u64) -> u64 {
+    let out: u64 = 0
+    for (at, n) in w.used { if at + span > now { out += n } }
+    out
+}
+
+/// Takes `amount` at `now` when the window of `span` then still has room under `limit`, and
+/// answers `.None`; else takes nothing and answers the milliseconds until enough of it has aged
+/// out. An amount over the limit on its own never fits: it waits a whole span.
+pub fn Window.take(mut w: Window, now: u64, amount: u64, limit: u64, span: u64) -> Option<u64> requires limit >= 1 && span >= 1 {
+    let kept = [(at, n) for (at, n) in w.used if at + span > now]
+    w.used = kept
+    let start = w.total(now, span)
+    w.take_from(now, amount, limit, span, start)
+}
+
+/// [[Window.take]] once the window holds `start`: never over the limit after it.
+priv fn Window.take_from(mut w: Window, now: u64, amount: u64, limit: u64, span: u64, start: u64) -> Option<u64> ensures { r => r is .Some(_) || start + amount <= limit } {
+    if start + amount <= limit {
+        if amount > 0 { w.used.push((now, amount)) }
+        return .None
+    }
+    if amount > limit { return .Some(span) }
+    let need = start + amount - limit
+    let freed: u64 = 0
+    for (at, n) in w.used {
+        freed += n
+        if freed >= need { return .Some(at + span - now) }
+    }
+    .Some(span)
+}
+
+/// An agent's two windows: lands over the last hour, bytes over the last day.
+pub struct Used {
+    priv lands: Window
+    priv bytes: Window
+}
+
+/// The agents' windows a server keeps: in memory since it started.
+// shortcut: a restart forgets what agents used; count from the log once records carry server time (step 8).
+pub struct Quotas {
+    priv by_agent: Mutex<Map<str, Used>>
+}
+
+pub fn Quotas.new() -> Quotas { Quotas { by_agent: Mutex.new(Map.new()) } }
+
+/// Lets go of what the agents used.
+pub fn Quotas.close(move q: Quotas) {
+    let Quotas { by_agent } = move q
+    let _ = Mutex.into_inner(move by_agent)
+}
+
+/// What request `lands` lands and `bytes` bytes by the agent of `limits` at `now` (ms) may take:
+/// `.None` when taken, or the milliseconds until it would fit.
+pub fn Quotas.take(q: Quotas, agent: str, limits: bloodline.Agency, now: u64, lands: u64, bytes: u64) -> Option<u64> {
+    q.by_agent.with { mut m =>
+        let u = m.get_cloned(agent) ?? Used { lands: Window.empty(), bytes: Window.empty() }
+        let wait = if lands > 0 { u.lands.take(now, lands, limits.lands_per_hour, HOUR_MS) } else { u.bytes.take(now, bytes, limits.bytes_per_day, DAY_MS) }
+        m.insert(agent.clone(), u)
+        wait
+    }
+}
+
+/// What agent `agent` with `limits` has left at `now` (ms).
+pub fn Quotas.left(q: Quotas, agent: str, limits: bloodline.Agency, now: u64) -> bloodline.QuotaLine {
+    let (lands, bytes) = q.by_agent.with { mut m => if m.get_view(agent) is .Some(u) { (u.lands.total(now, HOUR_MS), u.bytes.total(now, DAY_MS)) } else { (0u64, 0u64) } }
+    bloodline.QuotaLine { lands_per_hour: limits.lands_per_hour, lands_left: if lands < limits.lands_per_hour { limits.lands_per_hour - lands } else { 0 }, bytes_per_day: limits.bytes_per_day, bytes_left: if bytes < limits.bytes_per_day { limits.bytes_per_day - bytes } else { 0 } }
+}
+
+/// The lands and bytes a request to repository route `pattern` with a body of `len` bytes counts
+/// against an agent's limits: a land one, an upload its bytes, anything else nothing.
+pub fn counts(method: http.Method, pattern: str, len: u64) -> (u64, u64) {
+    let path = repo_route(pattern)
+    if method == http.Method.Post && path == "/land/{id}" { return (1, 0) }
+    if method == http.Method.Put && (path == "/blobs" || path == "/blobs/many" || path == "/uploads/{id}") { return (0, len) }
+    (0, 0)
+}
