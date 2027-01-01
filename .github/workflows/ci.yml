@@ -82,11 +82,14 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    concurrency: release
+    concurrency:
+      group: release
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - run: git fetch --tags --force origin
       - id: version
         run: echo "next=$(./scripts/next-version.sh)" >> "$GITHUB_OUTPUT"
       - if: steps.version.outputs.next != ''
