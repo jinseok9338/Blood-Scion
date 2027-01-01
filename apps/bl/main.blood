@@ -164,6 +164,21 @@ pub enum Command {
         @cli.Command(help: "Why it is disabled", default: "")
         why: str,
     },
+    /// Lists the roles given in an org or a user's repositories (list acme), or gives one (grant acme/web bo --role land; acme alone for all its repositories; --team for a team of the org) or takes it away (revoke); changes need admin there.
+    Role {
+        @cli.Command(positional: true, help: "list, grant or revoke")
+        action: str,
+        @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
+        server: str,
+        @cli.Command(positional: true, help: "Where: an org or user, such as acme, for all its repositories, or one repository, such as acme/web")
+        at: str,
+        @cli.Command(positional: true, help: "User, or with --team the team, to give the role to or take it from", default: "")
+        who: str,
+        @cli.Command(help: "read, submit, land or admin", default: "")
+        role: str,
+        @cli.Command(help: "who is a team of the org, not a user")
+        team: bool,
+    },
     /// Lists main's changesets, newest first, optionally only those touching one path.
     Log {
         @cli.Command(positional: true, help: "Only changes to this path", default: "")

@@ -52,7 +52,7 @@ pub struct Refused {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToAmend, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadListing, BadRepoAction, BadDirectoryAction, BadTeamName }
+pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToAmend, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadListing, BadRepoAction, BadDirectoryAction, BadTeamName, BadRoleAction }
 
 pub fn Refused.why(e: Refused) -> str {
     match e.kind {
@@ -71,6 +71,7 @@ pub fn Refused.why(e: Refused) -> str {
         .BadRepoAction => "bl repo takes list, create or delete, not `${e.name}`",
         .BadDirectoryAction => "bl user and bl org take list, show, create or disable, and bl team also add and remove, not `${e.name}`",
         .BadTeamName => "a team is named org/team, such as acme/eng, not `${e.name}`",
+        .BadRoleAction => "bl role takes list, grant or revoke, at an org or org/repo, not `${e.name}`",
     }
 }
 

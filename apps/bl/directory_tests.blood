@@ -30,3 +30,24 @@ test "bl user, org and team make, show, list, nest, add, remove and disable a se
     assert cmd is .Team { action, name, parent, .. } && action == "create" && name == "acme/web" && parent == "eng"
     assert cli.parse<Command>(["user", "disable", "http://localhost:8080", "ada", "--why", "left"])? is .User { why, .. } && why == "left"
 }
+
+test "bl role grants, lists and revokes roles on one repository or all of an org's, to users and teams, a line each" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            let _ = user_lines(host, Ask { action: "create", name: "ada" })?
+            let _ = team_lines(host, Ask { action: "create", name: "default/eng" })?
+            assert role_lines(host, RoleAsk { action: "grant", at: "default", who: "eng", role: "read", team: true })? == ["default/* team eng read"]
+            assert role_lines(host, RoleAsk { action: "grant", at: "default/main", who: "ada", role: "land" })? == ["default/* team eng read", "default/main user ada land"]
+            assert role_lines(host, RoleAsk { action: "revoke", at: "default", who: "eng", team: true })? == ["default/main user ada land"]
+            assert role_lines(host, RoleAsk { action: "list", at: "default" })? == ["default/main user ada land"]
+            let bad = try { let _ = role_lines(host, RoleAsk { action: "give", at: "default" })?; "" } catch { Refused { kind, name } => Refused { kind, name }.why(), _ => ? }
+            assert bad.contains("list, grant or revoke")
+            let role = try { let _ = role_lines(host, RoleAsk { action: "grant", at: "default", who: "ada", role: "owner" })?; 0 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
+            assert role == 400
+        }
+    }
+    assert cli.parse<Command>(["role", "grant", "http://localhost:8080", "acme/web", "eng", "--role", "land", "--team"])? is .Role { at, who, role, team, .. } && at == "acme/web" && who == "eng" && role == "land" && team
+}
