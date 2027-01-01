@@ -1,0 +1,82 @@
+namespace bloodline
+
+/// The repositories a fresh start of the root `/s` finds.
+priv fn names_at_start() -> Vec<str> needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
+    let (lock, names) = open_root("/s")?
+    bloodline.hosts.RootLock.release(move lock)
+    [n.text() for n in names]
+}
+
+/// Lands `text` as file `f` on main of the repository in `dir`, with no log store, and answers main's head.
+priv fn land_text(dir: str, text: str) -> str needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore } fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported } {
+    provide { LogStore.None } {
+        let r = Repo.open(dir)?
+        defer Repo.close(move r)
+        r.land(edit(r, r.head(), "f", text)?)?
+    }
+}
+
+priv fn head_of(dir: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
+    provide { LogStore.None } {
+        let r = Repo.open(dir)?
+        defer Repo.close(move r)
+        r.head()
+    }
+}
+
+/// The kind of name conflict making `n` is refused with, or `.None` when it is made.
+priv fn made_or(h: bloodline.hosts.Hosting, n: RepoName) -> Option<NameConflict.Kind> needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
+    try {
+        create_repo(h, n)?
+        .None
+    } catch { NameConflict { kind, .. } => .Some(kind), _ => ? }
+}
+
+test "repository names are two parts of lowercase letters, digits, -, _ and ., starting with a letter or digit" {
+    let long = ""
+    for _ in 0..bloodline.hosts.MAX_PART { long = "${long}x" }
+    let parts = [("web", true), ("0-1", true), ("x_y.z", true), (long.clone(), true), ("${long}x", false), ("", false), ("Web", false), (".git", false), ("-b", false), ("_b", false), ("b c", false), ("..", false), ("b/c", false)]
+    for (part, ok) in parts {
+        assert bloodline.hosts.is_part(part) == ok
+        assert (try RepoName.of("acme", part)).is_ok() == ok
+    }
+    let names = [("acme/web", true), ("default/main", true), ("acme", false), ("acme/web/x", false), ("/web", false), ("acme/", false)]
+    for (text, ok) in names { assert (try RepoName.parse(text)).is_ok() == ok }
+    assert RepoName.parse("acme/web")?.text() == "acme/web"
+}
+
+test "a new root starts with default/main, and starting again finds the same" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        assert names_at_start()? == ["default/main"]
+        assert names_at_start()? == ["default/main"]
+        assert std.sys.Fs.exists(std.path.join(repo_dir("/s", RepoName.first()), FORMAT_FILE))?
+    }
+}
+
+test "a root another holder has locked is refused" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let (lock, _) = open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        let refused = try {
+            let (again, _) = open_root("/s")?
+            bloodline.hosts.RootLock.release(move again)
+            false
+        } catch { AlreadyOpen { .. } => true, _ => ? }
+        assert refused
+    }
+}
+
+test "a repository made is listed and opens, and making it again is refused" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None } {
+        {
+            let (lock, _) = open_root("/s")?
+            defer bloodline.hosts.RootLock.release(move lock)
+            create_repo(lock.hosting(), RepoName.of("acme", "web")?)?
+            assert made_or(lock.hosting(), RepoName.of("acme", "web")?)? == .Some(NameConflict.Kind.RepoExists)
+        }
+        assert names_at_start()? == ["acme/web", "default/main"]
+        let head = land_text(repo_dir("/s", RepoName.of("acme", "web")?), "1")?
+        assert head_of(repo_dir("/s", RepoName.of("acme", "web")?))? == head
+        assert head_of(repo_dir("/s", RepoName.first()))? == ""
+    }
+}

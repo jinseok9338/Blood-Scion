@@ -1,0 +1,68 @@
+namespace bloodline
+
+/// What a fresh start of `/s` finds, with every repository it lists whole before it is opened
+/// (its format file written) and opening, and `acme/web`, when
+/// listed, holding `want` as `f` on main: `.None` when the start or a repository fails.
+priv fn found_after_reboot(want: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Random, BlobStore } fails { std.sys.IoError } {
+    try {
+        let names = names_at_start()?
+        for n in names {
+            let dir = std.path.join(std.path.join("/s", bloodline.hosts.REPOS), n)
+            if !std.sys.Fs.exists(std.path.join(dir, FORMAT_FILE))? { return .None }
+            provide { LogStore.None } {
+                let r = Repo.open(dir)?
+                defer Repo.close(move r)
+                if n == "acme/web" && !want.is_empty() && text_at(r, "main", "f")? != want { return .None }
+            }
+        }
+        .Some(names)
+    } catch {
+        Invalid { .. } | Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.Malformed { .. } | std.os.Errno { .. } => .None,
+        _ => ?,
+    }
+}
+
+/// Starts a new root `/s`, cut anywhere: the next start finds `default/main` alone.
+priv layer FirstSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random, BlobStore } {
+    fn setup() fails { std.sys.IoError } {}
+    fn run() fails { std.sys.IoError } {
+        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+    }
+    fn verify() -> bool fails { std.sys.IoError } { found_after_reboot("")? == .Some(["default/main"]) }
+}
+
+/// Makes `acme/web`, cut anywhere: the next start finds it whole or not at all.
+priv layer CreateSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random, BlobStore } {
+    fn setup() fails { std.sys.IoError } {
+        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+    }
+    fn run() fails { std.sys.IoError } {
+        try {
+            let (lock, _) = open_root("/s")?
+            defer bloodline.hosts.RootLock.release(move lock)
+            create_repo(lock.hosting(), RepoName.of("acme", "web")?)?
+        } catch { Invalid { .. } | NameConflict { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let found = found_after_reboot("")?
+        found == .Some(["default/main"]) || found == .Some(["acme/web", "default/main"])
+    }
+}
+
+test "a new root cut at any disk operation starts next time with default/main" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, FirstSweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        dbg(s.edges)
+        assert s.edges > 50
+        assert s.passed()
+    }
+}
+
+test "a repository being made, cut at any disk operation, is there whole or not at all" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, CreateSweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        dbg(s.edges)
+        assert s.edges > 50
+        assert s.passed()
+    }
+}
