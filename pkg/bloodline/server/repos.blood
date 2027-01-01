@@ -20,6 +20,10 @@ pub shareable service Repos {
     fn delete(n: bloodline.RepoName) fails { std.sys.IoError, bloodline.Missing }
     /// The root's users, orgs and teams, as reads see its directory's log.
     fn directory() -> bloodline.Directory
+    /// Whether a user named `name` is on record, disabled or not, once its record is written.
+    fn has_user(name: str) -> bool
+    /// The role user `user` has on repository `org/repo`, or every repository of `org` when `repo` is "" ([[bloodline.Directory.role]]).
+    fn role(user: str, org: str, repo: str) -> Option<bloodline.Role>
     /// Makes change `e` to the directory, written by `by` ([[bloodline.Repo.enroll]]).
     fn enroll(e: bloodline.Enrollment, by: Option<bloodline.Provenance>) fails { std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.NameConflict, bloodline.Broken }
 }
@@ -39,6 +43,11 @@ pub layer Repos.On(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>): 
     fn make(n: bloodline.RepoName, by: Option<bloodline.Provenance>) fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict } { make_kept(h, people, kept, admin, n, by)? }
     fn delete(n: bloodline.RepoName) fails { std.sys.IoError, bloodline.Missing } { delete_kept(h, kept, admin, n)? }
     fn directory() -> bloodline.Directory { people.directory() }
+    fn has_user(name: str) -> bool { people.has_user(name) }
+    fn role(user: str, org: str, repo: str) -> Option<bloodline.Role> {
+        if !bloodline.hosts.is_part(org) || !(repo.is_empty() || bloodline.hosts.is_part(repo)) { return .None }
+        people.role(user, org, repo)
+    }
     fn enroll(e: bloodline.Enrollment, by: Option<bloodline.Provenance>) fails { std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.NameConflict, bloodline.Broken } {
         admin.with { mut _n => provide { bloodline.LogStore.None } { people.enroll(e, by)? } }
     }

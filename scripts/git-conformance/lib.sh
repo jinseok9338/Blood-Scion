@@ -40,6 +40,12 @@ halt() { if [ -n "$pid" ]; then kill "$pid"; wait "$pid" 2>/dev/null || true; pi
 
 # api ARGS: curl, with the token $auth if set.
 api() { if [ -n "$auth" ]; then curl -fsS -H "Authorization: Bearer $auth" "$@"; else curl -fsS "$@"; fi; }
+# may_read ORG...: makes user r, whom the reader token names, and lets it read every repository of each ORG.
+may_read() {
+  base=${url%/r/default/main}
+  curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $admin" -H 'content-type: application/json' -d '{"name":"r"}' "$base/users"
+  for o in "$@"; do curl -fsS -o /dev/null -X PUT -H "Authorization: Bearer $admin" "$base/orgs/$o/roles/users/r?role=read"; done
+}
 # g ARGS: git over protocol v2, checking every object it receives, with the token $reader if set.
 g() {
   if [ -n "$reader" ]; then git -c "http.extraHeader=Authorization: Bearer $reader" -c protocol.version=2 -c transfer.fsckObjects=true "$@"

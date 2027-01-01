@@ -48,12 +48,12 @@ test "random requests are each counted once, under their route and status, in ev
 }
 
 test "every answered request is one log line and counted for /metrics, which needs a token like any read" {
-    let t = Tokens.parse("${token_line("scn_ops-writer", Role.Write, "w", 9_999_999_999)}\n${token_line("scn_ops-reader", Role.Read, "scrape", 9_999_999_999)}")?
+    let t = Tokens.parse("${token_line("scn_ops-writer", bloodline.Role.Land, "w", 9_999_999_999)}\n${token_line("scn_ops-reader", bloodline.Role.Read, "scrape", 9_999_999_999)}")?
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Test, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
         std.sys.Clock.TestControl.set_step(std.time.millis(1))
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Gate(t, 50), Room.Plenty, Hardened(counts), http.Call.Loopback } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Roles.Fixed(.Some(bloodline.Role.Admin)), Gate(t, 50), Room.Plenty, Hardened(counts), http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             let mine = draft_over_http(api, "", "f", "mine")?
             let theirs = draft_over_http(api, "", "f", "theirs")?

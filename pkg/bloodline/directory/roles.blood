@@ -32,6 +32,12 @@ pub fn higher(a: Option<Role>, b: Option<Role>) -> Option<Role> ensures { r => a
     if at_least(a, b) { a } else { b }
 }
 
+/// The lower of `a` and `b`: none when either is.
+pub fn lower(a: Option<Role>, b: Option<Role>) -> Option<Role> ensures { r => at_least(a, r) && at_least(b, r) } {
+    if a is .None || b is .None { return .None }
+    if at_least(a, b) { b } else { a }
+}
+
 /// Role `role` given to `to` on repository `org/repo`, or on every repository of `org` when
 /// `repo` is "", by the record `made` names.
 @derive(std.Json, Eq, Show)
@@ -67,12 +73,13 @@ pub fn Directory.standing(x: Directory, user: str) -> bool { x.user(user) is .So
 /// The role given to user `user` itself on `org/repo` or on every repository of `org`.
 pub fn Directory.own_role(x: Directory, user: str, org: str, repo: str) -> Option<Role> { x.given(Principal.User { name: user.clone() }, org, repo) }
 
-/// The role user `user` has on repository `org/repo`: `Admin` on a repository under the user's
+/// The role user `user` has on repository `org/repo`, or on every repository of `org` when `repo`
+/// is "": `Admin` on a repository under the user's
 /// own name, else the highest given to the user there or on every repository of the org, or to a
 /// team of the org the user is in or any team above it. A disabled user has none, nor has anyone
 /// on a disabled org's or user's repositories; a disabled team gives none, nor passes on the roles
 /// of the teams above it.
-pub fn Directory.role(x: Directory, user: str, org: str, repo: str) -> Option<Role> requires bloodline.hosts.is_part(org) && bloodline.hosts.is_part(repo) {
+pub fn Directory.role(x: Directory, user: str, org: str, repo: str) -> Option<Role> requires bloodline.hosts.is_part(org) && (repo.is_empty() || bloodline.hosts.is_part(repo)) {
     let teams = [x.team_role(t, repo) for t in x.teams(org) if t.members.contains(user)]
     let closed = x.is_disabled(Principal.Org { name: org.clone() }) || x.is_disabled(Principal.User { name: org.clone() })
     let who = if closed || !x.standing(user) { Standing.Out } else if user == org { Standing.Owner } else { Standing.In }
