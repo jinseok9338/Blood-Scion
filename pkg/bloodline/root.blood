@@ -34,14 +34,18 @@ pub fn RepoName.first() -> RepoName { RepoName { org: bloodline.hosts.FIRST_ORG,
 /// Where repository `n` of the root `root` lives.
 pub fn repo_dir(root: str, n: RepoName) -> str { std.path.join(std.path.join(std.path.join(root, bloodline.hosts.REPOS), n.org), n.name) }
 
+/// The mark that `n` is deleted, written before its directory goes.
+priv fn tombstone(root: str, n: RepoName) -> str { std.path.join(std.path.join(std.path.join(root, bloodline.hosts.DELETING), n.org), n.name) }
+
 /// Makes a repository in `dir`, closed again, with no log store: a new repository's log is its own.
 priv fn init_repo(dir: str) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
     std.sys.Fs.make_dir_all(dir)?
     provide { LogStore.None } { Repo.close(Repo.open(dir)?) }
 }
 
-/// Locks the server root `root`, made if needed, and readies it: a new root gets `default/main`, and
-/// what cuts left in `staging/` and `trash/` is removed. Answers the lock and the
+/// Locks the server root `root`, made if needed, and readies it: a stage-1 repository in it moves
+/// into `default/main` ([[migrate]]), a new root gets `default/main`, repositories marked deleted
+/// go, and what cuts left in `staging/` and `trash/` is removed. Answers the lock and the
 /// repositories, sorted by name.
 pub fn open_root(root: str) -> (bloodline.hosts.RootLock, Vec<RepoName>) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
     let lock = bloodline.hosts.RootLock.take(root)?
@@ -49,10 +53,13 @@ pub fn open_root(root: str) -> (bloodline.hosts.RootLock, Vec<RepoName>) needs {
     let h = lock.hosting()
     h.clear_scratch()?
     let repos = std.path.join(root, bloodline.hosts.REPOS)
-    if !std.sys.Fs.exists(repos)? {
+    if std.sys.Fs.exists(std.path.join(root, bloodline.hosts.MIGRATING))? || (std.sys.Fs.exists(std.path.join(root, "log"))? && !std.sys.Fs.exists(repos)?) {
+        migrate(h)?
+    } else if !std.sys.Fs.exists(repos)? {
         init_repo(std.path.join(std.path.join(std.path.join(std.path.join(root, bloodline.hosts.STAGING), bloodline.hosts.REPOS), bloodline.hosts.FIRST_ORG), bloodline.hosts.FIRST_NAME))?
         h.found()?
     }
+    for n in names_in(std.path.join(root, bloodline.hosts.DELETING))? { bury_repo(h, n)? }
     (lock, names_in(repos)?)
 }
 
@@ -71,9 +78,52 @@ priv fn names_in(dir: str) -> Vec<RepoName> needs { std.sys.Fs } fails { std.sys
 }
 
 /// Makes repository `n`: built in `staging/`, then renamed into place, so it exists whole or not at
-/// all. Refused while a repository of that name exists.
+/// all. Refused while a repository of that name exists or is being deleted.
 pub fn create_repo(h: bloodline.hosts.Hosting, n: RepoName) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported, NameConflict } requires n.valid() {
+    if std.sys.Fs.exists(tombstone(h.root(), n))? { fail NameConflict { kind: .RepoDeleting, name: n.text() } }
     if std.sys.Fs.exists(repo_dir(h.root(), n))? { fail NameConflict { kind: .RepoExists, name: n.text() } }
     init_repo(std.path.join(std.path.join(std.path.join(h.root(), bloodline.hosts.STAGING), n.org), n.name))?
     h.publish(n.org, n.name)?
+}
+
+/// Marks repository `n` deleted: once this returns, no start of the server serves it again.
+pub fn doom_repo(h: bloodline.hosts.Hosting, n: RepoName) needs { std.sys.Fs } fails { std.sys.IoError } requires n.valid() {
+    let mark = tombstone(h.root(), n)
+    let dir = std.path.parent(mark) ?? h.root()
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_durable(mark, [], std.os.SyncMode.Stable)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+}
+
+/// Moves repository `n`, marked deleted and closed, away and drops its mark.
+pub fn bury_repo(h: bloodline.hosts.Hosting, n: RepoName) needs { std.sys.Fs } fails { std.sys.IoError } requires n.valid() {
+    if std.sys.Fs.exists(repo_dir(h.root(), n))? { h.bury(n.org, n.name)? }
+    let mark = tombstone(h.root(), n)
+    std.sys.Fs.remove(mark)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(mark) ?? h.root()))?
+}
+
+/// Moves the stage-1 repository in the root into `default/main`. The [[bloodline.hosts.MIGRATING]]
+/// mark is written first and removed last, so a start that finds it finishes the moves.
+priv fn migrate(h: bloodline.hosts.Hosting) needs { std.sys.Fs } fails { std.sys.IoError, AlreadyOpen } {
+    let root = h.root()
+    let mark = std.path.join(root, bloodline.hosts.MIGRATING)
+    if !std.sys.Fs.exists(mark)? {
+        let log = std.sys.Fs.open(std.path.join(root, "log"), std.sys.OpenHow.ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move log)
+        let _ = bloodline.held.Locked.take(log, root)?
+        std.sys.Fs.write_durable(mark, [], std.os.SyncMode.Stable)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(root))?
+    }
+    let first = repo_dir(root, RepoName.first())
+    std.sys.Fs.make_dir_all(first)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.join(root, bloodline.hosts.REPOS)))?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(first) ?? root))?
+    for e in std.sys.Fs.list(root)? {
+        if !bloodline.hosts.is_reserved(e.name) { h.move_in(e.name)? }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(first))?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(root))?
+    std.sys.Fs.remove(mark)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(root))?
 }

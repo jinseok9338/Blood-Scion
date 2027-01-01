@@ -1,0 +1,122 @@
+namespace bloodline
+
+/// Where a repository name stands on disk: no repository, served, or marked deleted and not yet gone.
+@derive(Copy, Eq, Hash, Show)
+priv enum Life { Absent, Present, Doomed }
+
+/// Two names besides `default/main`: `acme/a` and `acme/b`.
+@derive(Copy, Eq, Hash, Show)
+priv struct RootState {
+    a: Life
+    b: Life
+}
+
+@derive(Copy, Eq, Show)
+priv enum RootAct { MakeA, MakeB, DeleteA, DeleteB, BuryA, BuryB, Restart, Cut }
+
+/// Making a name works only while it is absent; deleting marks a served one; the last request
+/// ending buries a marked one; a start, after a power cut or not, buries every marked one.
+@derive(Copy)
+priv struct RootModel {}
+
+priv fn life_after(l: Life, make: bool, delete: bool, bury: bool, start: bool) -> Life {
+    match l {
+        .Absent => if make { .Present } else { .Absent },
+        .Present => if delete { .Doomed } else { .Present },
+        .Doomed => if bury || start { .Absent } else { .Doomed },
+    }
+}
+
+impl verify.Model<RootState, RootAct> for RootModel {
+    fn init(_m: Self, mut out: Vec<RootState>) { out.push(RootState { a: .Absent, b: .Absent }) }
+    fn actions(_m: Self, _s: RootState, mut out: Vec<RootAct>) {
+        for a in [RootAct.MakeA, RootAct.MakeB, RootAct.DeleteA, RootAct.DeleteB, RootAct.BuryA, RootAct.BuryB, RootAct.Restart, RootAct.Cut] { out.push(a) }
+    }
+    fn step(_m: Self, s: RootState, a: RootAct) -> Option<RootState> {
+        let start = a == .Restart || a == .Cut
+        .Some(RootState {
+            a: life_after(s.a, a == .MakeA, a == .DeleteA, a == .BuryA, start),
+            b: life_after(s.b, a == .MakeB, a == .DeleteB, a == .BuryB, start),
+        })
+    }
+}
+
+impl verify.Named<RootAct> for RootModel {
+    fn action_name(_m: Self, a: RootAct) -> str { "$a" }
+}
+
+/// Where `name` of `acme` stands on the disk of `/s`.
+priv fn life_on_disk(name: str) -> Life needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(std.path.join(std.path.join(std.path.join("/s", bloodline.hosts.DELETING), "acme"), name))? { return .Doomed }
+    if std.sys.Fs.exists(std.path.join(std.path.join(std.path.join("/s", bloodline.hosts.REPOS), "acme"), name))? { return .Present }
+    .Absent
+}
+
+/// Applies `a`, one of the acts within a run, to the root `h` holds: whether making a name was
+/// refused exactly when it was not absent.
+priv fn root_act(h: bloodline.hosts.Hosting, a: RootAct, s: RootState) -> bool needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Invalid, Broken, AlreadyOpen, Unsupported } {
+    let name = if a == .MakeA || a == .DeleteA || a == .BuryA { "a" } else { "b" }
+    let life = if name == "a" { s.a } else { s.b }
+    let n = RepoName.of("acme", name)?
+    match a {
+        .MakeA | .MakeB => return made_or(h, n)?.is_none() == (life == .Absent),
+        .DeleteA | .DeleteB => if life == .Present { doom_repo(h, n)? },
+        _ => if life == .Doomed { bury_repo(h, n)? },
+    }
+    true
+}
+
+/// Drives the root `/s` through `acts` on a fresh disk, starting it again after a restart or a
+/// power cut, and asserts after every act and every start that the disk shows the model's state.
+priv fn root_follows(acts: [RootAct]) needs { std.sys.Fs, std.sys.Random, std.sim.Disk, std.test.Asserts } fails { std.sys.IoError, std.os.Errno, Invalid, Broken, AlreadyOpen, Unsupported } {
+    let s = RootState { a: .Absent, b: .Absent }
+    let at: u64 = 0
+    while at <= acts.len() {
+        let (lock, names) = open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        assert RootState { a: life_on_disk("a")?, b: life_on_disk("b")? } == s
+        assert names.len() == 1 + (if s.a == .Present { 1 } else { 0 }) + (if s.b == .Present { 1 } else { 0 })
+        while at < acts.len() && acts[at] != .Restart && acts[at] != .Cut {
+            assert root_act(lock.hosting(), acts[at], s)?
+            s = verify.Model.step(RootModel {}, s, acts[at]) ?? s
+            assert RootState { a: life_on_disk("a")?, b: life_on_disk("b")? } == s
+            at += 1
+        }
+        if at < acts.len() {
+            if acts[at] == .Cut { std.sim.Disk.crash(at) }
+            s = verify.Model.step(RootModel {}, s, acts[at]) ?? s
+        }
+        at += 1
+    }
+}
+
+test "repositories are made, marked deleted and buried as the model says, after every act from every reachable state" {
+    let sp = verify.spec<RootModel, RootState, RootAct>(RootModel {})
+    let space = sp.explore(.{ name: "server root" })
+    assert space.states_len() == 9
+    for i in 0..space.states_len() {
+        let trace = space.trace(verify.StateId.of(i))
+        let s = RootState { a: .Absent, b: .Absent }
+        for a in trace { s = verify.Model.step(RootModel {}, s, a) ?? s }
+        let options: Vec<RootAct> = []
+        verify.Model.actions(RootModel {}, s, mut options)
+        for a in options {
+            let acts = trace.clone()
+            acts.push(a)
+            provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } { root_follows(acts)? }
+        }
+    }
+}
+
+test "long random runs of making, deleting, burying, restarts and power cuts keep the root where the model says" (seed: u64, mut t: std.Tape) {
+    let s = RootState { a: .Absent, b: .Absent }
+    let acts: Vec<RootAct> = []
+    for _ in 0..16 {
+        let options: Vec<RootAct> = []
+        verify.Model.actions(RootModel {}, s, mut options)
+        let a = options[t.pick(options.len())]
+        acts.push(a)
+        s = verify.Model.step(RootModel {}, s, a) ?? s
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } { root_follows(acts)? }
+}

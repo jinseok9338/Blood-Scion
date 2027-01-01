@@ -33,7 +33,7 @@ pub struct NameConflict {
 }
 
 @derive(Copy, Eq, Show)
-pub enum NameConflict.Kind { TagExists, TagDeleted, NotHeld, RepoExists }
+pub enum NameConflict.Kind { TagExists, TagDeleted, NotHeld, RepoExists, RepoDeleting }
 
 pub fn NameConflict.problem(e: NameConflict) -> Problem {
     let why = match e.kind {
@@ -41,6 +41,7 @@ pub fn NameConflict.problem(e: NameConflict) -> Problem {
         .TagDeleted => "an admin deleted this tag, and its name is not given again",
         .NotHeld => "a pointer moves only forward along main or back to a position it held before",
         .RepoExists => "a repository of this name exists",
+        .RepoDeleting => "a repository of this name is being deleted: try again once requests using it have ended",
     }
     Problem { error: "taken", why, paths: [e.name.clone()] }
 }
