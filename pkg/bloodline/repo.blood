@@ -13,8 +13,9 @@ priv linear struct State {
     /// How many records the index holds: the position the next record is written at.
     priv count: u64
     priv blobs: bloodline.table.IdTable
-    /// Where the pack's records the blob table names end: [[Repo.pack_end]] once each write is named.
+    /// Where the pack's records the blob table names end ([[Repo.packed]]), and the records written past it, in pack order.
     priv named: u64
+    priv unnamed: Vec<Unnamed>
     /// Where the last whole record of the pack starts.
     priv last: u64
     /// The pack's end as the blob table's mark last named it.
@@ -35,12 +36,12 @@ priv linear struct State {
     priv mark_every: u64
 }
 
-/// Shared by the thread that serves reads and the worker threads that serve writes. `state` covers
-/// the index and the log writes and is held only briefly, so reads go on while a sync or a pack
-/// write runs, seeing main as it was before the records being synced. `synced` is how much of the
-/// log is known to be on disk: writers wait on it, and one sync answers all of them. `pack_end` is
-/// where the next pack record goes: appends take turns on it. A thread takes `synced` or `pack_end` before `state`, never after. Not `linear` itself, so a
-/// worker may borrow it, but its descriptors are, so it must still be closed with [[Repo.close]].
+/// Shared by the thread that serves reads and the worker threads that serve writes. `state` covers the index and
+/// the log writes and is held only briefly, so reads go on while a sync or a pack write runs, seeing main as it was
+/// before the records being synced. `synced` is how much of the log is known to be on disk: writers wait on it, and
+/// one sync answers all of them; `packed` is the same for the pack. `pack_end` is where the next pack record goes:
+/// appends take turns on it. A thread takes `synced` or `packed`, then `pack_end`, then `state`, never back. Not
+/// `linear` itself, so a worker may borrow it, but its descriptors are, so it must still be closed with [[Repo.close]].
 pub struct Repo {
     priv dir: str
     priv log: std.os.Fd
@@ -49,6 +50,7 @@ pub struct Repo {
     priv held: bloodline.held.Writable
     priv synced: Mutex<u64>
     priv pack_end: Mutex<u64>
+    priv packed: Mutex<u64>
 }
 
 /// Copies a dropped log tail to `log.torn.<offset>` before cutting it, in case the disk went bad after a sync.
@@ -88,7 +90,7 @@ pub fn Repo.open_with(dir: str, every: u64, mark_every: u64 = MARK_EVERY) -> Rep
             fail e
         },
     }
-    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, last, marked, spooled: 0, gen: opened.gen, from: opened.gen, mark_every, shown: durable.Synced.nothing(), shown_head: "" }
+    let state = State { index, tree: move tree, head: new_head(key, Root { top: 0, fold: 0, end: DERIVED_HEAD, tag: 0 }), end, count, broken: false, blobs: move blobs, named: pack_end, unnamed: [], last, marked, spooled: 0, gen: opened.gen, from: opened.gen, mark_every, shown: durable.Synced.nothing(), shown_head: "" }
     errdefer close_state(move state)
     open_tree(log, mut state)?
     catch_up(log, mut state)?
@@ -100,7 +102,7 @@ pub fn Repo.open_with(dir: str, every: u64, mark_every: u64 = MARK_EVERY) -> Rep
     std.sys.Fs.sync(pack, std.os.SyncMode.Stable)?
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
     let synced = state.end
-    Repo { dir: dir.clone(), log: move log, pack: move pack, state: Mutex.new(state), synced: Mutex.new(synced), pack_end: Mutex.new(pack_end), held }
+    Repo { dir: dir.clone(), log: move log, pack: move pack, state: Mutex.new(state), synced: Mutex.new(synced), pack_end: Mutex.new(pack_end), packed: Mutex.new(pack_end), held }
 }
 
 priv fn close_state(move s: State) needs { std.sys.Fs } {
@@ -111,10 +113,11 @@ priv fn close_state(move s: State) needs { std.sys.Fs } {
 }
 
 pub fn Repo.close(move r: Repo) needs { std.sys.Fs } {
-    let Repo { dir: _, log, pack, state, synced, pack_end, held: _ } = move r
+    let Repo { dir: _, log, pack, state, synced, pack_end, packed, held: _ } = move r
     close_state(Mutex.into_inner(move state))
     let _ = Mutex.into_inner(move synced)
     let _ = Mutex.into_inner(move pack_end)
+    let _ = Mutex.into_inner(move packed)
     std.sys.Fs.close_quiet(move log)
     std.sys.Fs.close_quiet(move pack)
 }

@@ -1,0 +1,73 @@
+/// Blobs written to the pack and not yet synced: puts that arrive together share one sync, and
+/// each is named in the blob table, so found by reads, only once a sync covers it.
+namespace bloodline
+
+/// A blob [[Repo.write_blob]] wrote or found, and how far the pack must be synced for it to be on
+/// disk: not there, and found by no read, until [[Repo.wait_blob]] takes it.
+pub struct Written {
+    priv id: str
+    priv upto: u64
+}
+
+/// Returns the id of the blob `w` wrote once the pack is on disk past it, and the blob table, so
+/// every read, names it.
+pub fn Repo.wait_blob(r: Repo, move w: Written) -> str needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { id => is_id(id) } {
+    let Written { id, upto } = move w
+    r.wait_packed(upto)?
+    id
+}
+
+/// A record written to the pack past its last sync: the blob table names it once a sync covers it.
+priv struct Unnamed {
+    priv id: str
+    priv slot: Slot
+    priv start: u64
+    priv len: u64
+}
+
+/// Names record `u` in the blob table once `p` shows the pack synced past it, and moves the named
+/// end past it: records are named in pack order, each where the last ended.
+/// A failure to name it leaves the blob table unknown, so the repository refuses writes until a restart.
+priv fn note_packed(mut s: State, u: Unnamed, p: bloodline.saved.PackSynced) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires u.start == s.named && u.start + u.len <= p.end() && is_id(u.id) && (u.slot.base.is_empty() || is_id(u.slot.base)) ensures { _ => s.named == u.start + u.len } {
+    keep_entry(mut s.blobs, u.id, PackEntry { offset: u.start + PACK_HEADER, len: u.len - PACK_HEADER, base: u.slot.base.clone(), depth: u.slot.depth, seq: u.slot.seq }) catch { e => { s.broken = true; fail e } }
+    s.last = u.start
+    s.named = u.start + u.len
+}
+
+/// Names every written record the sync `p` covers, and spends the proof.
+priv fn name_synced(mut s: State, move p: bloodline.saved.PackSynced) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    errdefer bloodline.saved.named(move p)
+    let covered: u64 = 0
+    while covered < s.unnamed.len() && s.unnamed[covered].start + s.unnamed[covered].len <= p.end() {
+        note_packed(mut s, s.unnamed[covered], p)?
+        covered += 1
+    }
+    s.unnamed = s.unnamed.slice(covered, s.unnamed.len())
+    bloodline.saved.named(move p)
+}
+
+/// Returns once the pack is on disk through `upto` and the blob table names every record before it.
+/// Writers waiting here share a sync: the one that gets the lock first syncs every record written so
+/// far, which may cover the others. A failed sync leaves the pack unknown, so the repository refuses
+/// writes until a restart.
+priv fn Repo.wait_packed(r: Repo, upto: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    r.packed.with { mut done =>
+        if done < upto {
+            let end = r.pack_end.with { mut e => e }
+            if (r.state.with { mut s => s.broken }) { fail Broken { kind: .WriteFailed } }
+            let synced = bloodline.saved.sync_pack(r.pack, end) catch { e => { r.state.with { mut s => s.broken = true }; fail e } }
+            r.state.with { mut s => name_synced(mut s, move synced)? }
+            done = end
+        }
+    }
+}
+
+/// Where the pack must be synced through for blob `id` to be on disk: 0 once the blob table names
+/// it, the end of its record while that is written and not yet synced, `.None` when the pack lacks
+/// it. `Broken` after a failed write.
+priv fn written_to(s: State, id: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires is_id(id) {
+    if s.broken { fail Broken { kind: .WriteFailed } }
+    if packed_entry(s, id)?.is_some() { return .Some(0) }
+    for u in s.unnamed { if u.id == id { return .Some(u.start + u.len) } }
+    .None
+}

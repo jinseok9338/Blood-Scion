@@ -166,10 +166,11 @@ pub const SECURITY_HEADERS: [(str, str); 4] = [
 /// with `Retry-After`, so a flood of writes is refused instead of queued without end.
 pub const WRITE_QUEUE: u64 = 64
 
-/// How many worker threads answer writes and git reads. Writers mostly wait on disk syncs and the
-/// pack's lock, and each worker's malloc arena keeps the most it ever held (0.4 to 1.1 MB on
-/// Linux), so two.
-pub const WORKERS: u64 = 2
+/// How many worker threads answer writes and git reads. Writers mostly wait on disk syncs, and blob
+/// uploads waiting together share one (`bloodline.Repo.wait_blob`), so the more wait at once the
+/// fewer syncs: 32 clients putting 2 KB blobs stored 590 to 880 a second with 8, 155 to 250 with 2,
+/// for 1 MB more server memory. Each worker hands its freed heap back after every request ([[Writes]]).
+pub const WORKERS: u64 = 8
 
 /// Serves until SIGTERM or SIGINT, then gives requests in flight [[DRAIN_MS]] to finish. Reads are
 /// answered on this thread; writes, uploads and the routes that answer from the git mirror on a

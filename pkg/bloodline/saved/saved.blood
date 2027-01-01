@@ -112,6 +112,26 @@ pub fn written(move p: NodesOrdered) {
     let NodesOrdered { .. } = move p
 }
 
+/// The blob pack is on disk through `end`. Only [[sync_pack]] makes one, so the blob table names,
+/// and an upload is answered for, only records a sync covered.
+pub linear struct PackSynced {
+    priv end: u64
+}
+
+/// Syncs `pack`, written through `end`, and only then answers that it is on disk that far.
+pub fn sync_pack(pack: std.os.Fd, end: u64) -> PackSynced needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.sync(pack, std.os.SyncMode.Stable)?
+    PackSynced { end }
+}
+
+/// Where the synced part of the pack ends.
+pub fn PackSynced.end(p: PackSynced) -> u64 { p.end }
+
+/// Lets go of the proof once the records it covers are named.
+pub fn named(move p: PackSynced) {
+    let PackSynced { .. } = move p
+}
+
 /// A git pack is on disk with its index, written whole after the pack was synced, so an index
 /// names only a whole pack. Only [[publish_pack]] and [[published]] make one.
 pub linear struct PackPublished {
