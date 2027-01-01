@@ -81,8 +81,10 @@ pub fn send_blob(api: Api.Http.Client, bytes: [u8], base: Option<str>) -> str ne
     api.finish_upload(id, base)?
 }
 
-/// Blobs waiting to go up together in one `PUT /blobs/many`: what [[Batch.send]] answers comes one
-/// sync on the server.
+/// Blobs waiting to go up together in one `PUT /blobs/many` of at most [[CHUNK]]: what [[Batch.send]]
+/// answers comes one sync on the server. Importing git.git's first-parent commits 19,001 to 20,200,
+/// batches of up to 8 MiB were no faster and took 132 MB on the client and 121 MB on the server,
+/// against 20 to 25 MB and 92 to 105 MB with 1 MiB.
 pub struct Batch {
     priv body: std.bytes.Bytes
     priv count: u64
@@ -90,11 +92,11 @@ pub struct Batch {
 
 pub fn Batch.new() -> Batch { Batch { body: std.bytes.Bytes.new(), count: 0 } }
 
-/// Whether `bytes` go up in this batch: a blob over [[UPLOAD_PART]] goes alone, through [[send_blob]].
-pub fn fits_batch(bytes: [u8]) -> bool { bytes.len() + 72 <= UPLOAD_PART }
+/// Whether `bytes` go up in a batch: a larger blob goes alone, through [[send_blob]].
+pub fn fits_batch(bytes: [u8]) -> bool { bytes.len() + 72 <= CHUNK }
 
 /// Whether adding `bytes` would take the batch past one request: send it first.
-pub fn Batch.full(b: Batch, bytes: [u8]) -> bool { b.count == BATCH_IDS || b.body.len() + 72 + bytes.len() > UPLOAD_PART }
+pub fn Batch.full(b: Batch, bytes: [u8]) -> bool { b.count == BATCH_IDS || b.body.len() + 72 + bytes.len() > CHUNK }
 
 pub fn Batch.add(mut b: Batch, bytes: [u8], base: Option<str>) requires fits_batch(bytes) && !b.full(bytes) {
     push_frame(mut b.body, if base is .Some(id) && is_id(id) { id.clone() } else { NO_BASE }, bytes)

@@ -87,10 +87,10 @@ test "a malformed blob id is a 400 with the reason and an unknown one is a 404" 
     }
 }
 
-test "PUT /blobs, PUT /blobs/many and an upload part each take at most one part, the size send_blob and Batch split at" {
-    for op in ["put_blob", "put_blobs", "upload_part"] {
+test "PUT /blobs and an upload part each take at most one part, the size send_blob splits at, and PUT /blobs/many one chunk, the size Batch splits at" {
+    for (op, most) in [("put_blob", bloodline.UPLOAD_PART), ("upload_part", bloodline.UPLOAD_PART), ("put_blobs", bloodline.CHUNK)] {
         let ep = bloodline.Api.Http.contract().find(op) ?? fail std.NotFound {}
-        assert ep.max_body == .Some(bloodline.UPLOAD_PART)
+        assert ep.max_body == .Some(most)
     }
 }
 
