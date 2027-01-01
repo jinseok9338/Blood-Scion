@@ -92,7 +92,7 @@ priv fn records_by(authorization: Option<str>) -> Vec<Option<bloodline.Provenanc
 
 test "with tokens the draft and landing records name the token and its name, and without tokens they name no one" {
     let t = Tokens.parse(token_line("bl_alice", Role.Write, "alice", 9_999_999_999))?
-    let alice = bloodline.Provenance { actor: "alice", token_id: token_hash("bl_alice") }
+    let alice = bloodline.Provenance { actor: "alice", token_id: token_id("bl_alice") }
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.FromTokens(t), Audit.Mem } {
         assert records_by(.Some("Bearer bl_alice"))? == [.Some(alice.clone()), .Some(alice.clone())]
     }
@@ -163,4 +163,9 @@ test "tokens come from the file BLOODLINE_TOKENS_FILE names, and none apply when
         ]
         for (vars, set) in cases { assert access_from_env(vars)?.is_some() == set }
     }
+}
+
+test "a record names a token by 16 hex that are not the tokens file's key for it" {
+    let id = token_id("bl_alice")
+    assert id.len() == 16 && !token_hash("bl_alice").starts_with(id) && id != token_id("bl_bob")
 }

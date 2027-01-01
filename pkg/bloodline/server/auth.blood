@@ -65,6 +65,14 @@ pub fn token_hash(token: str) -> str ensures { r => bloodline.is_id(r) } {
     out
 }
 
+/// What records, and the answers that show them, name `token` by: 16 hex of a hash of it that is
+/// not [[token_hash]], so no answer shows the key the tokens file keeps the token under.
+pub fn token_id(token: str) -> str ensures { r => r.len() == 16 } {
+    let out = ""
+    std.enc.push_hex(mut out, std.crypto.sha256(std.bytes.of_str("bloodline token id $token")), 8)
+    out
+}
+
 /// The tokens file line that accepts `token` as `name` with `role` until `expires` (unix seconds).
 pub fn token_line(token: str, role: Role, name: str, expires: u64) -> str {
     let word = match role { Role.Read => "read", Role.Write => "write", Role.Admin => "admin" }
@@ -206,7 +214,7 @@ pub layer Identity.FromTokens(t: Tokens): Identity {
     fn who(authorization: Option<str>) -> Option<bloodline.Provenance> {
         let .Some(name) = bearer_name(t, authorization) else { return .None }
         let token = ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim()
-        .Some(bloodline.Provenance { actor: name.clone(), token_id: token_hash(token) })
+        .Some(bloodline.Provenance { actor: name.clone(), token_id: token_id(token) })
     }
     fn imports(authorization: Option<str>) -> bool {
         let token = ((authorization ?? "").strip_prefix("Bearer ") ?? "").trim()

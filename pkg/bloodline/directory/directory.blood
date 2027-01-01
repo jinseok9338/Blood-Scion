@@ -94,9 +94,11 @@ pub fn Directory.new(key: std.crypto.SipKey) -> Directory {
 /// Offsets of the records folded in, oldest first: what a restart point keeps so a restart reads them again.
 pub fn Directory.records(x: Directory) -> Vec<u64> { [d.at for d in x.done] }
 
-/// The directory as a read that sees the log before offset `end` finds it.
+/// The directory as a read that sees the log before offset `end` finds it: `x` itself when every
+/// record folded in is before `end`, the common case, else the records before it folded again.
 pub fn Directory.upto(x: Directory, end: u64) -> Directory {
-    // shortcut: every read folds the changes again, O(records); keep a folded copy once step 3 reads it on each request.
+    if x.all_before(end) { return x.clone() }
+    // shortcut: a read while a directory record is being synced folds the records again, O(records); keep the synced fold apart if writes of the directory grow frequent.
     let out = Directory.new(x.key)
     for d in x.done {
         if d.at >= end { break }
@@ -109,6 +111,9 @@ pub fn Directory.upto(x: Directory, end: u64) -> Directory {
 priv fn Directory.again(mut x: Directory, d: Enrolled) -> bool ensures { ok => ok } {
     try { x.apply(d.change, d.by, d.at)?; true } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => false }
 }
+
+/// Whether every record folded into `x` is before log offset `end`.
+pub fn Directory.all_before(x: Directory, end: u64) -> bool { x.done.is_empty() || x.done[x.done.len() - 1].at < end }
 
 priv fn team_key(org: str, name: str) -> str { "$org/$name" }
 
