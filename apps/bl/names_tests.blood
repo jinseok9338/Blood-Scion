@@ -1,6 +1,6 @@
 namespace bl
 
-test "bl tag, bl env and bl token --admin take their names, positions, messages and flags" {
+test "bl tag, bl env and bl token take their names, positions, messages and flags" {
     let cases: Vec<(Vec<str>, str)> = [
         (["tag"], "list"),
         (["tag", "v1.2.0", "main@4", "-m", "release"], "v1.2.0 main@4 release false "),
@@ -17,7 +17,7 @@ test "bl tag, bl env and bl token --admin take their names, positions, messages 
         }
         assert got == want
     }
-    assert cli.parse<Command>(["token", "root", "--admin"])? is .Token { admin, read_only, .. } && admin && !read_only
+    assert cli.parse<Command>(["token", "root", "--days", "7"])? is .Token { name, days } && name == "root" && days == 7
 }
 
 test "bl tag makes, lists and deletes tags, and bl env moves a pointer and shows who moved it where and why" {

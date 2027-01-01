@@ -1,8 +1,7 @@
 /// What each route needs, and what a token may do there: its file role, capped by its user's role on the repository.
 namespace bloodline.server
 
-/// What a route needs: nothing, any known token, the operator (an `admin` token whose name is no
-/// user's), or role `role`
+/// What a route needs: nothing, any known token, the operator (a token of the tokens file), or role `role`
 /// on repository `org/repo`, or on every repository of `org` when `repo` is "".
 @derive(Eq, Show)
 pub enum Need {
@@ -54,28 +53,6 @@ pub fn need_of(method: http.Method, pattern: str, p0: str, p1: str) -> Need {
     Need.Role { role, org, repo }
 }
 
-/// What a token named `name` whose file role is `cap` may do where `need` is asked, when a user
-/// of that name is on record or not (`Holder`) and has role `role` there: the operator anything;
-/// any other token routes any token may call, and routes needing a role when both its file role
-/// and its user's role allow it, acting with the lower of the two.
-pub fn decide(name: str, cap: bloodline.Role, holder: Holder, need: Need, role: Option<bloodline.Role>) -> Access {
-    let operator = cap == .Admin && holder == Holder.Nobody
-    match need {
-        Need.Public => Access.Public,
-        Need.Token => Access.Allowed { permit: Permit { actor: name.clone(), role: if operator { .Some(cap) } else { .None } } },
-        Need.Operator | Need.Own { .. } => if operator { Access.Allowed { permit: Permit { actor: name.clone(), role: .Some(cap) } } } else { Access.Forbidden { name: name.clone(), need: need.clone() } },
-        Need.Role { role: wanted, org, repo } => {
-            let has: Option<bloodline.Role> = if operator { .Some(cap) } else { bloodline.lower(.Some(cap), role) }
-            if bloodline.allows(has, wanted) { Access.Allowed { permit: Permit { actor: name.clone(), role: has, org: org.clone(), repo: repo.clone() } } } else { Access.Forbidden { name: name.clone(), need: need.clone() } }
-        },
-    }
-}
-
-/// Whom a token's name names: a user on record, disabled or not, or nobody, so the token is the
-/// operator's when its file role is `admin`.
-@derive(Copy, Eq, Show)
-pub enum Holder { User, Nobody }
-
 /// What an issued token `t` may do where `need` is asked at `now` (unix seconds), acting with
 /// `has` there ([[bloodline.Directory.token_role]]): 401 once withdrawn or expired; routes any
 /// token may call, its own user's token routes, and routes needing a role `has` allows.
@@ -90,28 +67,18 @@ pub fn decide_issued(t: bloodline.Issued, need: Need, now: u64, has: Option<bloo
     }
 }
 
-/// The role a user has on a repository, and the tokens the server issued, for the [[Gate]].
+/// The tokens the server issued, for the [[Gate]].
 pub shareable service Roles {
     /// The token whose secret hashes to `hash`, withdrawn or not.
     fn issued(hash: str) -> Option<bloodline.Issued>
     /// What that token may do on `org/repo`, or every repository of `org` when `repo` is "", at `now`.
     fn token_role(hash: str, org: str, repo: str, now: u64) -> Option<bloodline.Role>
-    /// Whom `name` names.
-    fn holder(name: str) -> Holder
-    /// The role user `user` has on repository `org/repo`, or on every repository of `org` when
-    /// `repo` is ""; none for a name that is not one part of a repository name.
-    fn role(user: str, org: str, repo: str) -> Option<bloodline.Role>
 }
 
-/// The roles of the directory the [[Repos]] keep.
+/// The tokens of the directory the [[Repos]] keep.
 pub layer Roles.Kept: Roles needs { Repos } {
-    fn holder(name: str) -> Holder { if Repos.has_user(name) { Holder.User } else { Holder.Nobody } }
     fn issued(hash: str) -> Option<bloodline.Issued> { Repos.issued(hash) }
     fn token_role(hash: str, org: str, repo: str, now: u64) -> Option<bloodline.Role> { Repos.token_role(hash, org, repo, now) }
-    fn role(user: str, org: str, repo: str) -> Option<bloodline.Role> {
-        if !bloodline.hosts.is_part(org) || !(repo.is_empty() || bloodline.hosts.is_part(repo)) { return .None }
-        Repos.role(user, org, repo)
-    }
 }
 
 /// What `need` asks for, in words.

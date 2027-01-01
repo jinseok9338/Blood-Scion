@@ -5,8 +5,8 @@
 # of its own source, and never the other's commits. A deleted repository is served no more, and
 # its name, made again, starts empty.
 case_two_repos() {
-  admin=bl_conformance_admin_token; reader=bl_conformance_reader_token
-  printf '%s admin a 9999999999\n%s read r 9999999999\n' "$(printf %s $admin | shasum -a 256 | cut -d' ' -f1)" "$(printf %s $reader | shasum -a 256 | cut -d' ' -f1)" > tokens
+  admin=bl_conformance_admin_token
+  printf '%s operator a 9999999999\n' "$(printf %s $admin | shasum -a 256 | cut -d' ' -f1)" > tokens
   auth=$admin
   base=${url%/r/default/main}
   web="$base/r/acme/web"
@@ -14,7 +14,7 @@ case_two_repos() {
   git init -q other; echo other > other/o.txt; (cd other && commit "the other history"); grow other 2
   serve tokens; may_read default
   BL_TOKEN=$admin "$bl" repo create "$base" acme/web | grep -q "made acme/web" || fail "bl repo create did not make acme/web"
-  may_read acme
+  may_read default acme
   [ "$(BL_TOKEN=$reader "$bl" repo list "$base" | tr '\n' ' ')" = "acme/web default/main " ] || fail "bl repo list gives $(BL_TOKEN=$reader "$bl" repo list "$base")"
   ! BL_TOKEN=$reader "$bl" repo create "$base" acme/api 2> /dev/null || fail "a read token made a repository"
   import src

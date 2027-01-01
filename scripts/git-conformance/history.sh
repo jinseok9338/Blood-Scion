@@ -71,8 +71,8 @@ case_export_return() {
 # with a read token: each has the commits plain git has for the same request. Requests without a
 # token, older protocols and pushes are refused.
 case_fetch() {
-  admin=bl_conformance_admin_token; reader=bl_conformance_reader_token
-  printf '%s admin a 9999999999\n%s read r 9999999999\n' "$(printf %s $admin | shasum -a 256 | cut -d' ' -f1)" "$(printf %s $reader | shasum -a 256 | cut -d' ' -f1)" > tokens
+  admin=bl_conformance_admin_token
+  printf '%s operator a 9999999999\n' "$(printf %s $admin | shasum -a 256 | cut -d' ' -f1)" > tokens
   auth=$admin
   git init -q src; grow src 3
   serve tokens; may_read default; import src
