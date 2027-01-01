@@ -46,7 +46,7 @@
   ```
 
 - 새 단조 갱신(끝·위치·개수가 늘기만 하는 필드)은 이 모양으로 쓴다. 이미 `priv` 인 함수는 일꾼 없이 `start` 인자와 `ensures` 만 더한다. 일꾼의 몸통에서 갱신을 바꾼 변이(`+= 0`, `push` 지우기)가 그 계약으로 잡히는 것을 PR 본문에 보인다.
-- 지금 있는 것(`feat/entry-value-contracts`): `repo.blood` `append_from`(로그 끝·레코드 수), `index.blood` `Index.apply_from`(main 위치), `derived.blood` `Derived.push_root_from`(루트 수), `pack.blood` `Repo.note_packed`(pack 끝). Blood 가 `old()` 를 내면 일꾼을 공개 함수로 다시 합치고 `start` 를 `old(..)` 로 바꾼다.
+- 지금 있는 것(`feat/entry-value-contracts`): `repo.blood` `append_from`(로그 끝·레코드 수), `index.blood` `Index.apply_from`(main 위치), `derived.blood` `Derived.push_root_from`(루트 수), `pack.blood` `Repo.note_written`(pack 끝), `unsynced.blood` `note_packed`(이름 붙은 pack 끝). Blood 가 `old()` 를 내면 일꾼을 공개 함수로 다시 합치고 `start` 를 `old(..)` 로 바꾼다.
 
 ## 파일과 폴더
 

@@ -1,35 +1,69 @@
 namespace bloodline
 
-/// Which of three blobs the repository holds, as the model sees it.
+/// Where each of three blobs is, as the model sees it: [[ABSENT]], [[WRITTEN]] or [[HELD]]; and
+/// the blobs written and not yet waited on, oldest first.
 @derive(Eq, Hash, Show)
 priv struct BState {
-    held: Vec<bool>
+    held: Vec<u8>
+    waiting: Vec<u8>
 }
+
+/// The pack lacks the blob.
+priv const ABSENT: u8 = 0
+/// The blob is written to the pack and no sync covers it yet: no read finds it.
+priv const WRITTEN: u8 = 1
+/// The blob is on disk and every read finds it.
+priv const HELD: u8 = 2
 
 @derive(Copy, Eq, Show)
 priv enum BAct {
     Put { k: u8 },
+    Write { k: u8 },
+    Wait,
     Mark,
     Reopen,
     Repack,
 }
 
-/// Puts of three blobs, each hinted at the one before; marking the blob table, reopening and
-/// repacking, none of which changes which blobs are held.
+/// Puts of three blobs, each hinted at the one before, whole or in two halves: a write that waits
+/// for no sync, then a wait. The first sync after a write covers every blob written so far, so it
+/// makes them all held, and a blob already held needs no sync. Marking the blob table, reopening and
+/// repacking change nothing; a reopen or repack comes only once every write is waited on.
 @derive(Copy)
 priv struct BlobModel {}
 
+/// `s` after a sync: every written blob is held.
+priv fn synced(s: BState) -> BState {
+    BState { held: [if h == WRITTEN { HELD } else { h } for h in s.held], waiting: s.waiting.clone() }
+}
+
 impl verify.Model<BState, BAct> for BlobModel {
-    fn init(_m: Self, mut out: Vec<BState>) { out.push(BState { held: [false, false, false] }) }
-    fn actions(_m: Self, _s: BState, mut out: Vec<BAct>) {
+    fn init(_m: Self, mut out: Vec<BState>) { out.push(BState { held: [ABSENT, ABSENT, ABSENT], waiting: [] }) }
+    fn actions(_m: Self, s: BState, mut out: Vec<BAct>) {
         for k in 0u8..3 { out.push(BAct.Put { k }) }
+        if s.waiting.len() < 2 { for k in 0u8..3 { out.push(BAct.Write { k }) } }
+        if !s.waiting.is_empty() { out.push(BAct.Wait) }
         out.push(BAct.Mark)
-        out.push(BAct.Reopen)
-        out.push(BAct.Repack)
+        if s.waiting.is_empty() {
+            out.push(BAct.Reopen)
+            out.push(BAct.Repack)
+        }
     }
     fn step(_m: Self, s: BState, a: BAct) -> Option<BState> {
         let next = s.clone()
-        if a is BAct.Put { k } { next.held[k.to_u64()] = true }
+        match a {
+            BAct.Put { k } => if next.held[k.to_u64()] != HELD { next = synced(next); next.held[k.to_u64()] = HELD },
+            BAct.Write { k } => {
+                if next.held[k.to_u64()] == ABSENT { next.held[k.to_u64()] = WRITTEN }
+                next.waiting.push(k)
+            },
+            BAct.Wait => {
+                let k = next.waiting[0]
+                next.waiting = next.waiting.slice(1, next.waiting.len())
+                if next.held[k.to_u64()] == WRITTEN { next = synced(next) }
+            },
+            _ => (),
+        }
         .Some(next)
     }
 }
@@ -44,12 +78,30 @@ priv struct BlobSut {
     seen: BState
 }
 
-/// Which blobs read back whole after `acts`; a state no model reaches when anything fails.
+/// Which blobs read back whole after `acts`, and which are written and waited on by no one; a
+/// state no model reaches when anything fails.
 priv fn blobs_after(acts: [BAct]) -> BState {
     provide { Squeeze.Deltas, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let got: Option<BState> = try { blob_sessions(acts)? }
-        got ?? BState { held: [] }
+        got ?? BState { held: [], waiting: [] }
     }
+}
+
+/// The blob the model calls `k`, hinted at the one before it.
+priv fn put_half(r: Repo, k: u8) -> Written needs { Squeeze, std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Damaged, Broken } {
+    r.write_blob(version(k.to_u64()), if k == 0 { "" } else { hex_id(version(k.to_u64() - 1)) })?
+}
+
+/// What the model sees of `r`: a blob a read finds is held and must read back whole; one that is
+/// not, but that `waiting` has written, is written.
+priv fn seen(r: Repo, waiting: Vec<u8>) -> BState needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
+    let held: Vec<u8> = []
+    for k in 0u64..3 {
+        let has = r.has_blob(hex_id(version(k)))?
+        if has && r.get_blob(hex_id(version(k)))? != version(k) { return BState { held: [], waiting: [] } }
+        held.push(if has { HELD } else if waiting.contains(k.to_u8()) { WRITTEN } else { ABSENT })
+    }
+    BState { held, waiting: waiting.clone() }
 }
 
 /// [[Squeeze]] on the calling thread, as the lane packs a blob: against its base when that is
@@ -69,29 +121,33 @@ priv layer Squeeze.Deltas: Squeeze {
 
 priv fn blob_sessions(acts: [BAct]) -> BState
     needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore }
-    fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported }
+    fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported, std.NotFound }
 {
     let at: u64 = 0
     loop {
         {
             let r = Repo.open_with("/r", ROOT_EVERY, 0)?
             defer Repo.close(move r)
-            while at < acts.len() && (acts[at] is BAct.Put { .. } || acts[at] == BAct.Mark) {
-                if acts[at] is BAct.Put { k } {
-                    let _ = r.put_blob(version(k.to_u64()), if k == 0 { "" } else { hex_id(version(k.to_u64() - 1)) })?
-                } else {
-                    mark_now(r)?
+            let waiting: Vec<u8> = []
+            let tickets: Vec<Written> = []
+            while at < acts.len() && acts[at] != BAct.Reopen && acts[at] != BAct.Repack {
+                match acts[at] {
+                    BAct.Put { k } => { let _ = r.wait_blob(put_half(r, k)?)? },
+                    BAct.Write { k } => { tickets.push(put_half(r, k)?); waiting.push(k) },
+                    BAct.Wait => {
+                        let first = waiting[0]
+                        let id = r.wait_blob(tickets.remove(0))?
+                        if id != hex_id(version(first.to_u64())) { return BState { held: [], waiting: [] } }
+                        waiting = waiting.slice(1, waiting.len())
+                    },
+                    _ => mark_now(r)?,
                 }
                 at += 1
             }
             if at >= acts.len() {
-                let held: Vec<bool> = []
-                for k in 0u64..3 {
-                    let has = r.has_blob(hex_id(version(k)))?
-                    if has && r.get_blob(hex_id(version(k)))? != version(k) { return BState { held: [] } }
-                    held.push(has)
-                }
-                return BState { held }
+                let got = seen(r, waiting)?
+                for t in move tickets { let _ = r.wait_blob(move t)? }
+                return got
             }
         }
         if acts[at] == BAct.Repack { let _ = repack("/r")? }
@@ -111,17 +167,17 @@ impl verify.Sut<BState, BAct> for BlobSut {
     fn observe(sut: Self) -> BState { sut.seen.clone() }
 }
 
-test "blobs put, marked, reopened and repacked in any order read back as the model says, every reachable step" {
+test "blobs put, written and waited on later, marked, reopened and repacked in any order are found by reads only once a sync covers them, every reachable step" {
     let sp = verify.spec<BlobModel, BState, BAct>(BlobModel {})
     let space = sp.explore(.{ name: "blobs" })
     let sut = BlobSut { acts: [], seen: blobs_after([]) }
     sp.conform(space, mut sut, .{ name: "blobs" })
-    assert space.states_len() == 8
+    assert space.states_len() == 104
 }
 
-test "random runs of puts, marks, reopens and repacks read back as the model says" (seed: u64, mut t: std.Tape) {
+test "random runs of puts, writes, waits, marks, reopens and repacks read back as the model says" (seed: u64, mut t: std.Tape) {
     let m = BlobModel {}
-    let s = BState { held: [false, false, false] }
+    let s = BState { held: [ABSENT, ABSENT, ABSENT], waiting: [] }
     let acts: Vec<BAct> = []
     for _ in 0..16 {
         let options: Vec<BAct> = []
