@@ -1,0 +1,100 @@
+/// Git's read protocol for every repository of a server, under `/r/{org}/{repo}`: each request
+/// holds its repository until it is answered, and a pack sent in steps until it is sent or dropped.
+namespace bloodline.server
+
+/// A pack being sent in steps, with a hold on the repository it comes from.
+priv struct Flight {
+    priv id: u64
+    priv served: std.sync.Shared<Served>
+}
+
+/// The git routes a server answers, under a prefix: [[GitRoutes.One]] for a server of one
+/// repository, [[GitRoutes.Of]] for the [[Repos]] under `/r/{org}/{repo}`.
+pub shareable service GitRoutes {
+    /// What the routes' paths start with.
+    fn prefix() -> str
+    /// The answer to `GET <prefix>/info/refs`.
+    fn refs(req: http.Request) -> http.Response
+    /// The answer to `POST <prefix>/git-upload-pack`: whole, or the head of a pack sent in steps.
+    fn upload(meta: http.RequestMeta, req: http.Request) -> http.Outcome
+    /// Adds the next part of pack `flight` to `out`.
+    fn pull(flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep
+    /// Drops pack `flight`, sent or not, and lets go of its repository.
+    fn forget(flight: u64)
+}
+
+/// The git routes of the [[Repos]]: the repository is the route's `{org}` and `{repo}`.
+pub layer GitRoutes.Of: GitRoutes needs { Repos, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+    let flights: Mutex<Vec<Flight>> = Mutex.new([])
+    defer close_flights(move flights)
+
+    fn prefix() -> str { REPO_PREFIX }
+    fn refs(req: http.Request) -> http.Response { git_refs_in(req) }
+    fn upload(meta: http.RequestMeta, req: http.Request) -> http.Outcome { git_upload_in(flights, meta, req) }
+    fn pull(flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { git_pull_in(flights, flight.raw(), mut out) }
+    fn forget(flight: u64) { git_forget_in(flights, flight) }
+}
+
+priv fn close_flights(move flights: Mutex<Vec<Flight>>) needs { std.sys.Fs } {
+    let all = Mutex.into_inner(move flights)
+    for f in move all {
+        let Flight { id: _, served } = move f
+        Served.release(move served)
+    }
+}
+
+/// A hold on the repository `req`'s route names, or `.None` when the server does not keep it.
+priv fn routed(req: http.Request) -> Option<std.sync.Shared<Served>> needs { Repos } {
+    let n = try bloodline.RepoName.of(req.param(0) ?? "", req.param(1) ?? "")
+    if n is .Ok(name) { Repos.find(name) } else { .None }
+}
+
+priv fn no_repo() -> http.Response { http.Response.text(404, "no such repository") }
+
+priv fn git_refs_in(req: http.Request) -> http.Response needs { Repos, std.sys.Fs } {
+    let .Some(s) = routed(req) else { return no_repo() }
+    Served.release(move s)
+    refs_answer(req, { => git_body("advertisement", bloodline.git_capabilities("bloodline/$VERSION")) })
+}
+
+priv fn git_upload_in(flights: Mutex<Vec<Flight>>, meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { Repos, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+    let .Some(s) = routed(req) else { return http.Outcome.Reply(no_repo()) }
+    if git_upload_held(s, meta.request_id, req.body_bytes(), req.header("content-encoding") ?? "") is .Some(answer) {
+        Served.release(move s)
+        return http.Outcome.Reply(answer)
+    }
+    flights.with { mut v => v.push(Flight { id: meta.request_id, served: move s }) }
+    let head = http.ResponseHead.new(200)
+    let _ = set_fixed(mut head, "content-type", "application/x-git-upload-pack-result")
+    http.Outcome.Pull { head, flight: http.FlightId.new(meta.request_id) }
+}
+
+/// A hold on the repository pack `flight` comes from, or `.None` once it is dropped.
+priv fn flight_of(flights: Mutex<Vec<Flight>>, flight: u64) -> Option<std.sync.Shared<Served>> {
+    flights.with { mut v =>
+        for f in v { if f.id == flight { return .Some(f.served.share()) } }
+        .None
+    }
+}
+
+priv fn git_pull_in(flights: Mutex<Vec<Flight>>, flight: u64, mut out: std.bytes.Bytes) -> http.PullStep needs { std.sys.Fs, bloodline.BlobStore, Audit } {
+    let .Some(s) = flight_of(flights, flight) else { return http.PullStep.Done }
+    let done = git_pull_held(s, flight, mut out)
+    Served.release(move s)
+    if done { http.PullStep.Done } else { http.PullStep.More }
+}
+
+priv fn git_forget_in(flights: Mutex<Vec<Flight>>, flight: u64) needs { std.sys.Fs } {
+    let gone: Vec<Flight> = flights.with { mut v =>
+        let kept: Vec<Flight> = []
+        let out: Vec<Flight> = []
+        for f in move std.mem.take(mut v) { if f.id == flight { out.push(move f) } else { kept.push(move f) } }
+        for f in move kept { v.push(move f) }
+        out
+    }
+    for f in move gone {
+        let Flight { id: _, served } = move f
+        git_forget(served, flight)
+        Served.release(move served)
+    }
+}

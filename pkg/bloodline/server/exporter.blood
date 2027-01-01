@@ -17,10 +17,27 @@ pub const EXPORT_RETRY_MS: i64 = 60_000
 @derive(Copy, Eq, Show)
 pub enum ExportTurn { Again, Idle, Failed }
 
-/// The repository's git export, kept a step at a time.
+/// The git exports of the server's repositories, kept a step at a time.
 pub shareable service Exporter {
-    /// One bounded step toward an export that stands fewer than `lag` positions behind main.
+    /// One bounded step toward exports that stand fewer than `lag` positions behind main.
     fn export_step(lag: u64) -> ExportTurn
+}
+
+/// A step for each of the [[Repos]] in turn: `Again` when one did work, else `Failed` when one
+/// failed, else `Idle`.
+pub layer Exporter.Every: Exporter needs { Repos, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+    fn export_step(lag: u64) -> ExportTurn { export_every(lag) }
+}
+
+priv fn export_every(lag: u64) -> ExportTurn needs { Repos, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
+    let turn = ExportTurn.Idle
+    for n in Repos.names() {
+        let .Some(s) = Repos.find(n) else { continue }
+        let t = if lag >= 1 { export_held(s, lag) } else { ExportTurn.Idle }
+        Served.release(move s)
+        if t == .Again || (t == .Failed && turn == .Idle) { turn = t }
+    }
+    turn
 }
 
 /// Takes export steps until its task is cancelled: the next [[EXPORT_PAUSE_MS]] after one that did
