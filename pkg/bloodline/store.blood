@@ -32,3 +32,40 @@ pub layer BlobStore.Mem: BlobStore needs { std.sys.Fs } {
     fn get(id: str) -> Option<Vec<u8>> fails { Broken } { kept.with { mut m => m.get_cloned(id) } }
     fn enabled() -> bool { true }
 }
+
+/// The blob stores of every repository of a server, each under its key: "" is the first
+/// repository's, so blobs stored before repositories had keys are read as that one's.
+pub shareable service BlobStores default BlobStores.None {
+    fn has(key: str, id: str) -> bool fails { Broken }
+    fn put(key: str, id: str, rec: std.os.Fd, len: u64) fails { Broken, std.sys.IoError }
+    fn get(key: str, id: str) -> Option<Vec<u8>> fails { Broken }
+    fn enabled() -> bool
+}
+
+/// No store beyond the local disks.
+pub layer BlobStores.None: BlobStores {
+    fn has(_key: str, _id: str) -> bool fails { Broken } { false }
+    fn put(_key: str, _id: str, _rec: std.os.Fd, _len: u64) fails { Broken, std.sys.IoError } {}
+    fn get(_key: str, _id: str) -> Option<Vec<u8>> fails { Broken } { .None }
+    fn enabled() -> bool { false }
+}
+
+/// Records kept in memory under their key, for tests of several repositories.
+pub layer BlobStores.Mem: BlobStores needs { std.sys.Fs } {
+    let kept: Mutex<Map<str, Vec<u8>>> = Mutex.new(Map.new())
+    fn has(key: str, id: str) -> bool fails { Broken } { kept.with { mut m => m.contains("$key/$id") } }
+    fn put(key: str, id: str, rec: std.os.Fd, len: u64) fails { Broken, std.sys.IoError } {
+        let bytes = std.sys.Fs.read_exact_at(rec, 0, len)?
+        kept.with { mut m => m.insert("$key/$id", move bytes) }
+    }
+    fn get(key: str, id: str) -> Option<Vec<u8>> fails { Broken } { kept.with { mut m => m.get_cloned("$key/$id") } }
+    fn enabled() -> bool { true }
+}
+
+/// The blob store of the repository kept under `key` in the [[BlobStores]].
+pub layer BlobStore.In(key: str): BlobStore needs { BlobStores } {
+    fn has(id: str) -> bool fails { Broken } { BlobStores.has(key, id)? }
+    fn put(id: str, rec: std.os.Fd, len: u64) fails { Broken, std.sys.IoError } { BlobStores.put(key, id, rec, len)? }
+    fn get(id: str) -> Option<Vec<u8>> fails { Broken } { BlobStores.get(key, id)? }
+    fn enabled() -> bool { BlobStores.enabled() }
+}

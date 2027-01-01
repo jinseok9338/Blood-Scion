@@ -20,7 +20,7 @@ pub fn serve(dir: str, port: u16, store: Option<bloodline.S3Config>, log: Option
 {
     if store is .Some(c) {
         std.sys.Stdio.eprintln("blobs: kept in ${c.endpoint}/${c.bucket} and on the local disk")
-        provide { bloodline.BlobStore.S3(c) } { with_log(dir, port, log, access, true)? }
+        provide { bloodline.BlobStores.S3(c), bloodline.BlobStore.In("") } { with_log(dir, port, log, access, true)? }
     } else {
         std.sys.Stdio.eprintln("blobs: on the local disk only")
         provide { bloodline.BlobStore.None } { with_log(dir, port, log, access, false)? }
@@ -33,7 +33,10 @@ priv fn with_log(dir: str, port: u16, log: Option<PgConfig>, access: Option<Acce
 {
     if log is .Some(p) {
         std.sys.Stdio.eprintln("log: kept in PostgreSQL as `${p.repo}` and on the local disk")
-        provide { bloodline.LogStore.Pg(p.url, p.repo) } { listen(dir, port, access, true)? }
+        provide { bloodline.LogStores.Pg(p.url, p.repo), bloodline.LogStore.In("") } {
+            bloodline.LogStores.prepare("")?
+            listen(dir, port, access, true)?
+        }
     } else {
         std.sys.Stdio.eprintln("log: on the local disk only")
         provide { bloodline.LogStore.None } { listen(dir, port, access, one)? }

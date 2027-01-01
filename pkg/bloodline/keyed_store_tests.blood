@@ -1,0 +1,73 @@
+namespace bloodline
+
+/// Lands in the repository at `/a`, kept under key `a`, and checks that key `b` holds none of it:
+/// a repository at `/b` under `b` starts empty, and `/a`, its disk lost, comes back from `a`.
+/// Answers the id of the blob `/a` stored.
+priv fn keys_apart(a: str, b: str) -> str needs { Squeeze, std.sys.Fs, std.sys.Random, LogStores, BlobStores } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported, std.Malformed } {
+    let (head, blob) = provide { LogStore.In(a), BlobStore.In(a) } {
+        let r = Repo.open("/a")?
+        defer Repo.close(move r)
+        (r.land(edit(r, "", "a.txt", "only in a")?)?, r.put_blob(std.bytes.of_str("a blob of a"), "")?)
+    }
+    assert !LogStores.read_from(a, 0)?.is_empty() && LogStores.read_from(b, 0)?.is_empty()
+    assert BlobStores.has(a, blob)? == BlobStores.enabled() && !BlobStores.has(b, blob)?
+    provide { LogStore.In(b), BlobStore.In(b) } {
+        let r = Repo.open("/b")?
+        defer Repo.close(move r)
+        assert r.head() == ""
+    }
+    for f in ["log", "blobs.pack"] { std.sys.Fs.remove(std.path.join("/a", f))? }
+    provide { LogStore.In(a), BlobStore.In(a) } {
+        let r = Repo.open("/a")?
+        defer Repo.close(move r)
+        assert r.head() == head && text_at(r, "main", "a.txt")? == "only in a"
+        assert r.get_blob(blob)? == std.bytes.of_str("a blob of a")
+    }
+    blob
+}
+
+test "two repositories under two keys of one memory store keep apart, and each comes back from its own" {
+    let cases = [("acme/web/0123456789abcdef0123456789abcdef", "acme/api/fedcba9876543210fedcba9876543210"), ("", "acme/web/0123456789abcdef0123456789abcdef"), ("acme/web", "")]
+    for (a, b) in cases {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, LogStores.Mem, BlobStores.Mem } { let _ = keys_apart(a, b)? }
+    }
+}
+
+test "a repository's key names its PostgreSQL rows and S3 objects under the first repository's, which keeps the names it had" {
+    let c = S3Config { endpoint: "", bucket: "b", zone: "", access: "", secret: "" }
+    assert pg_key("main", "") == "main" && pg_key("main", "acme/web/k") == "main/acme/web/k"
+    assert object_path(c, "", "0f") == "/b/0f" && object_path(c, "acme/web/k", "0f") == "/b/acme/web/k/0f"
+}
+
+priv fn pg_rows(repo: str) -> Vec<Vec<Option<Vec<u8>>>> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { pg.Error } {
+    let c = pg.connect(pg.Config.from_url(TEST_PG)?)?
+    defer pg.Conn.close(move c)
+    c.query("SELECT pos FROM scion_log WHERE repo = $$1 AND pos >= 0", [pg.Param.text(repo)], 0, pg.PrepareMode.None)?.rows
+}
+
+test "in PostgreSQL the first repository keeps its rows under BLOODLINE_PG_REPO itself, and another repository under its key" {
+    provide { std.sys.Host } {
+        let base = "t${std.sys.Clock.wall().ns}-keys"
+        provide { LogStores.Pg(TEST_PG, base) } {
+            provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStores.Mem } { let _ = keys_apart("", "acme/web/k")? }
+        }
+        assert pg_rows(base)?.len() == 2 && pg_rows("$base/acme/web/k")?.is_empty()
+        provide { LogStores.Pg(TEST_PG, "$base-2") } {
+            provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStores.Mem } { let _ = keys_apart("acme/api/k", "")? }
+        }
+        assert pg_rows("$base-2/acme/api/k")?.len() == 2 && pg_rows("$base-2")?.is_empty()
+    }
+}
+
+test "in S3 the first repository keeps its blobs at the bucket's top, and another repository under its key" {
+    let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
+        let made = s3_call(test_bucket(), http.Method.Put, "/scion-test", "", [])?.status
+        assert made == 200 || made == 409
+        let run = "t${std.sys.Clock.wall().ns}"
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, LogStores.Mem, BlobStores.S3(test_bucket()) } {
+            let blob = keys_apart("acme/$run/k", "")?
+            assert s3_call(test_bucket(), http.Method.Head, object_path(test_bucket(), "acme/$run/k", blob), "", [])?.status == 200
+        }
+    }
+}

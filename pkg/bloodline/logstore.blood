@@ -32,3 +32,46 @@ pub layer LogStore.Mem: LogStore {
         }
     }
 }
+
+/// The log stores of every repository of a server, each under its key: "" is the first
+/// repository's, so a store written before repositories had keys is read as that one.
+pub shareable service LogStores default LogStores.None {
+    /// Readies `key` for [[LogStores.read_from]] and [[LogStores.append]]: refused when a newer
+    /// server has written to it.
+    fn prepare(key: str) fails { Broken, Unsupported }
+    fn read_from(key: str, from: u64) -> Vec<Entry> fails { Broken }
+    fn append(key: str, at: u64, e: Entry) -> bool fails { Broken }
+}
+
+/// No store beyond the local disks.
+pub layer LogStores.None: LogStores {
+    fn prepare(_key: str) fails { Broken, Unsupported } {}
+    fn read_from(_key: str, _from: u64) -> Vec<Entry> fails { Broken } { [] }
+    fn append(_key: str, _at: u64, _e: Entry) -> bool fails { Broken } { true }
+}
+
+/// Records kept in memory under their key, for tests of several repositories.
+pub layer LogStores.Mem: LogStores {
+    let kept: Mutex<Map<str, Vec<Entry>>> = Mutex.new(Map.new())
+    fn prepare(_key: str) fails { Broken, Unsupported } {}
+    fn read_from(key: str, from: u64) -> Vec<Entry> fails { Broken } {
+        let v = kept.with { mut m => m.get_cloned(key) } ?? []
+        [v[i].clone() for i in from..v.len()]
+    }
+    fn append(key: str, at: u64, e: Entry) -> bool fails { Broken } {
+        kept.with { mut m =>
+            let v = m.get_cloned(key) ?? []
+            if at > v.len() { fail Broken { kind: .StoreFailed } }
+            if at < v.len() { return false }
+            v.push(e.clone())
+            m.insert(key.clone(), move v)
+            true
+        }
+    }
+}
+
+/// The log store of the repository kept under `key` in the [[LogStores]].
+pub layer LogStore.In(key: str): LogStore needs { LogStores } {
+    fn read_from(from: u64) -> Vec<Entry> fails { Broken } { LogStores.read_from(key, from)? }
+    fn append(at: u64, e: Entry) -> bool fails { Broken } { LogStores.append(key, at, e)? }
+}
