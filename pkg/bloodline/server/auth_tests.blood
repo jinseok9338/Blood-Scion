@@ -79,7 +79,7 @@ test "new tokens are long, url-safe and different every time" {
 }
 
 priv fn author_of_commit(claimed: str, authorization: Option<str>) -> str needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Random } fails { std.os.Errno, std.sys.IoError, http.ClientError, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
-    provide { Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str(claimed), .None)?
         let head = api.land(api.commit(bloodline.Changeset { parent: api.head()?, author: claimed.clone(), message: "m", time: 1, changes: [bloodline.Change { path: claimed.clone(), blob }] }, authorization)?, authorization)?.head
@@ -146,7 +146,7 @@ test "a token named anyone is rate limited like every other token" {
     let token = "bl_named_anyone"
     let t = Tokens.parse("")?
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Given([("bl_named_anyone", "anyone", bloodline.Role.Read)]), Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, Gate(t, 1) } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Given([("bl_named_anyone", "anyone", bloodline.Role.Read)]), Identity.FromTokens(t), Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, Gate(t, 1) } {
             let cfg = http.Config {}
             let statuses: Vec<u16> = [http.call_gated(http.TestReq.get("/head").header("authorization", "Bearer $token"), cfg).status for _ in 0..11]
             assert statuses[0..10].to_vec() == [200u16 for _ in 0..10]

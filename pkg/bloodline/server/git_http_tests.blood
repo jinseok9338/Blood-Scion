@@ -24,7 +24,7 @@ test "GET /info/refs advertises protocol v2, tells older protocols why not and r
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Open, Room.Plenty, Hardened(counts) } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Open, Room.Plenty, Hardened(counts) } {
             let v2 = http.call_exchange(http.TestReq.get("/info/refs?service=git-upload-pack").header("git-protocol", "version=2"))
             assert v2.status == 200 && v2.body == bloodline.git_capabilities("bloodline/$VERSION") && header_of(v2, "content-type") == "application/x-git-upload-pack-advertisement"
             let v0 = http.call_exchange(http.TestReq.get("/info/refs?service=git-upload-pack"))
@@ -39,7 +39,7 @@ test "POST /git-upload-pack lists refs, sends a pack for a want, reads gzip bodi
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Open, Room.Plenty, Hardened(counts) } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Open, Room.Plenty, Hardened(counts) } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             assert post_git(git_req(["command=ls-refs"])).body == std.bytes.of_str("0000")
             provide { http.Call.Loopback } { let _ = land_paths(api, ["a", "b/c"])? }

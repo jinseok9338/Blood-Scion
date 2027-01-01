@@ -6,7 +6,7 @@ test "each request is one line with who, route and status; refusals add why; the
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem, std.sys.Clock.Fixed } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Given([(token.clone(), "ci", bloodline.Role.Read)]), Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Gate(t, 50), Room.Plenty, Hardened(counts) } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Given([(token.clone(), "ci", bloodline.Role.Read)]), Identity.FromTokens(t), Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Gate(t, 50), Room.Plenty, Hardened(counts) } {
             assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer $token")).status == 200
             assert http.call_exchange(http.TestReq.get("/head")).status == 401
             assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer bl_nope")).status == 401
@@ -35,7 +35,7 @@ priv layer DownLog: bloodline.LogStore {
 
 test "a refused request and a store failure are recorded, the cause only in the log" {
     provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, DownLog, Audit.Mem } {
-        let body = provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let body = provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             let blob = api.put_blob(std.bytes.of_str("x"), .None)?
             let missing = try { let _ = api.land("nope", .None)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }

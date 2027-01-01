@@ -112,7 +112,7 @@ priv fn owner_ready(d: bloodline.Repo, org: str, by: Option<bloodline.Provenance
 priv fn open_kept(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>) -> Mutex<Vec<Kept>> needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
     let out: Vec<Kept> = []
     errdefer close_all(move out)
-    for n in names { out.push(Kept { name: n.clone(), served: Served.open(bloodline.repo_dir(h.root(), n))? }) }
+    for n in names { out.push(Kept { name: n.clone(), served: Served.open(bloodline.repo_dir(h.root(), n), n)? }) }
     Mutex.new(move out)
 }
 
@@ -153,7 +153,7 @@ priv fn make_kept(h: bloodline.hosts.Hosting, people: bloodline.Repo, kept: Mute
     admin.with { mut made =>
         owner_ready(people, n.org, by)?
         bloodline.create_repo(h, n)?
-        let served = Served.open(bloodline.repo_dir(h.root(), n))?
+        let served = Served.open(bloodline.repo_dir(h.root(), n), n)?
         kept.with { mut v => v.push(Kept { name: n.clone(), served: move served }) }
         made += 1
     }

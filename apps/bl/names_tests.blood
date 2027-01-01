@@ -23,7 +23,7 @@ test "bl tag, bl env and bl token take their names, positions, messages and flag
 }
 
 test "bl tag makes, lists and deletes tags, and bl env moves a pointer and shows who moved it where and why" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "a", "1")?
         seed(api, "b", "2")?
@@ -48,7 +48,7 @@ test "bl tag makes, lists and deletes tags, and bl env moves a pointer and shows
 test "a tag the server answers unknown says to run it again, and bl tag after a power cut and restart answers the tag, made once" {
     for cut in 0..8u64 {
         provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
-            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
                 let api = bloodline.Api.Http.Client { base: "http://local" }
                 seed(api, "a", "1")?
                 let _ = std.sim.Disk.run(.Cut { at: 2, before: true })?
@@ -57,7 +57,7 @@ test "a tag the server answers unknown says to run it again, and bl tag after a 
                 assert said.ends_with("(nothing is lost: run the same bl command again)")
                 std.sim.Disk.crash(cut)
             }
-            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
                 let api = bloodline.Api.Http.Client { base: "http://local" }
                 assert tag_lines(api, "v1", "main", "", false, "", "ann", 1)? == ["tagged v1 main@1 git ${short(api.git_sha(1)?)}"]
                 assert tag_lines(api, "", "main", "", false, "", "ann", 1)?.len() == 1

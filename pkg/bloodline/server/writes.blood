@@ -1,8 +1,8 @@
 /// How [[Live]] answers writes to a repository: each failure becomes an answer once, here.
 namespace bloodline.server
 
-priv fn put_blob_on(s: std.sync.Shared<Served>, data: [u8], base: Option<str>) -> str needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, Audit } fails { http.Answered } {
-    on(s, { repo, _ => try {
+priv fn put_blob_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, data: [u8], base: Option<str>) -> str needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, Audit } fails { http.Answered } {
+    on(s, p, 2, { repo, _ => try {
         repo.put_blob(data, base ?? "") catch {
             bloodline.Invalid { kind, paths } => fail answer("put_blob", 400, bloodline.Invalid { kind, paths }.problem()),
             bloodline.Damaged { id: bad, at } => fail answer_damaged("put_blob", bad, at),
@@ -12,8 +12,8 @@ priv fn put_blob_on(s: std.sync.Shared<Served>, data: [u8], base: Option<str>) -
     } })?
 }
 
-priv fn put_blobs_on(s: std.sync.Shared<Served>, data: [u8]) -> Vec<str> needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, Audit } fails { http.Answered } {
-    on(s, { repo, _ => try {
+priv fn put_blobs_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, data: [u8]) -> Vec<str> needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, Audit } fails { http.Answered } {
+    on(s, p, 2, { repo, _ => try {
         repo.put_blobs(data) catch {
             bloodline.Invalid { kind, paths } => fail answer("put_blobs", 400, bloodline.Invalid { kind, paths }.problem()),
             bloodline.Damaged { id: bad, at } => fail answer_damaged("put_blobs", bad, at),
@@ -23,8 +23,8 @@ priv fn put_blobs_on(s: std.sync.Shared<Served>, data: [u8]) -> Vec<str> needs {
     } })?
 }
 
-priv fn start_upload_on(s: std.sync.Shared<Served>) -> str needs { std.sys.Fs, std.sys.Random, Audit } fails { http.Answered } {
-    on(s, { repo, _ => try {
+priv fn start_upload_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit) -> str needs { std.sys.Fs, std.sys.Random, Audit } fails { http.Answered } {
+    on(s, p, 2, { repo, _ => try {
         repo.start_upload() catch {
             bloodline.Invalid { kind, paths } => fail answer("start_upload", 400, bloodline.Invalid { kind, paths }.problem()),
             std.sys.IoError { kind, path } => fail internal("start_upload", "${std.text.show(kind)} $path"),
@@ -33,8 +33,8 @@ priv fn start_upload_on(s: std.sync.Shared<Served>) -> str needs { std.sys.Fs, s
     } })?
 }
 
-priv fn upload_part_on(s: std.sync.Shared<Served>, id: str, data: [u8], offset: u64) -> u64 needs { std.sys.Fs, Audit } fails { http.Answered } {
-    on(s, { repo, _ => try {
+priv fn upload_part_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, id: str, data: [u8], offset: u64) -> u64 needs { std.sys.Fs, Audit } fails { http.Answered } {
+    on(s, p, 2, { repo, _ => try {
         repo.upload_part(id, offset, data) catch {
             bloodline.Invalid { kind, paths } => fail answer("upload_part", 400, bloodline.Invalid { kind, paths }.problem()),
             bloodline.Missing { kind, name } => fail answer("upload_part", 404, bloodline.Missing { kind, name }.problem()),
@@ -43,8 +43,8 @@ priv fn upload_part_on(s: std.sync.Shared<Served>, id: str, data: [u8], offset: 
     } })?
 }
 
-priv fn finish_upload_on(s: std.sync.Shared<Served>, id: str, base: Option<str>) -> str needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, Audit } fails { http.Answered } {
-    on(s, { repo, _ => try {
+priv fn finish_upload_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, id: str, base: Option<str>) -> str needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, Audit } fails { http.Answered } {
+    on(s, p, 2, { repo, _ => try {
         repo.finish_upload(id, base ?? "") catch {
             bloodline.Invalid { kind, paths } => fail answer("finish_upload", 400, bloodline.Invalid { kind, paths }.problem()),
             bloodline.Missing { kind, name } => fail answer("finish_upload", 404, bloodline.Missing { kind, name }.problem()),
@@ -55,8 +55,8 @@ priv fn finish_upload_on(s: std.sync.Shared<Served>, id: str, base: Option<str>)
     } })?
 }
 
-priv fn commit_on(s: std.sync.Shared<Served>, c: bloodline.Changeset, authorization: Option<str>) -> str needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
-    on(s, { repo, _ => try {
+priv fn commit_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, c: bloodline.Changeset, authorization: Option<str>) -> str needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
+    on(s, p, 2, { repo, _ => try {
         let sent = c.clone()
         if Identity.of(authorization) is .Some(name) && !(sent.git is .Some(_) && Identity.imports(authorization)) { sent.author = name.clone() }
         repo.commit_by(move sent, Identity.who(authorization)) catch {
@@ -68,8 +68,8 @@ priv fn commit_on(s: std.sync.Shared<Served>, c: bloodline.Changeset, authorizat
     } })?
 }
 
-priv fn land_on(s: std.sync.Shared<Served>, id: str, authorization: Option<str>) -> bloodline.Landed needs { std.sys.Fs, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
-    on(s, { repo, _ => try {
+priv fn land_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, id: str, authorization: Option<str>) -> bloodline.Landed needs { std.sys.Fs, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
+    on(s, p, 3, { repo, _ => try {
         repo.land_stack(id, Identity.who(authorization)) catch {
             bloodline.Invalid { kind, paths } => fail answer("land", 400, bloodline.Invalid { kind, paths }.problem()),
             bloodline.Missing { kind, name } => fail answer("land", 404, bloodline.Missing { kind, name }.problem()),
@@ -80,20 +80,20 @@ priv fn land_on(s: std.sync.Shared<Served>, id: str, authorization: Option<str>)
     } })?
 }
 
-priv fn make_tag_on(s: std.sync.Shared<Served>, t: bloodline.TagRequest, authorization: Option<str>) -> bloodline.TagLine needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
-    on(s, { repo, git => try {
+priv fn make_tag_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, t: bloodline.TagRequest, authorization: Option<str>) -> bloodline.TagLine needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
+    on(s, p, 3, { repo, git => try {
         make_tag_answer(repo, git, t, Identity.who(authorization))?
     } })?
 }
 
-priv fn untag_on(s: std.sync.Shared<Served>, name: str, why: str, authorization: Option<str>) -> bloodline.TagLine needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
-    on(s, { repo, git => try {
+priv fn untag_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, name: str, why: str, authorization: Option<str>) -> bloodline.TagLine needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
+    on(s, p, 4, { repo, git => try {
         untag_answer(repo, git, name, why, Identity.who(authorization))?
     } })?
 }
 
-priv fn move_pointer_on(s: std.sync.Shared<Served>, name: str, m: bloodline.MoveRequest, authorization: Option<str>) -> bloodline.Pointer needs { std.sys.Fs, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
-    on(s, { repo, _ => try {
+priv fn move_pointer_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, name: str, m: bloodline.MoveRequest, authorization: Option<str>) -> bloodline.Pointer needs { std.sys.Fs, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
+    on(s, p, 3, { repo, _ => try {
         move_answer(repo, name, m, Identity.who(authorization))?
     } })?
 }

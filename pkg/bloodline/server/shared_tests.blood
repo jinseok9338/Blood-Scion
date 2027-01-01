@@ -1,7 +1,7 @@
 namespace bloodline.server
 
 test "every read of main on one server includes what another server sharing the stores landed" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/b"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/b"), bloodline.Api.Http.App, http.Call.Loopback } {
         let a = bloodline.Repo.open("/a")?
         defer bloodline.Repo.close(move a)
         let b = bloodline.Api.Http.Client { base: "http://local" }

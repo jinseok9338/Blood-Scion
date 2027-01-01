@@ -86,3 +86,13 @@ pub fn needed(need: Need) -> str {
         Need.Role { role, org, repo } => if repo.is_empty() { "${role.word()} on every repository of $org" } else { "${role.word()} on $org/$repo" },
     }
 }
+
+/// The permit the auth layer minted for the request being served: what a handler hands the store.
+pub shareable service Authorized {
+    fn permit() -> bloodline.permit.Permit
+}
+
+/// The request's permit `p`, as [[Identity.permit]] minted it.
+pub layer Authorized.Of(p: bloodline.permit.Permit): Authorized {
+    fn permit() -> bloodline.permit.Permit { p.clone() }
+}
