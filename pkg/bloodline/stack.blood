@@ -1,0 +1,56 @@
+/// Drafts stored together: one log record and one sync for a stack of them.
+namespace bloodline
+
+/// Stores `sets` as drafts in one log record and returns their ids in order, once one sync has put
+/// the record on disk. Each draft is checked and its blobs must be stored, as [[Repo.commit_by]]
+/// checks one; its parent is main, a stored draft or a draft earlier in `sets`. Drafts stored
+/// already are not written again. One that is refused stores none. At most [[BATCH_IDS]].
+pub fn Repo.commit_stack_by(r: Repo, move sets: Vec<Changeset>, by: Option<Provenance>) -> Vec<str>
+    needs { std.sys.Fs, BlobStore, LogStore }
+    fails { std.sys.IoError, Invalid, Missing, Broken }
+    ensures { ids => ids.len() == sets.len() && all_ids(ids) }
+{
+    if sets.len() > BATCH_IDS { fail Invalid { kind: .TooManyIds } }
+    for c in sets {
+        c.check()?
+        for ch in c.changes {
+            if !ch.blob.is_empty() && !r.has_blob(ch.blob)? { fail Invalid { kind: .BlobNotUploaded, paths: [ch.path.clone()] } }
+        }
+    }
+    for i in 0..sets.len() { sets[i].origin = "" }
+    let kept = sets
+    let ids: Vec<str> = [c.id() for c in kept]
+    errdefer { let _: Option<()> = try wait_synced(r, r.state.with { mut s => s.end }) }
+    let end = r.state.with { mut s =>
+        if !parents_known(s.index, kept, ids)? { catch_up(r.log, mut s)? }
+        loop {
+            let fresh: Vec<Changeset> = Vec.with_capacity(kept.len())
+            for i in 0..kept.len() { if !s.index.knows(ids[i])? { fresh.push(kept[i].clone()) } }
+            if fresh.is_empty() { break }
+            if !parents_known(s.index, kept, ids)? { let _ = s.index.chain(first_unknown(s.index, kept, ids)?)? }
+            if record(r.log, mut s, Entry { main: false, sets: fresh, by: by.clone() })? { break }
+            catch_up(r.log, mut s)?
+        }
+        s.end
+    }
+    wait_synced(r, end)?
+    ids
+}
+
+/// Whether every draft of `sets`, whose ids are `ids`, sits on main, a stored draft or one before it.
+priv fn parents_known(x: Index, sets: [Changeset], ids: [str]) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires sets.len() == ids.len() {
+    first_unknown(x, sets, ids)?.is_empty()
+}
+
+/// The first parent in `sets` that is none of main, a stored draft and a draft before it, or "".
+priv fn first_unknown(x: Index, sets: [Changeset], ids: [str]) -> str needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires sets.len() == ids.len() {
+    for i in 0..sets.len() {
+        let p = sets[i].parent
+        let earlier = false
+        for j in 0..i { if ids[j] == p { earlier = true } }
+        if earlier { continue }
+        let known = try { let _ = x.chain(p)?; true } catch { Missing { .. } => false, _ => ? }
+        if !known { return p.clone() }
+    }
+    ""
+}

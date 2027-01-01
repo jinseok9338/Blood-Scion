@@ -63,7 +63,7 @@ priv fn line_of(repo: str) -> Vec<str> needs { std.sys.Process } fails { std.sys
     [l.clone() for l in out.trim().split("\n")]
 }
 
-test "a linear history imports with every git id kept, landing two commits at a time, goes on where it stopped, and changes nothing when run again" {
+test "a linear history imports with every git id kept, landing two commits at a time, sent one request each or together, goes on where it stopped, and changes nothing when run again" {
     provide { std.sys.Host } {
         let (made, repo) = sh(LINEAR, [])?
         assert made
@@ -72,7 +72,7 @@ test "a linear history imports with every git id kept, landing two commits at a 
             let api = bloodline.Api.Http.Client { base: "http://local" }
             let first = import(api, repo, "HEAD", 3)?
             assert first.commits == 3 && first.same
-            let rest = import_by(api, repo, "HEAD", 100, 2)?
+            let rest = import_by(api, repo, "HEAD", 100, 2, 1)?
             assert rest.commits == 4 && rest.same && rest.diverged.is_empty()
             assert sh(EXTEND, [repo.clone()])?.0
             assert import(api, repo, "HEAD", 100)?.commits == 1

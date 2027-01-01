@@ -71,6 +71,15 @@ pub shareable service Api {
     @http.headers(authorization: "Authorization")
     fn commit(c: Changeset, authorization: Option<str>) -> str fails { http.Answered }
 
+    /// Stores drafts, sent as a JSON list, in one record with one sync, and returns their ids in
+    /// order; `POST /changesets` syncs once for each. A draft whose `parent` is the id the draft
+    /// before it had as sent sits on that draft as stored, so a server that records the token's name
+    /// as `author` keeps the stack whole. One refused stores none. At most 4096 drafts.
+    @http.post(path: "/changesets/many", status: 201, max_body: 67108864, body_plan: .Worker)
+    @http.body(sets)
+    @http.headers(authorization: "Authorization")
+    fn commit_many(sets: Vec<Changeset>, authorization: Option<str>) -> Vec<str> fails { http.Answered }
+
     /// Puts draft `id` and its unlanded parent drafts on main, all or nothing. A server that takes
     /// tokens records the token as who landed it.
     @http.post(path: "/land/{id}", max_body: 0, body_plan: .Worker)
