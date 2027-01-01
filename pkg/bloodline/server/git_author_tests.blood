@@ -25,7 +25,7 @@ test "an admin token keeps the git author of a changeset with a git origin and i
     for (token, git, author, actor) in cases {
         provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.FromTokens(t), Audit.Mem } {
             let (got, by) = recorded("Ann <ann@example.com>", git, .Some("Bearer $token"))?
-            assert got == author && by == .Some(bloodline.Provenance { actor: actor.clone(), token_id: token_hash(token) })
+            assert got == author && by == .Some(bloodline.Provenance { actor: actor.clone(), token_id: token_id(token) })
         }
     }
 }

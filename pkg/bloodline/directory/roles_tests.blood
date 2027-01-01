@@ -146,3 +146,17 @@ test "the predicates the role contracts use are false where they should be" {
         assert !x.standing("eve") && !x.standing("nobody") && x.standing("bo")
     }
 }
+
+test "a repository's role read in place is the role of the directory reads see, and a read before the last record refolds" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, LogStore.None } {
+        std.sys.Fs.make_dir_all("/r")?
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        for e in [Enrollment.User { name: "ada", display: "" }, .Org { name: "acme", display: "" }, .Grant { to: .User { name: "ada" }, org: "acme", repo: "", role: .Submit }] { r.enroll(e, .None)? }
+        assert r.role("ada", "acme", "site") == .Some(Role.Submit) && r.directory().role("ada", "acme", "site") == .Some(Role.Submit)
+        let x = r.directory()
+        let last = x.records()[2]
+        assert x.all_before(last + 1) && !x.all_before(last) && Directory.new(std.crypto.SipKey.random()?).all_before(0)
+        assert x.upto(last).role("ada", "acme", "site") is .None
+    }
+}
