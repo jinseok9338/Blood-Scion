@@ -5,13 +5,14 @@ namespace bloodline
 
 /// Raise it whenever objects are written differently: files of another version start over, and
 /// the mirror is derived again from main.
-pub const GIT_VERSION: u64 = 2
+pub const GIT_VERSION: u64 = 3
 /// Bytes before the first object: a magic, [[GIT_VERSION]] and the generation.
 pub const GIT_HEAD: u64 = 24
 /// Bytes before a record's stored bytes: its object's id, its kind, how many bytes are stored,
-/// how far before the record its delta base starts (0 when it is stored whole) and its version
-/// after the whole record it is rebuilt from ([[GIT_SPAN]]).
-pub const GIT_RECORD: u64 = 30
+/// how far before the record its delta base starts (0 when it is stored whole), its version
+/// after the whole record it is rebuilt from ([[GIT_SPAN]]), and for a tree how many places of
+/// its directories' trees follow its git body ([[GitTree]]).
+pub const GIT_RECORD: u64 = 34
 /// A delta's base starts less than this many bytes before it: its distance takes four bytes.
 pub const GIT_BACK: u64 = 4_294_967_296
 priv const GIT_MAGIC: str = "SCNGITO1"
@@ -25,6 +26,7 @@ pub const GIT_TABLE_LAG: u64 = 16_777_216
 
 /// The open object file of generation `gen` and its table from object id (20 bytes, then 12
 /// zero bytes) to where the object starts and, for a commit, its main position (0 for a tree).
+/// Reads find a tree through the place its parent's record keeps ([[GitTree]]), or its commit's row.
 /// Records from `flushed` to `end` are in `tail`, not yet in the file: see [[GitStore.flush]].
 /// The table on disk names every record before `named`, the end at its last order, when main had
 /// `named_len` positions; it is ordered again once the records reach `lag` bytes past it.
@@ -188,48 +190,60 @@ pub fn GitStore.put(mut g: GitStore, k: bloodline.git.Kind, body: [u8], pos: u64
         .Some((at, _)) => g.name(id, at, pos)?,
         .None => {
             let start = g.end
-            g.append_from(id, k, body, 0, 0, pos, start)?
+            g.append_from(id, k, body, 0, 0, 0, start)?
+            g.name(id, start, pos)?
         },
     }
     id
 }
 
-/// Stores tree `body` unless it is stored and answers its id. With `base`, the tree its directory
-/// had before, it is the next version after it: a delta against the version [[git_skip_base]] names
-/// when that is near enough and the delta takes under half the body, else whole.
-pub fn GitStore.put_tree(mut g: GitStore, body: [u8], base: Option<GitBase>) -> bloodline.git.Oid needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+/// Whether each of `places` names a record of the store before `end`.
+pub fn places_before(places: [u64], end: u64) -> bool {
+    for p in places { if p < GIT_HEAD || p >= end { return false } }
+    true
+}
+
+/// Stores tree `body`, whose directories' trees start at `places` in order, unless it is stored,
+/// and answers it. With `base`, the tree its directory had before, it is the next version after
+/// it: a delta against the version [[git_skip_base]] names when that is near enough and the delta
+/// takes under half the body, else whole.
+pub fn GitStore.put_tree(mut g: GitStore, move body: Vec<u8>, places: [u64], base: Option<GitBase>) -> GitAt needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires places_before(places, g.end()) ensures { t => t.at >= GIT_HEAD && t.at < g.end() } {
     let id = bloodline.git.Oid.of(.Tree, body)
-    if g.find(id)?.is_some() { return id }
+    if g.find(id)? is .Some((at, _)) { return GitAt { id, at } }
     let start = g.end
+    let full = std.bytes.Bytes.from_vec(move body)
+    for p in places { full.push_u64_le(p) }
     if base is .Some(b) && b.links[b.links.len() - 1].n + 1 < GIT_SPAN {
         let n = b.links[b.links.len() - 1].n + 1
         for l in b.links {
             if l.n != git_skip_base(n) || l.at >= start || start - l.at >= GIT_BACK { continue }
-            if bloodline.git.delta(l.body, body, body.len() / 2) is .Some(d) {
-                g.append_from(id, .Tree, d, start - l.at, n, 0, start)?
-                return id
+            if bloodline.git.delta(l.body, full.view_of(), full.len() / 2) is .Some(d) {
+                g.append_from(id, .Tree, d, start - l.at, n, places.len(), start)?
+                g.name(id, start, 0)?
+                return GitAt { id, at: start }
             }
         }
     }
-    g.append_from(id, .Tree, body, 0, 0, 0, start)?
-    id
+    g.append_from(id, .Tree, full.view_of(), 0, 0, places.len(), start)?
+    g.name(id, start, 0)?
+    GitAt { id, at: start }
 }
 
-/// Appends the record of object `id` of kind `k`, storing `bytes`: the object whole when `back`
-/// is 0, else a delta against the record `back` bytes before it, of version [[git_skip_base]] of
-/// `n`. Names it in the table with `pos`. The store, which ended at `start`, then ends after it.
-/// The record is kept in memory until [[GIT_BUFFER]] bytes are, or until [[GitStore.flush]].
-priv fn GitStore.append_from(mut g: GitStore, id: bloodline.git.Oid, k: bloodline.git.Kind, bytes: [u8], back: u64, n: u64, pos: u64, start: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires start == g.end() && (back == 0) == (n == 0) && n < GIT_SPAN && back < GIT_BACK && back <= start - GIT_HEAD ensures { _ => g.end() == start + GIT_RECORD + bytes.len() } {
+/// Appends the record of object `id` of kind `k`, storing `bytes`: the object whole, then `dirs`
+/// places for a tree, when `back` is 0, else a delta against the record `back` bytes before it, of
+/// version [[git_skip_base]] of `n`. The store, which ended at `start`, then ends after it. The
+/// record is kept in memory until [[GIT_BUFFER]] bytes are, or until [[GitStore.flush]].
+priv fn GitStore.append_from(mut g: GitStore, id: bloodline.git.Oid, k: bloodline.git.Kind, bytes: [u8], back: u64, n: u64, dirs: u64, start: u64) needs { std.sys.Fs } fails { std.sys.IoError } requires start == g.end() && (back == 0) == (n == 0) && n < GIT_SPAN && back < GIT_BACK && back <= start - GIT_HEAD && (k == .Tree || dirs == 0) ensures { _ => g.end() == start + GIT_RECORD + bytes.len() } {
     let rec = std.bytes.Bytes.with_capacity(GIT_RECORD + bytes.len())
     id.push_raw(mut rec)
     rec.push_byte(kind_byte(k))
     rec.push_u32_le(bytes.len().to_u32())
     rec.push_u32_le(back.to_u32())
     rec.push_byte(n.to_u8())
+    rec.push_u32_le(dirs.to_u32())
     rec.push_bytes(bytes)
     g.tail.push_bytes(rec.view_of())
     g.end += rec.len()
-    g.name(id, start, pos)?
     if g.tail.len() >= GIT_BUFFER { g.flush()? }
 }
 

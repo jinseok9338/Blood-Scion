@@ -15,10 +15,12 @@ priv fn sent_five(r: Repo) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fa
     land_sent(r, [("new/deep/c", "c\n")])?
 }
 
-priv fn sent_tree(m: GitMirror, id: bloodline.git.Oid, mut out: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    if !out.insert(id.hex()) { return }
-    for e in m.store.tree_of(id)? {
-        if e.mode == .Dir { sent_tree(m, e.id, mut out)? } else if e.mode != .Gitlink { let _ = out.insert(e.id.hex()) }
+priv fn sent_tree(m: GitMirror, t: GitAt, mut out: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires t.within(m.store.end()) {
+    if !out.insert(t.id.hex()) { return }
+    let tree = m.store.tree(t)?
+    for i in 0..tree.entries.len() {
+        let e = tree.entries[i]
+        if e.mode == .Dir { sent_tree(m, tree.dir(i), mut out)? } else if e.mode != .Gitlink { let _ = out.insert(e.id.hex()) }
     }
 }
 
@@ -27,7 +29,7 @@ priv fn sent_reach(m: GitMirror, first: u64, to: u64) -> Set<str> needs { std.sy
     let out: Set<str> = Set.new()
     for p in first..to + 1 {
         let _ = out.insert(m.commit(p)?.hex())
-        sent_tree(m, m.tree(p)?, mut out)?
+        sent_tree(m, m.top(p)?, mut out)?
     }
     out
 }
@@ -79,7 +81,7 @@ test "a pack sends what the client lacks and nothing from outside the positions 
             while !r.send_step(mut s, mut out)? {}
             let ids = sent_ids(out.view_of())? ?? []
             let had = sent_reach(m, 1, history)?
-            if sends is .Diffs { from } && from >= 1 { sent_tree(m, m.tree(from)?, mut had)? }
+            if sends is .Diffs { from } && from >= 1 { sent_tree(m, m.top(from)?, mut had)? }
             let reach = sent_reach(m, first, 5)?
             for id in ids { assert reach.contains(id) && (sends is .Since { .. } || !had.contains(id)) }
             let got: Set<str> = Set.new()

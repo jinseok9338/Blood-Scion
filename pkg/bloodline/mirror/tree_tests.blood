@@ -17,37 +17,38 @@ test "trees grown one change set at a time match what git write-tree prints afte
             ([put_gone("src/lib/b.txt")], "85bc7bfdfca8f4893d2376834a9a686d2f5c8cd7"),
             ([put_gone("docs/x"), put_gone("link"), put_gone("src/a.txt")], EMPTY_TREE),
         ]
-        let top: Option<bloodline.git.Oid> = .None
+        let top: Option<GitAt> = .None
         for (puts, want) in steps {
             let t = g.grow(top, puts)?
-            assert t.hex() == want
+            assert t.id.hex() == want
             top = .Some(t)
         }
     }
 }
 
-/// The bytes the store holds for the tree `id`, its record head included.
-priv fn record_size(g: GitStore, id: bloodline.git.Oid) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let .Some((at, _)) = g.find(id)? else { return 0 }
-    (g.end_of(id)? ?? at) - at
+/// The bytes the store holds for the tree `t`, its record head included.
+priv fn record_size(g: GitStore, t: GitAt) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires t.within(g.end()) {
+    g.head_at(t.at)?.2 - t.at
 }
 
-test "a change writes only the trees on the way to its path, and every other subtree keeps its id" {
+test "a change writes only the trees on the way to its path, every other subtree keeps its id and place, and a put that changes nothing or returns to older bytes writes nothing" {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
         let g = GitStore.open(writable("/r")?, 0)?
         defer GitStore.close(move g)
         let first = g.grow(.None, [git_put("a/f", .File, "1"), git_put("b/deep/f", .File, "1"), git_put("b/g", .File, "1"), git_put("c/x", .File, "1")])?
         let end = g.end()
         let next = g.grow(.Some(first), [git_put("b/deep/f", .File, "2")])?
-        let was = g.tree_of(first)?
-        let now = g.tree_of(next)?
-        assert [e.name.clone() for e in now] == ["a", "b", "c"]
-        assert now[0] == was[0] && now[2] == was[2] && now[1].id != was[1].id
-        let b = now[1].id
-        let deep = g.tree_of(b)?[0].id
+        let was = g.tree(first)?
+        let now = g.tree(next)?
+        assert [e.name.clone() for e in now.entries] == ["a", "b", "c"]
+        assert now.entries[0] == was.entries[0] && now.entries[2] == was.entries[2] && now.entries[1].id != was.entries[1].id
+        assert now.places[0] == was.places[0] && now.places[2] == was.places[2] && now.places[1] >= end
+        let b = now.dir(1)
+        let deep = g.tree(b)?.dir(0)
         assert g.end() == end + record_size(g, next)? + record_size(g, b)? + record_size(g, deep)?
-        assert g.grow(.Some(next), [git_put("b/deep/f", .File, "1")])? == first
-        assert g.end() == end + record_size(g, next)? + record_size(g, b)? + record_size(g, deep)?
+        let grown = g.end()
+        assert g.grow(.Some(next), [git_put("b/deep/f", .File, "2")])? == next && g.end() == grown
+        assert g.grow(.Some(next), [git_put("b/deep/f", .File, "1")])? == first && g.end() == grown
     }
 }
 
@@ -67,9 +68,9 @@ test "a file put with the mode its git tree was written in keeps that mode in th
         let g = GitStore.open(writable("/r")?, 0)?
         defer GitStore.close(move g)
         let t = g.grow(.None, [GitPut { path: "d/f", entry: .Some((.File, text_oid("x\n"))), raw: 0o100664 }, GitPut { path: "run", entry: .Some((.Exec, text_oid("hello\n"))), raw: 0o100775 }])?
-        assert t.hex() == "1af9dcf3cf5f037c0c8f6fb5b797993d64840487"
+        assert t.id.hex() == "1af9dcf3cf5f037c0c8f6fb5b797993d64840487"
         let later = g.grow(.Some(t), [git_put("other", .File, "o\n")])?
-        let kept = g.tree_of(later)?
+        let kept = g.tree(later)?.entries
         assert kept.len() == 3 && kept[2].raw == 0o100775
     }
 }

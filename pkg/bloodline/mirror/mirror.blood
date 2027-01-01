@@ -6,8 +6,9 @@ namespace bloodline
 
 /// How many positions the mirror derives between checkpoints: a restart derives at most this many again.
 pub const MIRROR_EVERY: u64 = 256
-/// A row of the position table: the commit id, its tree id, and the [[Id.tag]] of main's id there.
-priv const MIRROR_ROW: u64 = 48
+/// A row of the position table: the commit id, its tree id, the [[Id.tag]] of main's id there,
+/// and where the tree's record starts.
+priv const MIRROR_ROW: u64 = 56
 /// A checkpoint on disk: its number, the positions and object bytes it names and the tag of its
 /// last position, 8 bytes little-endian each, then their CRC-32C. Two slots, by number modulo 2.
 pub const MIRROR_CHECK: u64 = 36
@@ -152,6 +153,22 @@ pub fn GitMirror.len(m: GitMirror) -> u64 { m.rows.len() }
 /// The commit of main position `pos`.
 pub fn GitMirror.commit(m: GitMirror, pos: u64) -> bloodline.git.Oid needs { std.sys.Fs } fails { std.sys.IoError } requires pos >= 1 && pos <= m.len() {
     bloodline.git.Oid.from_raw(m.rows.get(pos - 1)?[0..20])
+}
+
+/// The tree of main position `pos` and where its record starts; a place outside the objects is damage.
+pub fn GitMirror.top(m: GitMirror, pos: u64) -> GitAt needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires pos >= 1 && pos <= m.len() ensures { t => t.at >= GIT_HEAD && t.at < m.store.end() } {
+    let row = m.rows.get(pos - 1)?
+    let at = std.bytes.load_u64_le(row, 48)
+    if at < GIT_HEAD || at >= m.store.end() { fail Broken { kind: .CorruptDerived, at: pos, detail: "the mirror's tree of a position" } }
+    GitAt { id: bloodline.git.Oid.from_raw(row[20..40]), at }
+}
+
+/// The commit of main position `pos` and where its record starts.
+pub fn GitMirror.commit_at(m: GitMirror, pos: u64) -> GitAt needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires pos >= 1 && pos <= m.len() ensures { c => c.at >= GIT_HEAD && c.at < m.store.end() } {
+    let id = m.commit(pos)?
+    let .Some((at, _)) = m.store.find(id)? else { fail Broken { kind: .CorruptDerived, at: pos, detail: "the mirror lost a commit" } }
+    if at >= m.store.end() { fail Broken { kind: .CorruptDerived, at: pos, detail: "the mirror lost a commit" } }
+    GitAt { id, at }
 }
 
 /// The main position whose commit is `id`, if the mirror holds one.

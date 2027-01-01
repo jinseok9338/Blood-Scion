@@ -55,16 +55,14 @@ priv fn GitMirror.push_from(mut m: GitMirror, r: Repo, start: u64) needs { std.s
         (read_set(r.log, s.index.main_ids.place(pos)?)?, main_tag(s.index, pos)?)
     } }
     let puts = git_puts(r, set.changes)?
-    let (parent, top): (Option<bloodline.git.Oid>, Option<bloodline.git.Oid>) = if start == 0 { (.None, .None) } else {
-        let row = m.rows.get(start - 1)?
-        (.Some(bloodline.git.Oid.from_raw(row[0..20])), .Some(bloodline.git.Oid.from_raw(row[20..40])))
-    }
+    let (parent, top): (Option<bloodline.git.Oid>, Option<GitAt>) = if start == 0 { (.None, .None) } else { (.Some(m.commit(start)?), .Some(m.top(start)?)) }
     let tree = m.store.grow(top, puts)?
-    let id = m.store.put(.Commit, git_commit_body(set, tree, parent), pos)?
+    let id = m.store.put(.Commit, git_commit_body(set, tree.id, parent), pos)?
     let row = std.bytes.Bytes.with_capacity(MIRROR_ROW)
     id.push_raw(mut row)
-    tree.push_raw(mut row)
+    tree.id.push_raw(mut row)
     row.push_u64_le(tag)
+    row.push_u64_le(tree.at)
     m.rows.push(row.view_of())?
 }
 
