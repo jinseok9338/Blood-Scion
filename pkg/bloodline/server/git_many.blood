@@ -43,8 +43,10 @@ priv fn close_flights(move flights: Mutex<Vec<Flight>>) needs { std.sys.Fs } {
     }
 }
 
-/// A hold on the repository `req`'s route names, or `.None` when the server does not keep it.
+/// A hold on the repository `req`'s route names, the first one for a route at the root ([[Bare]]),
+/// or `.None` when the server does not keep it.
 priv fn routed(req: http.Request) -> Option<std.sync.Shared<Served>> needs { Repos } {
+    if req.route_id() == BARE_REFS_ROUTE || req.route_id() == BARE_UPLOAD_ROUTE { return Repos.find(bloodline.RepoName.first()) }
     let n = try bloodline.RepoName.of(req.param(0) ?? "", req.param(1) ?? "")
     if n is .Ok(name) { Repos.find(name) } else { .None }
 }

@@ -1,0 +1,55 @@
+/// The stage-1 paths, deprecated: a repository's endpoints and git at the server's root, without
+/// `/r/{org}/{repo}`, answered as the first repository (`default/main`), so clients and working
+/// copies made before a server kept many repositories keep working.
+namespace bloodline.server
+
+/// The route id of the first root alias, past the ids of the [[bloodline.Host]] routes and git.
+pub const BARE_BASE: u32 = 2_000_000
+/// The route id of `GET /info/refs` at the root.
+pub const BARE_REFS_ROUTE: u32 = 1_000_003
+/// The route id of `POST /git-upload-pack` at the root.
+pub const BARE_UPLOAD_ROUTE: u32 = 1_000_004
+
+/// Whether route `id` is a repository's `POST /git-upload-pack`, under `/r/{org}/{repo}` or at the root.
+pub fn is_git_upload(id: u32) -> bool { id == GIT_UPLOAD_ROUTE || id == BARE_UPLOAD_ROUTE }
+
+/// Whether route `id` is a repository's `GET /info/refs`, under `/r/{org}/{repo}` or at the root.
+pub fn is_git_refs(id: u32) -> bool { id == GIT_REFS_ROUTE || id == BARE_REFS_ROUTE }
+
+/// Whether route `id` is one of the [[bloodline.Api]] endpoints [[Bare]] adds at the root.
+pub fn is_bare(id: u32) -> bool { id >= BARE_BASE && id - BARE_BASE < bloodline.Api.Http.contract().endpoints.len().to_u32() }
+
+/// Whether an [[bloodline.Api]] endpoint at `path` would take a root path the
+/// [[bloodline.Host]] answers itself (`/health`, `/llms.txt`): those keep the server's answer.
+pub fn host_owns(path: str) -> bool { path == "/health" || path == "/llms.txt" }
+
+/// Adds the [[bloodline.Api]] endpoints and git at the server's root, as aliases of the first
+/// repository's, around the inner [[http.App]] (the [[bloodline.Host]] routes).
+pub layer Bare: http.App needs { http.App, bloodline.Host } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        bare_routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if !is_bare(req.route_id()) { return http.App.handle(mut req) }
+        let first = bloodline.RepoName.first()
+        let (table, _) = http.ApiTable.layout<bloodline.Api.Http.Routes>(BARE_BASE, 0)
+        let at = http.internal.take_at<bloodline.Api.Http.Routes>(mut req, move table)
+        let answer = bloodline.Host.repository(first.org, first.name, mut at)
+        req = http.internal.into_request<bloodline.Api.Http.Routes>(move at)
+        answer
+    }
+}
+
+/// Adds each [[bloodline.Api]] endpoint at the root under [[BARE_BASE]] plus its place in the
+/// API, in the order the derived table lays them out, and git at the root.
+priv fn bare_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    let k: u32 = 0
+    for ep in bloodline.Api.Http.contract().endpoints {
+        if !host_owns(ep.path) { let _ = http.internal.register_leaf(mut b, ep.method, ep.path, BARE_BASE + k, ep.route_kind, ep.encoding, ep.max_body, ep.body_plan)? }
+        k += 1
+    }
+    b.add(http.Method.Get, "/info/refs", BARE_REFS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
+    b.add(http.Method.Post, "/git-upload-pack", BARE_UPLOAD_ROUTE, http.RoutePolicy { max_body: .Some(GIT_UPLOAD_BODY), body_plan: .Worker { max_bytes: .Some(GIT_UPLOAD_BODY) } })?
+}
