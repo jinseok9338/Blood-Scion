@@ -49,13 +49,16 @@ test "who may do what: own, team, nested team, org-wide and owner roles add up t
     }
 }
 
-test "a disabled team in the middle passes on no roles from the teams above it" {
+test "a disabled team in the middle passes on no roles from the teams above it, and a disabled user, org or owner none at all" {
     provide { std.sys.Random.Fixed } {
         let x = roles_world()?
         x.apply(.Disable { who: .Team { org: "acme", name: "web" }, why: "x" }, .None, 900)?
         assert x.role("bo", "acme", "site") is .None && x.role("cy", "acme", "site") == .Some(Role.Read)
         x.apply(.Disable { who: .User { name: "ada" }, why: "x" }, .None, 910)?
         assert x.role("ada", "acme", "api") is .None
+        x.apply(.Disable { who: .User { name: "fay" }, why: "x" }, .None, 920)?
+        x.apply(.Disable { who: .Org { name: "acme" }, why: "x" }, .None, 930)?
+        assert x.role("bo", "fay", "notes") is .None && x.role("cy", "acme", "api") is .None
     }
 }
 
