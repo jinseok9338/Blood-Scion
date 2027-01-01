@@ -126,3 +126,16 @@ test "over HTTP a role given on a repository does not come back when the reposit
         }
     }
 }
+
+test "a permit is granted only when the role meets the need, covers only its own repository or org, and the operator's covers everything" {
+    assert bloodline.permit.grant("bo", 2, 3, "acme", "web") is .None
+    let p = bloodline.permit.grant("bo", 3, 2, "acme", "web") ?? bloodline.permit.any("nobody")
+    assert p.actor() == "bo" && p.rank() == 3 && p.org() == "acme" && p.repo() == "web"
+    for (wanted, org, repo, want) in [(3u8, "acme", "web", true), (4, "acme", "web", false), (1, "acme", "api", false), (1, "other", "web", false)] { assert p.covers(wanted, org, repo) == want }
+    let all = bloodline.permit.grant("ada", 4, 4, "acme", "") ?? bloodline.permit.any("nobody")
+    assert all.covers(4, "acme", "api") && !all.covers(1, "other", "api")
+    let op = bloodline.permit.operator("root")
+    assert op.covers(4, "other", "api") && op.rank() == 4
+    assert !bloodline.permit.any("bo").covers(1, "acme", "web")
+    assert rank_of(.None) == 0 && rank_of(.Some(bloodline.Role.Land)) == 3
+}

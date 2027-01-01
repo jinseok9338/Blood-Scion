@@ -13,17 +13,6 @@ pub enum Need {
     Role { role: bloodline.Role, org: str, repo: str },
 }
 
-/// What the [[Gate]] let one request do: who sent it, and the role it acts with there (none on
-/// routes any token may call), on repository `org/repo` or every repository of `org` when
-/// `repo` is "". Only [[decide]] makes one here; a later step seals it so only the gate can.
-@derive(Eq, Show)
-pub struct Permit {
-    pub actor: str
-    pub role: Option<bloodline.Role> = .None
-    pub org: str = ""
-    pub repo: str = ""
-}
-
 /// Whether route `pattern` is the server's own rather than a repository's.
 priv fn host_route(path: str) -> bool {
     path == "/llms.txt" || path == "/metrics" || path.starts_with("/repos") || path.starts_with("/users") || path.starts_with("/orgs")
@@ -53,6 +42,9 @@ pub fn need_of(method: http.Method, pattern: str, p0: str, p1: str) -> Need {
     Need.Role { role, org, repo }
 }
 
+/// The rank [[bloodline.permit]] gives role `r`: 1 (`read`) to 4 (`admin`), 0 for none.
+pub fn rank_of(r: Option<bloodline.Role>) -> u8 { if r is .Some(v) { v.rank() } else { 0 } }
+
 /// What an issued token `t` may do where `need` is asked at `now` (unix seconds), acting with
 /// `has` there ([[bloodline.Directory.token_role]]): 401 once withdrawn or expired; routes any
 /// token may call, its own user's token routes, and routes needing a role `has` allows.
@@ -60,10 +52,13 @@ pub fn decide_issued(t: bloodline.Issued, need: Need, now: u64, has: Option<bloo
     if !t.live(now) { return Access.Unauthenticated }
     match need {
         Need.Public => Access.Public,
-        Need.Token => Access.Allowed { permit: Permit { actor: t.user.clone() } },
-        Need.Own { user } => if user == t.user { Access.Allowed { permit: Permit { actor: t.user.clone() } } } else { Access.Forbidden { name: t.user.clone(), need: need.clone() } },
+        Need.Token => Access.Allowed { permit: bloodline.permit.any(t.user) },
+        Need.Own { user } => if user == t.user { Access.Allowed { permit: bloodline.permit.any(t.user) } } else { Access.Forbidden { name: t.user.clone(), need: need.clone() } },
         Need.Operator => Access.Forbidden { name: t.user.clone(), need: need.clone() },
-        Need.Role { role: wanted, org, repo } => if bloodline.allows(has, wanted) { Access.Allowed { permit: Permit { actor: t.user.clone(), role: has, org: org.clone(), repo: repo.clone() } } } else { Access.Forbidden { name: t.user.clone(), need: need.clone() } },
+        Need.Role { role: wanted, org, repo } => {
+            let granted: Option<bloodline.permit.Permit> = if org.is_empty() { .None } else { bloodline.permit.grant(t.user, rank_of(has), wanted.rank(), org, repo) }
+            if granted is .Some(p) { Access.Allowed { permit: p } } else { Access.Forbidden { name: t.user.clone(), need: need.clone() } }
+        },
     }
 }
 

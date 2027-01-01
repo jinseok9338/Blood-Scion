@@ -4,7 +4,7 @@ priv fn needs_on(role: bloodline.Role, org: str, repo: str) -> Need { Need.Role 
 
 priv fn web(role: bloodline.Role) -> Need { needs_on(role, "acme", "web") }
 
-priv fn ok(name: str, role: Option<bloodline.Role>) -> Access { Access.Allowed { permit: Permit { actor: name.clone(), role, org: "acme", repo: "web" } } }
+priv fn root() -> Access { Access.Allowed { permit: bloodline.permit.operator("root") } }
 
 test "each route needs what its reach asks: a role on its repository, or on an org's, a token, the operator, or nothing" {
     for (method, pattern, p0, p1, want) in [
@@ -51,10 +51,10 @@ test "a token of the tokens file is the operator's and may do anything until it 
         (web(.Read), .Some("Bearer "), Access.Unauthenticated),
         (web(.Read), .Some("Bearer bl_unknown"), Access.Unauthenticated),
         (web(.Read), .Some("Bearer $old"), Access.Unauthenticated),
-        (web(.Admin), .Some("Bearer $admin"), ok("root", .Some(bloodline.Role.Admin))),
-        (Need.Operator, .Some("Bearer $admin"), Access.Allowed { permit: Permit { actor: "root", role: .Some(bloodline.Role.Admin) } }),
-        (Need.Own { user: "ada" }, .Some("Bearer $admin"), Access.Allowed { permit: Permit { actor: "root", role: .Some(bloodline.Role.Admin) } }),
-        (Need.Token, .Some("Bearer $admin"), Access.Allowed { permit: Permit { actor: "root", role: .Some(bloodline.Role.Admin) } }),
+        (web(.Admin), .Some("Bearer $admin"), root()),
+        (Need.Operator, .Some("Bearer $admin"), root()),
+        (Need.Own { user: "ada" }, .Some("Bearer $admin"), root()),
+        (Need.Token, .Some("Bearer $admin"), root()),
     ] { assert access(t, need, auth, 1000) == want }
     assert access(t, web(.Read), .Some("Bearer $admin"), 2000) is Access.Allowed { .. }
     assert access(t, web(.Read), .Some("Bearer $admin"), 2001) == Access.Unauthenticated
