@@ -45,7 +45,6 @@ pub enum SendStage { Head, Packs, Range, Stored, Reused, Blobs, Tags, Sum, Done 
 /// far. Its steps read the mirror's records through `objects`, without the mirror.
 pub struct PackSend {
     priv objects: GitReader
-    priv places: Vec<u64> = []
     priv head: Vec<u8>
     priv stage: SendStage = .Head
     priv at: u64 = 0
@@ -53,7 +52,7 @@ pub struct PackSend {
     priv i: u64 = 0
     priv packs: Vec<StoredPack> = []
     priv off: u64 = 0
-    priv stored: Vec<bloodline.git.Oid> = []
+    priv stored: Vec<GitAt> = []
     priv holders: Vec<StoredPack> = []
     priv reused: Vec<WholeAt> = []
     priv blobs: Vec<BlobKey> = []
@@ -93,18 +92,14 @@ pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8
         let whole = snapshot && pos == first
         if whole && first == p.to && !ranged && r.list_snapshot(m, pos, mut seen, mut s)? { continue }
         if !ranged {
-            let was: Option<bloodline.git.Oid> = if whole || pos == 1 { .None } else { .Some(m.tree(pos - 1)?) }
-            m.new_trees(was, m.tree(pos)?, mut seen, mut s.stored)?
-            s.stored.push(m.commit(pos)?)
+            let was: Option<GitAt> = if whole || pos == 1 { .None } else { .Some(m.top(pos - 1)?) }
+            m.new_trees(was, m.top(pos)?, mut seen, mut s.stored)?
+            s.stored.push(m.commit_at(pos)?)
         }
         if whole { r.listed_blobs(pos, mut s.blobs)? } else { r.changed_blobs(pos, mut s.blobs)? }
     }
     sort_unique(mut s.blobs)
     if !s.packs.is_empty() { r.drop_packed(m, first, p.to, mut s)? }
-    for id in s.stored {
-        let .Some((at, _)) = m.store.find(id)? else { fail Broken { kind: .CorruptDerived, detail: "git object ${id.hex()} is not stored" } }
-        s.places.push(at)
-    }
     let packed: u64 = 0
     for k in s.packs { packed += k.count }
     s.count = packed + s.stored.len() + s.reused.len() + s.blobs.len() + s.tags.len() + if ranged { m.store.count_records(s.at, s.end)? } else { 0 }
@@ -231,7 +226,7 @@ pub fn Repo.send_step(r: Repo, mut s: PackSend, mut out: std.bytes.Bytes) -> boo
 }
 
 /// Adds the next objects of `s` to `pack`, or moves `s` to its next stage when its list is done.
-priv fn Repo.send_object(r: Repo, fd: std.os.Fd, mut s: PackSend, mut pack: std.bytes.Bytes) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } requires s.places.len() == s.stored.len() {
+priv fn Repo.send_object(r: Repo, fd: std.os.Fd, mut s: PackSend, mut pack: std.bytes.Bytes) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Damaged, Broken } {
     let more = match s.stage { .Packs => s.i < s.packs.len(), .Range => s.at < s.end, .Stored => s.i < s.stored.len(), .Reused => s.i < s.reused.len(), .Blobs => s.i < s.blobs.len(), .Tags => s.i < s.tags.len(), _ => false }
     if !more {
         s.i = 0
@@ -253,7 +248,7 @@ priv fn Repo.send_object(r: Repo, fd: std.os.Fd, mut s: PackSend, mut pack: std.
             s.at = next
         },
         .Stored => {
-            let (k, body) = s.objects.get_at(fd, s.places[s.i], s.stored[s.i])?
+            let (k, body) = s.objects.get_at(fd, s.stored[s.i].at, s.stored[s.i].id)?
             s.add(mut pack, k, body)
         },
         .Reused => {

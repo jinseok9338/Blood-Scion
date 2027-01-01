@@ -80,24 +80,23 @@ test "an object whose stored bytes changed is damaged, not read" {
 }
 
 /// The version after a whole record and the delta base distance the record of `id` has, as its head says.
-priv fn record_version(g: GitStore, id: bloodline.git.Oid) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let .Some((at, _)) = g.find(id)? else { return (0, 0) }
+priv fn record_version(t: GitAt) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open("/r/git.0.objects", std.sys.OpenHow.Read)?
     defer std.sys.Fs.close_quiet(move fd)
-    let head = std.sys.Fs.read_exact_at(fd, at, GIT_RECORD)?
+    let head = std.sys.Fs.read_exact_at(fd, t.at, GIT_RECORD)?
     (head[29].to_u64(), std.bytes.load_u32_le(head, 25).to_u64())
 }
 
 /// Grows `versions` versions of directory `d` of 200 files, one file changed in each, and answers
 /// the tree of `d` in each.
-priv fn grow_versions(mut g: GitStore, versions: u64) -> Vec<bloodline.git.Oid> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+priv fn grow_versions(mut g: GitStore, versions: u64) -> Vec<GitAt> needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let names = ["d/f${i}" for i in 0..200u64]
     names.sort_by { a, b => a.cmp(b) }
     let top = g.grow(.None, [git_put(p, .File, "0") for p in names])?
-    let dirs = [g.tree_of(top)?[0].id]
+    let dirs = [g.tree(top)?.dir(0)]
     for v in 1..versions {
         top = g.grow(.Some(top), [git_put("d/f${v % 200}", .File, "$v")])?
-        dirs.push(g.tree_of(top)?[0].id)
+        dirs.push(g.tree(top)?.dir(0))
     }
     dirs
 }
@@ -110,15 +109,13 @@ test "each version of a directory is a delta against the version its number less
         g.flush()?
         let (stored, whole) = (0u64, 0u64)
         for v in 0..dirs.len() {
-            let (n, back) = record_version(g, dirs[v])?
+            let (n, back) = record_version(dirs[v])?
             assert n == v % GIT_SPAN && (back == 0) == (n == 0)
-            let entries = g.tree_of(dirs[v])?
+            let entries = g.tree(dirs[v])?.entries
             let changed = entries.find { e => e.name == "f${v % 200}" }
             assert entries.len() == 200 && changed is .Some(e) && e.id == text_oid(if v == 0 { "0" } else { "$v" })
-            let (at, _) = g.find(dirs[v])? ?? (0, 0)
-            assert at >= GIT_HEAD
-            stored += (g.end_of(dirs[v])? ?? at) - at
-            whole += GIT_RECORD + (g.get(dirs[v])? ?? (bloodline.git.Kind.Tree, [])).1.len()
+            stored += g.head_at(dirs[v].at)?.2 - dirs[v].at
+            whole += GIT_RECORD + g.get_at(dirs[v])?.1.len()
         }
         assert stored * 8 < whole
     }
@@ -132,13 +129,11 @@ test "a delta record whose head names another version or a base outside the stor
             defer GitStore.close(move g)
             let dirs = grow_versions(mut g, 6)?
             g.flush()?
-            let (at, _) = g.find(dirs[5])? ?? (0, 0)
-            assert at >= GIT_HEAD
             let fd = std.sys.Fs.open("/r/git.0.objects", std.sys.OpenHow.ReadWrite)?
             defer std.sys.Fs.close_quiet(move fd)
-            let _ = std.sys.Fs.write_at(fd, at + off, bytes)?
-            let got: Option<Option<(bloodline.git.Kind, Vec<u8>)>> = try { .Some(g.get(dirs[5])?) } catch { Broken { kind: .CorruptDerived, .. } => .None, _ => ? }
-            assert got.is_none() && g.get(dirs[4])?.is_some()
+            let _ = std.sys.Fs.write_at(fd, dirs[5].at + off, bytes)?
+            let got: Option<(bloodline.git.Kind, Vec<u8>)> = try { .Some(g.get_at(dirs[5])?) } catch { Broken { kind: .CorruptDerived, .. } => .None, _ => ? }
+            assert got.is_none() && g.get_at(dirs[4])?.1.len() > 0
         }
     }
 }

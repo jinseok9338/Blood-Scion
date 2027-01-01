@@ -8,8 +8,20 @@ priv fn mirror_agrees(r: Repo, mut m: GitMirror) -> bool needs { std.sys.Fs, Blo
     if m.len() > n || m.len() > 4 || mirrored(m)? != STEP_COMMITS[0..m.len()].to_vec() { return false }
     m.advance(r, r.shown())?
     if m.len() != n || n > 4 || mirrored(m)? != STEP_COMMITS[0..n].to_vec() { return false }
-    for p in 1..n + 1 { if m.position(m.commit(p)?)? != .Some(p) { return false } }
+    for p in 1..n + 1 {
+        if m.position(m.commit(p)?)? != .Some(p) { return false }
+        let _ = trees_through(m, m.top(p)?)?
+    }
     true
+}
+
+/// How many trees tree `t` holds, itself included, each read through the place its parent's
+/// record keeps: a place that leads to another tree is damage.
+priv fn trees_through(m: GitMirror, t: GitAt) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let tree = m.store.tree(t)?
+    let n: u64 = 1
+    for i in 0..tree.entries.len() { if tree.entries[i].mode == .Dir { n += trees_through(m, tree.dir(i))? } }
+    n
 }
 
 /// Lands the steps and mirrors them, a checkpoint every `every` positions, the id table ordered once
@@ -160,7 +172,9 @@ priv layer DeltaSweep(want: Vec<str>): std.sim.CutSweepTarget needs { Squeeze, s
             let n = r.shown().upto().main
             if m.len() > n || mirrored(m)? != want[0..m.len()].to_vec() { return false }
             m.advance(r, r.shown())?
-            mirrored(m)? == want[0..n].to_vec()
+            if mirrored(m)? != want[0..n].to_vec() { return false }
+            for p in 1..n + 1 { let _ = trees_through(m, m.top(p)?)? }
+            true
         } catch {
             Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => false,
             _ => ?,

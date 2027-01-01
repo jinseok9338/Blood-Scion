@@ -1,5 +1,6 @@
 /// Reading the mirror's records: a record holds its object whole, or as a git delta against a
-/// record before it ([[GIT_SPAN]]), and reads rebuild it.
+/// record before it ([[GIT_SPAN]]), and reads rebuild it. A tree's record keeps, after its git
+/// body, where the record of each of its directories' trees starts, so trees are read by place.
 namespace bloodline
 
 /// Versions of a directory a whole record starts: version `n` after it, for `n` below this, is
@@ -12,17 +13,78 @@ pub const GIT_CHAIN: u64 = 6
 priv const SCAN_CHUNK: u64 = 1_048_576
 
 /// A record on the way from a whole record to a tree: where it starts, its version after the
-/// whole one, and the body it rebuilds.
+/// whole one, and what it rebuilds: the git body, then the places of its `dirs` directories.
 pub struct GitLink {
     pub at: u64
     pub n: u64
+    pub dirs: u64
     pub body: Vec<u8>
 }
 
-/// A tree as a base for its directory's next version: the records from the whole one it is
-/// rebuilt from to its own, last.
+/// A tree as a base for its directory's next version: its id and the records from the whole one
+/// it is rebuilt from to its own, last.
 pub struct GitBase {
+    pub id: bloodline.git.Oid
     pub links: Vec<GitLink>
+}
+
+/// An object the mirror stores, a tree or a commit, and where its record starts.
+@derive(Copy, Eq, Show)
+pub struct GitAt {
+    pub id: bloodline.git.Oid
+    pub at: u64
+}
+
+/// A tree's entries in git's order, and for each directory among them where its tree's record
+/// starts; 0 for every other entry.
+pub struct GitTree {
+    pub entries: Vec<bloodline.git.Entry>
+    pub places: Vec<u64>
+}
+
+/// The tree of directory entry `i` of `t`.
+pub fn GitTree.dir(t: GitTree, i: u64) -> GitAt requires i < t.entries.len() && i < t.places.len() && t.entries[i].mode == .Dir {
+    GitAt { id: t.entries[i].id, at: t.places[i] }
+}
+
+/// Whether `places` name, for each of `entries` that is a directory and for no other, a record
+/// that starts after the store's head and before `at`, the record that names them.
+pub fn places_fit(entries: [bloodline.git.Entry], places: [u64], at: u64) -> bool {
+    if places.len() != entries.len() { return false }
+    for i in 0..entries.len() {
+        let dir = entries[i].mode == .Dir
+        if dir != (places[i] != 0) || (dir && (places[i] < GIT_HEAD || places[i] >= at)) { return false }
+    }
+    true
+}
+
+/// Whether `t` starts in a store that ends at `end`.
+pub fn GitAt.within(t: GitAt, end: u64) -> bool { t.at >= GIT_HEAD && t.at < end }
+
+/// Whether tree `t`, when there is one, starts in a store that ends at `end`.
+pub fn starts_within(t: Option<GitAt>, end: u64) -> bool {
+    match t {
+        .Some(x) => x.within(end),
+        .None => true,
+    }
+}
+
+/// The tree a record at `at` rebuilds as `full` with `dirs` places after its git body; none when
+/// they do not make one whose places fit ([[places_fit]]).
+priv fn split_tree(full: [u8], dirs: u64, at: u64) -> Option<GitTree> {
+    if full.len() < 8 * dirs { return .None }
+    let body = full.len() - 8 * dirs
+    let entries = bloodline.git.entries(full[0..body]) ?? return .None
+    let places: Vec<u64> = Vec.with_capacity(entries.len())
+    let d: u64 = 0
+    for i in 0..entries.len() {
+        if entries[i].mode != .Dir { places.push(0); continue }
+        if d == dirs { return .None }
+        places.push(std.bytes.load_u64_le(full, body + 8 * d))
+        d += 1
+    }
+    if d != dirs || !places_fit(entries, places, at) { return .None }
+    .Some(GitTree { entries, places })
 }
 
 /// The version a record of version `n` is a delta against.
@@ -32,19 +94,21 @@ pub fn git_skip_base(n: u64) -> u64 requires n >= 1 ensures { b => b < n } { n &
 /// one to its own: each base starts before the record it is a base of and has the version
 /// [[git_skip_base]] names, so a damaged file cannot make a read loop.
 priv fn rebuild(fd: std.os.Fd, tail: [u8], flushed: u64, at: u64) -> (bloodline.git.Kind, Vec<GitLink>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => !r.1.is_empty() && r.1.len() <= GIT_CHAIN + 1 } {
-    let (ats, ns): (Vec<u64>, Vec<u64>) = ([], [])
+    let (ats, ns, ds): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
     let stored: Vec<Vec<u8>> = []
     let here = at
     let kind: bloodline.git.Kind = .Tree
     loop {
         let head = read_part(fd, tail, flushed, here, GIT_RECORD)?
         let .Some(k) = git_kind(head[20]) else { fail Broken { kind: .CorruptDerived, at: here, detail: "git object kind" } }
-        let (back, n) = (std.bytes.load_u32_le(head, 25).to_u64(), head[29].to_u64())
+        let (back, n, dirs) = (std.bytes.load_u32_le(head, 25).to_u64(), head[29].to_u64(), std.bytes.load_u32_le(head, 30).to_u64())
         if ats.is_empty() { kind = k }
+        if k != .Tree && dirs != 0 { fail Broken { kind: .CorruptDerived, at: here, detail: "git object kind" } }
         let follows = if ns.is_empty() { n < GIT_SPAN } else { ns[ns.len() - 1] >= 1 && n == git_skip_base(ns[ns.len() - 1]) }
         if k != kind || !follows || (back == 0) != (n == 0) || back > here - GIT_HEAD { fail Broken { kind: .CorruptDerived, at: here, detail: "a git object's delta chain" } }
         ats.push(here)
         ns.push(n)
+        ds.push(dirs)
         stored.push(read_part(fd, tail, flushed, here + GIT_RECORD, std.bytes.load_u32_le(head, 21).to_u64())?)
         if back == 0 { break }
         here -= back
@@ -55,7 +119,7 @@ priv fn rebuild(fd: std.os.Fd, tail: [u8], flushed: u64, at: u64) -> (bloodline.
         i -= 1
         let body = std.mem.replace(mut stored[i], [])
         if !links.is_empty() { body = bloodline.git.apply_delta(links[links.len() - 1].body, body) ?? fail Broken { kind: .CorruptDerived, at: ats[i], detail: "a git object's delta" } }
-        links.push(GitLink { at: ats[i], n: ns[i], body })
+        links.push(GitLink { at: ats[i], n: ns[i], dirs: ds[i], body })
     }
     (kind, links)
 }
@@ -69,13 +133,20 @@ priv fn read_part(fd: std.os.Fd, tail: [u8], flushed: u64, at: u64, n: u64) -> V
     out
 }
 
-/// The kind and body of the record at `at` in `fd`, whose bytes from `flushed` on are `tail`,
+/// The kind and git body of the record at `at` in `fd`, whose bytes from `flushed` on are `tail`,
 /// which must be object `id`.
 priv fn record_at(fd: std.os.Fd, tail: [u8], flushed: u64, at: u64, id: bloodline.git.Oid) -> (bloodline.git.Kind, Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let (k, links) = rebuild(fd, tail, flushed, at)?
-    let body = std.mem.replace(mut links[links.len() - 1].body, [])
+    let last = std.mem.replace(mut links[links.len() - 1], GitLink { at, n: 0, dirs: 0, body: [] })
+    if last.body.len() < 8 * last.dirs { fail Broken { kind: .CorruptDerived, at, detail: "git object ${id.hex()}" } }
+    let body = last.body[0..last.body.len() - 8 * last.dirs].to_vec()
     if bloodline.git.Oid.of(k, body) != id { fail Broken { kind: .CorruptDerived, at, detail: "git object ${id.hex()}" } }
     (k, body)
+}
+
+/// The kind and git body of object `o`; a record there that is not that object is damaged.
+pub fn GitStore.get_at(g: GitStore, o: GitAt) -> (bloodline.git.Kind, Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires o.at >= GIT_HEAD && o.at < g.end() {
+    record_at(g.fd, g.tail, g.flushed, o.at, o.id)?
 }
 
 /// The kind and body of object `id`, checked against its id; `.None` when the store lacks it.
@@ -84,12 +155,21 @@ pub fn GitStore.get(g: GitStore, id: bloodline.git.Oid) -> Option<(bloodline.git
     .Some(record_at(g.fd, g.tail, g.flushed, at, id)?)
 }
 
-/// Tree `id` as a base for its directory's next version; a stored object that is not a tree is damaged.
-pub fn GitStore.base(g: GitStore, id: bloodline.git.Oid) -> GitBase needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { b => !b.links.is_empty() } {
-    let .Some((at, _)) = g.find(id)? else { fail Broken { kind: .CorruptDerived, detail: "git tree ${id.hex()} is not stored" } }
-    let (k, links) = rebuild(g.fd, g.tail, g.flushed, at)?
-    if k != .Tree || bloodline.git.Oid.of(k, links[links.len() - 1].body) != id { fail Broken { kind: .CorruptDerived, at, detail: "git tree ${id.hex()}" } }
-    GitBase { links }
+/// Tree `t`, and it as a base for its directory's next version; a record there that is not that
+/// tree is damaged.
+pub fn GitStore.base(g: GitStore, t: GitAt) -> (GitTree, GitBase) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires t.at >= GIT_HEAD && t.at < g.end() ensures { b => !b.1.links.is_empty() && places_fit(b.0.entries, b.0.places, t.at) } {
+    let (k, links) = rebuild(g.fd, g.tail, g.flushed, t.at)?
+    let i = links.len() - 1
+    let tree: Option<GitTree> = if k == .Tree { split_tree(links[i].body, links[i].dirs, t.at) } else { .None }
+    let .Some(read) = tree else { fail Broken { kind: .CorruptDerived, at: t.at, detail: "git tree ${t.id.hex()}" } }
+    if bloodline.git.Oid.of(.Tree, links[i].body[0..links[i].body.len() - 8 * links[i].dirs]) != t.id { fail Broken { kind: .CorruptDerived, at: t.at, detail: "git tree ${t.id.hex()}" } }
+    (read, GitBase { id: t.id, links })
+}
+
+/// The entries of tree `t` and the places of its directories' trees; a record there that is not
+/// that tree is damaged.
+pub fn GitStore.tree(g: GitStore, t: GitAt) -> GitTree needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires t.at >= GIT_HEAD && t.at < g.end() ensures { r => places_fit(r.entries, r.places, t.at) } {
+    g.base(t)?.0
 }
 
 /// The records of a [[GitStore]] before the end it had when this was taken. A record never changes

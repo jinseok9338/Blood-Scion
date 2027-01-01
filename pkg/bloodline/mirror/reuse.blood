@@ -173,13 +173,17 @@ pub fn StoredPack.holds(p: StoredPack, id: bloodline.git.Oid) -> bool needs { st
 
 /// The git id of the file or symlink at `path` in main position `pos`'s tree, if there is one.
 pub fn GitMirror.blob_at(m: GitMirror, pos: u64, path: str) -> Option<bloodline.git.Oid> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires pos >= 1 && pos <= m.len() {
-    let tree = m.tree(pos)?
+    let at = m.top(pos)?
     let names = path.split("/")
     for i in 0..names.len() {
-        let .Some(e) = m.store.tree_of(tree)?.find { e => e.name == names[i] } else { return .None }
+        let tree = m.store.tree(at)?
+        let k: u64 = 0
+        while k < tree.entries.len() && tree.entries[k].name != names[i] { k += 1 }
+        if k == tree.entries.len() { return .None }
+        let e = tree.entries[k]
         if i + 1 == names.len() { return if e.mode == .Dir || e.mode == .Gitlink { .None } else { .Some(e.id) } }
         if e.mode != .Dir { return .None }
-        tree = e.id
+        at = tree.dir(k)
     }
     .None
 }

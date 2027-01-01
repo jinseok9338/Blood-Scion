@@ -102,7 +102,7 @@ test "a checkpoint orders the id table only once the records are the lag past it
             defer GitMirror.close(move m)
             assert m.len() == 4 && m.store.end() == end && m.store.named() == (if lost { (GIT_HEAD, 0) } else { (end, 4) })
             assert mirrored(m)? == STEP_COMMITS.to_vec()
-            for p in 1..5u64 { assert m.position(m.commit(p)?)? == .Some(p) && m.store.get(m.tree(p)?)?.is_some() }
+            for p in 1..5u64 { assert m.position(m.commit(p)?)? == .Some(p) && m.store.get_at(m.top(p)?)?.0 == .Tree }
         }
     }
 }

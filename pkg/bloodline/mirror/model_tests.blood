@@ -9,11 +9,12 @@ priv struct MirrorState {
 }
 
 @derive(Copy, Eq, Show)
-priv enum MirrorAct { Land, Reopen, Cut, Rebuild, LoseTable }
+priv enum MirrorAct { Land, Reopen, Cut, Rebuild, LoseTable, Older }
 
 /// Landing the next of [[land_step]]'s four, reopening, a power cut after the last acknowledged
-/// write, dropping every mirror file, and dropping only the id table. Only a landing changes what main holds, and nothing
-/// changes any position's commit.
+/// write, dropping every mirror file, dropping only the id table, and an object file an older
+/// version of the mirror wrote. Only a landing changes what main holds, and nothing changes any
+/// position's commit or the trees read through the places its records keep.
 @derive(Copy)
 priv struct MirrorModel {}
 
@@ -25,6 +26,7 @@ impl verify.Model<MirrorState, MirrorAct> for MirrorModel {
         out.push(MirrorAct.Cut)
         out.push(MirrorAct.Rebuild)
         out.push(MirrorAct.LoseTable)
+        out.push(MirrorAct.Older)
     }
     fn step(_m: Self, s: MirrorState, a: MirrorAct) -> Option<MirrorState> {
         .Some(MirrorState { main: if a == MirrorAct.Land { s.main + 1 } else { s.main }, agrees: true })
@@ -51,6 +53,7 @@ priv fn mirror_follows(acts: [MirrorAct], lag: u64)
             for name in ["objects", "ids", "main", "check"] { std.sys.Fs.remove("/r/git.0.$name")? }
         }
         if at > 0 && acts[at - 1] == MirrorAct.LoseTable { std.sys.Fs.remove("/r/git.0.ids")? }
+        if at > 0 && acts[at - 1] == MirrorAct.Older { as_format(2)? }
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r, 2, lag)?
@@ -88,7 +91,7 @@ test "every main position keeps exactly one commit, its own, after every act fro
     }
 }
 
-test "long random runs of landings, reopens, power cuts, rebuilds and lost id tables keep every position's one commit" (seed: u64, mut t: std.Tape) {
+test "long random runs of landings, reopens, power cuts, rebuilds, lost id tables and older object files keep every position's one commit" (seed: u64, mut t: std.Tape) {
     let s = MirrorState { main: 0, agrees: true }
     let acts: Vec<MirrorAct> = []
     for _ in 0..16 {
@@ -100,4 +103,14 @@ test "long random runs of landings, reopens, power cuts, rebuilds and lost id ta
     }
     let lag = if t.pick(2) == 0 { 1 } else { GIT_TABLE_LAG }
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { mirror_follows(acts, lag)? }
+}
+
+/// Writes version `v` into the head of the object file, as a mirror of that version left it.
+priv fn as_format(v: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("/r/git.0.objects")? { return }
+    let fd = std.sys.Fs.open("/r/git.0.objects", std.sys.OpenHow.ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(v)
+    let _ = std.sys.Fs.write_at(fd, 8, b.view_of())?
 }

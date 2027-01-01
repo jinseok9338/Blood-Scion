@@ -86,3 +86,28 @@ test "is_lower_hex holds for a digit or a to f and for no other byte, at every p
     assert wrong == []
     assert is_lower_hex("")
 }
+
+priv fn tree_entry(name: str, mode: bloodline.git.Mode) -> bloodline.git.Entry { bloodline.git.Entry { mode, name: name.clone(), id: bloodline.git.Oid.of(.Blob, std.bytes.of_str(name)) } }
+
+test "places_fit holds only for one place per entry, inside the store and before the record, and only for directories" {
+    let entries = [tree_entry("a", .Dir), tree_entry("b", .File), tree_entry("c", .Dir)]
+    let cases: Vec<(Vec<u64>, u64, bool)> = [
+        ([GIT_HEAD, 0, 100], 101, true),
+        ([GIT_HEAD, 0, 100], 100, false),
+        ([GIT_HEAD - 1, 0, 100], 101, false),
+        ([GIT_HEAD, 7, 100], 101, false),
+        ([0, 0, 100], 101, false),
+        ([GIT_HEAD, 0], 101, false),
+        ([GIT_HEAD, 0, 100, 50], 101, false),
+    ]
+    for (places, at, want) in cases { assert places_fit(entries, places, at) == want }
+    assert places_fit([], [], GIT_HEAD)
+}
+
+test "places_before and starts_within hold only for places inside the store" {
+    let cases: Vec<(Vec<u64>, u64, bool)> = [([], GIT_HEAD, true), ([GIT_HEAD, 90], 91, true), ([GIT_HEAD - 1], 91, false), ([91], 91, false), ([GIT_HEAD, 200], 91, false)]
+    for (places, end, want) in cases { assert places_before(places, end) == want }
+    let tree = bloodline.git.Oid.of(.Tree, [])
+    let within: Vec<(Option<GitAt>, u64, bool)> = [(.None, GIT_HEAD, true), (.Some(GitAt { id: tree, at: GIT_HEAD }), GIT_HEAD + 1, true), (.Some(GitAt { id: tree, at: GIT_HEAD }), GIT_HEAD, false), (.Some(GitAt { id: tree, at: GIT_HEAD - 1 }), 99, false)]
+    for (t, end, want) in within { assert starts_within(t, end) == want }
+}

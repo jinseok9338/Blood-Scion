@@ -6,15 +6,17 @@ priv fn reaches(m: GitMirror, pos: u64) -> Set<str> needs { std.sys.Fs } fails {
     let out: Set<str> = Set.new()
     for p in 1..pos + 1 {
         let _ = out.insert(m.commit(p)?.hex())
-        tree_reaches(m, m.tree(p)?, mut out)?
+        tree_reaches(m, m.top(p)?, mut out)?
     }
     out
 }
 
-priv fn tree_reaches(m: GitMirror, id: bloodline.git.Oid, mut out: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    if !out.insert(id.hex()) { return }
-    for e in m.store.tree_of(id)? {
-        if e.mode == .Dir { tree_reaches(m, e.id, mut out)? } else if e.mode != .Gitlink { let _ = out.insert(e.id.hex()) }
+priv fn tree_reaches(m: GitMirror, t: GitAt, mut out: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires t.within(m.store.end()) {
+    if !out.insert(t.id.hex()) { return }
+    let tree = m.store.tree(t)?
+    for i in 0..tree.entries.len() {
+        let e = tree.entries[i]
+        if e.mode == .Dir { tree_reaches(m, tree.dir(i), mut out)? } else if e.mode != .Gitlink { let _ = out.insert(e.id.hex()) }
     }
 }
 
