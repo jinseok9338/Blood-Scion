@@ -17,6 +17,8 @@ pub fn Directory.holds(x: Directory, e: Enrollment, key: str) -> bool {
         Enrollment.Grant { to, org, repo, role } => x.granted(to, org, repo) is .Some(g) && g.role == role,
         Enrollment.Revoke { to, org, repo } => x.granted(to, org, repo) is .None,
         Enrollment.Drop { org, repo } => x.given_on(org, repo).is_empty(),
+        Enrollment.Agent { name, owner, display, lands_per_hour, bytes_per_day } => x.user(name) is .Some(u) && u.display == display && u.agency == .Some(Agency { owner: owner.clone(), lands_per_hour, bytes_per_day }),
+        Enrollment.Limits { name, lands_per_hour, bytes_per_day } => x.user(name) is .Some(u) && u.agency is .Some(a) && a.lands_per_hour == lands_per_hour && a.bytes_per_day == bytes_per_day,
         Enrollment.Issue { id, hash, user, expires, scopes } | Enrollment.Reissue { id, hash, user, expires, scopes, .. } => x.tokens.get_view(id) is .Some(h) && h.hash == hash && h.issued.user == user && h.issued.expires == expires && h.issued.scopes == scopes,
         Enrollment.Withdraw { id, .. } => x.token(id) is .Some(t) && t.withdrawn is .Some(_),
     }
@@ -49,6 +51,18 @@ pub fn Directory.check(x: Directory, e: Enrollment) fails { Invalid, Missing } {
             check_who(x, who)?
         },
         Enrollment.Grant { to, org, repo, .. } | Enrollment.Revoke { to, org, repo } => check_grantee(x, to, org, repo)?,
+        Enrollment.Agent { name, owner, display, lands_per_hour, bytes_per_day } => {
+            check_part(name)?
+            check_display(display)?
+            check_limits(lands_per_hour, bytes_per_day)?
+            check_who(x, Principal.User { name: owner.clone() })?
+            if x.is_agent(owner) { fail Invalid { kind: .BadAgent, paths: [owner.clone()] } }
+        },
+        Enrollment.Limits { name, lands_per_hour, bytes_per_day } => {
+            check_limits(lands_per_hour, bytes_per_day)?
+            check_who(x, Principal.User { name: name.clone() })?
+            if !x.is_agent(name) { fail Invalid { kind: .BadAgent, paths: [name.clone()] } }
+        },
         Enrollment.Drop { org, repo } => {
             check_part(org)?
             if !bloodline.hosts.is_part(repo) { fail Invalid { kind: .BadRepoName, paths: [repo.clone()] } }
@@ -129,7 +143,12 @@ pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> e
             if e is Enrollment.Reissue { replaces, .. } && x.token(replaces) is .Some(old) && old.withdrawn is .Some(_) { return .Some(NameConflict { kind: .TokenReplaced, name: replaces.clone() }) }
             .None
         },
-        Enrollment.Leave { .. } | Enrollment.Disable { .. } | Enrollment.Revoke { .. } | Enrollment.Drop { .. } | Enrollment.Withdraw { .. } => .None,
+        Enrollment.Agent { name, owner, .. } => {
+            if x.user(name) is .Some(_) || x.org(name) is .Some(_) { return .Some(NameConflict { kind: .PrincipalTaken, name: name.clone() }) }
+            if x.is_disabled(Principal.User { name: owner.clone() }) { return .Some(NameConflict { kind: .PrincipalDisabled, name: owner.clone() }) }
+            .None
+        },
+        Enrollment.Leave { .. } | Enrollment.Disable { .. } | Enrollment.Revoke { .. } | Enrollment.Drop { .. } | Enrollment.Withdraw { .. } | Enrollment.Limits { .. } => .None,
     }
 }
 
@@ -164,6 +183,8 @@ priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provena
         Enrollment.Grant { to, org, repo, role } => x.grants.insert(grant_key(to, org, repo), Granted { to: to.clone(), org: org.clone(), repo: repo.clone(), role, made }),
         Enrollment.Revoke { to, org, repo } => { let _ = x.grants.remove(grant_key(to, org, repo)) },
         Enrollment.Drop { org, repo } => { for g in x.given_on(org, repo) { let _ = x.grants.remove(grant_key(g.to, org, repo)) } },
+        Enrollment.Agent { name, owner, display, lands_per_hour, bytes_per_day } => x.users.insert(name.clone(), User { name: name.clone(), display: display.clone(), made: made.clone(), agency: .Some(Agency { owner: owner.clone(), lands_per_hour, bytes_per_day }) }),
+        Enrollment.Limits { name, lands_per_hour, bytes_per_day } => { if x.user(name) is .Some(u) && u.agency is .Some(a) { x.users.insert(name.clone(), User { agency: .Some(Agency { lands_per_hour, bytes_per_day, ..a }), ..u }) } },
         Enrollment.Issue { id, hash, user, expires, scopes } | Enrollment.Reissue { id, hash, user, expires, scopes, .. } => {
             if e is Enrollment.Reissue { replaces, .. } && x.tokens.get_cloned(replaces) is .Some(old) { x.tokens.insert(replaces.clone(), Minted { issued: Issued { withdrawn: .Some(Disabled { by: by.clone(), why: "reissued: its answer was lost", at }), ..old.issued }, hash: old.hash }) }
             x.tokens.insert(id.clone(), Minted { issued: Issued { id: id.clone(), user: user.clone(), expires, scopes: scopes.clone(), made: made.clone() }, hash: hash.clone() })
