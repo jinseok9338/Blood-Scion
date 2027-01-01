@@ -1,0 +1,47 @@
+namespace bloodline.server
+
+test "a start records the org of every repository it keeps once, and a new repository's org is made first, naming who made it" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let (lock, _) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        bloodline.create_repo(lock.hosting(), bloodline.RepoName.of("acme", "web")?)?
+        let root = bloodline.Provenance { actor: "root" }
+        provide { Repos.On(lock.hosting(), [bloodline.RepoName.of("acme", "web")?, bloodline.RepoName.first()]) } {
+            assert [o.name.clone() for o in Repos.directory().orgs()] == ["acme", "default"]
+            assert Repos.directory().org("acme") is .Some(o) && o.made.by == .None
+            Repos.make(bloodline.RepoName.of("beta", "x")?, .Some(root.clone()))?
+            Repos.make(bloodline.RepoName.of("beta", "y")?, .None)?
+            assert Repos.directory().org("beta") is .Some(o) && o.made.by == .Some(root.clone())
+            assert Repos.directory().records().len() == 3
+        }
+        let names: Vec<bloodline.RepoName> = [bloodline.RepoName.of("acme", "web")?, bloodline.RepoName.of("beta", "x")?, bloodline.RepoName.of("beta", "y")?, bloodline.RepoName.first()]
+        provide { Repos.On(lock.hosting(), names) } {
+            assert [o.name.clone() for o in Repos.directory().orgs()] == ["acme", "beta", "default"]
+            assert Repos.directory().records().len() == 3
+        }
+    }
+}
+
+test "a disabled org, or a user's name as the org, takes no new repository, and a start records no org under a user's name" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+        let (lock, _) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        {
+            let d = bloodline.Repo.open(bloodline.directory_dir("/s"))?
+            defer bloodline.Repo.close(move d)
+            for e in [bloodline.Enrollment.Org { name: "acme", display: "" }, bloodline.Enrollment.Disable { who: bloodline.Principal.Org { name: "acme" }, why: "closed" }, bloodline.Enrollment.User { name: "ada", display: "" }] { d.enroll(e, .None)? }
+        }
+        bloodline.create_repo(lock.hosting(), bloodline.RepoName.of("ada", "old")?)?
+        provide { Repos.On(lock.hosting(), [bloodline.RepoName.of("ada", "old")?, bloodline.RepoName.first()]), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            assert Repos.directory().org("ada") is .None
+            for org in ["acme", "ada"] {
+                let n = bloodline.RepoName { org: org.clone(), name: "web" }
+                let refused = http.call(.Post, "/repos", "", std.json.encode(n))
+                assert refused.status == 409 && (std.bytes.to_str(refused.body.as_bytes()) ?? "").contains(n.org)
+                assert !std.sys.Fs.exists(bloodline.repo_dir("/s", n))?
+            }
+            assert [n.text() for n in Repos.names()] == ["ada/old", "default/main"]
+            assert Repos.directory().records().len() == 4
+        }
+    }
+}

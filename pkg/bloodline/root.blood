@@ -34,6 +34,9 @@ pub fn RepoName.first() -> RepoName { RepoName { org: bloodline.hosts.FIRST_ORG,
 /// Where repository `n` of the root `root` lives.
 pub fn repo_dir(root: str, n: RepoName) -> str { std.path.join(std.path.join(std.path.join(root, bloodline.hosts.REPOS), n.org), n.name) }
 
+/// Where the root `root` keeps its directory of users, orgs and teams.
+pub fn directory_dir(root: str) -> str { std.path.join(root, bloodline.hosts.DIRECTORY) }
+
 /// The mark that `n` is deleted, written before its directory goes.
 priv fn tombstone(root: str, n: RepoName) -> str { std.path.join(std.path.join(std.path.join(root, bloodline.hosts.DELETING), n.org), n.name) }
 
@@ -45,7 +48,8 @@ priv fn init_repo(dir: str) needs { std.sys.Fs, std.sys.Random } fails { std.sys
 
 /// Locks the server root `root`, made if needed, and readies it: a stage-1 repository in it moves
 /// into `default/main` ([[migrate]]), a new root gets `default/main`, repositories marked deleted
-/// go, and what cuts left in `staging/` and `trash/` is removed. Answers the lock and the
+/// go, what cuts left in `staging/` and `trash/` is removed, and a root without a `directory/`
+/// gets one, built in `staging/` and renamed into place. Answers the lock and the
 /// repositories, sorted by name.
 pub fn open_root(root: str) -> (bloodline.hosts.RootLock, Vec<RepoName>) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
     let lock = bloodline.hosts.RootLock.take(root)?
@@ -60,6 +64,10 @@ pub fn open_root(root: str) -> (bloodline.hosts.RootLock, Vec<RepoName>) needs {
         h.found()?
     }
     for n in names_in(std.path.join(root, bloodline.hosts.DELETING))? { bury_repo(h, n)? }
+    if !std.sys.Fs.exists(directory_dir(root))? {
+        init_repo(std.path.join(std.path.join(root, bloodline.hosts.STAGING), bloodline.hosts.DIRECTORY))?
+        h.found_directory()?
+    }
     (lock, names_in(repos)?)
 }
 

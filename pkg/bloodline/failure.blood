@@ -43,7 +43,7 @@ pub fn NameConflict.problem(e: NameConflict) -> Problem {
         .RepoExists => "a repository of this name exists",
         .RepoDeleting => "a repository of this name is being deleted: try again once requests using it have ended",
         .PrincipalTaken => "a user or org of this name exists, or a team of this name in its org, made otherwise; a disabled one keeps its name",
-        .PrincipalDisabled => "this user, org or team is disabled: it takes no new members or teams",
+        .PrincipalDisabled => "this user, org or team is disabled: it takes no new members, teams or repositories",
     }
     Problem { error: "taken", why, paths: [e.name.clone()] }
 }

@@ -15,6 +15,8 @@ pub const TRASH: str = "trash"
 pub const DELETING: str = "deleting"
 /// Stands in the root while a stage-1 repository there moves into [[FIRST_ORG]]/[[FIRST_NAME]].
 pub const MIGRATING: str = "migrating"
+/// The server's users, orgs and teams: a repository of its own, holding no files, made at the first start.
+pub const DIRECTORY: str = "directory"
 /// The name of the first repository: a new root's, or a stage-1 root's single one.
 pub const FIRST_ORG: str = "default"
 pub const FIRST_NAME: str = "main"
@@ -36,7 +38,7 @@ pub fn is_part(s: str) -> bool {
 
 /// Whether `entry` of a root is the server's own, not a file of a stage-1 repository.
 pub fn is_reserved(entry: str) -> bool {
-    entry == LOCK_FILE || entry == REPOS || entry == STAGING || entry == TRASH || entry == DELETING || entry == MIGRATING
+    entry == LOCK_FILE || entry == REPOS || entry == STAGING || entry == TRASH || entry == DELETING || entry == MIGRATING || entry == DIRECTORY
 }
 
 /// The lock on a server root, from [[RootLock.take]] until [[RootLock.release]].
@@ -99,6 +101,13 @@ pub fn Hosting.publish(h: Hosting, org: str, name: str) needs { std.sys.Fs } fai
 /// repositories and its first one at once: a cut before the rename leaves the root new.
 pub fn Hosting.found(h: Hosting) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.rename(std.path.join(std.path.join(h.root, STAGING), REPOS), std.path.join(h.root, REPOS))?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(h.root))?
+}
+
+/// Moves `staging/directory`, a whole repository, to [[DIRECTORY]]: a cut before the rename
+/// leaves the root without one, and the next start makes it again.
+pub fn Hosting.found_directory(h: Hosting) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.rename(std.path.join(std.path.join(h.root, STAGING), DIRECTORY), std.path.join(h.root, DIRECTORY))?
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(h.root))?
 }
 

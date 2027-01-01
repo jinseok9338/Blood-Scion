@@ -13,23 +13,64 @@ pub shareable service Repos {
     fn find(n: bloodline.RepoName) -> Option<std.sync.Shared<Served>>
     /// The names, sorted.
     fn names() -> Vec<bloodline.RepoName>
-    /// Makes repository `n` and serves it.
-    fn make(n: bloodline.RepoName) fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict }
+    /// Makes repository `n` and serves it. Its org's record comes first, written by `by`, when no
+    /// org or user has that name; a disabled org, or a user of that name, takes none (409).
+    fn make(n: bloodline.RepoName, by: Option<bloodline.Provenance>) fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict }
     /// Stops serving repository `n` and marks it deleted; the last request holding it removes it.
     fn delete(n: bloodline.RepoName) fails { std.sys.IoError, bloodline.Missing }
+    /// The root's users, orgs and teams, as reads see its directory's log.
+    fn directory() -> bloodline.Directory
 }
 
-/// The repositories `names` of the root `h` holds, opened at once. Makes and deletes go one at a
-/// time, under `admin`; lookups take only the list's lock.
+/// The repositories `names` of the root `h` holds, opened at once, and its directory, whose log is
+/// always on the local disk, with a record for every org of `names` that no user or org has the
+/// name of. Makes and deletes go one at a time, under `admin`; lookups take only the list's lock.
 pub layer Repos.On(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>): Repos needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+    let people: bloodline.Repo = open_directory(h, names)?
+    defer bloodline.Repo.close(move people)
     let kept: Mutex<Vec<Kept>> = open_kept(h, names)?
     defer close_kept(move kept)
     let admin: Mutex<u64> = Mutex.new(0)
 
     fn find(n: bloodline.RepoName) -> Option<std.sync.Shared<Served>> { find_kept(kept, n) }
     fn names() -> Vec<bloodline.RepoName> { kept_names(kept) }
-    fn make(n: bloodline.RepoName) fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict } { make_kept(h, kept, admin, n)? }
+    fn make(n: bloodline.RepoName, by: Option<bloodline.Provenance>) fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict } { make_kept(h, people, kept, admin, n, by)? }
     fn delete(n: bloodline.RepoName) fails { std.sys.IoError, bloodline.Missing } { delete_kept(h, kept, admin, n)? }
+    fn directory() -> bloodline.Directory { people.directory() }
+}
+
+/// Opens the directory of the root `h`, under no log store, and records every org of `names` that
+/// no user or org has the name of.
+priv fn open_directory(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>) -> bloodline.Repo needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+    provide { bloodline.LogStore.None } {
+        let d = bloodline.Repo.open(bloodline.directory_dir(h.root()))?
+        errdefer bloodline.Repo.close(move d)
+        for n in names {
+            let x = d.directory()
+            if x.org(n.org) is .None && x.user(n.org) is .None { let _ = record_org(d, n.org, .None)? }
+        }
+        d
+    }
+}
+
+/// Makes the record of org `org`, which no user or org has the name of, written by `by`: the
+/// directory takes it, so only the disk can fail it.
+priv fn record_org(d: bloodline.Repo, org: str, by: Option<bloodline.Provenance>) -> bool needs { std.sys.Fs } fails { std.sys.IoError, bloodline.Broken } requires bloodline.hosts.is_part(org) ensures { ok => ok } {
+    provide { bloodline.LogStore.None } {
+        try { d.enroll(bloodline.Enrollment.Org { name: org.clone(), display: "" }, by)?; true } catch { bloodline.Invalid { .. } | bloodline.Missing { .. } | bloodline.NameConflict { .. } => false, _ => ? }
+    }
+}
+
+/// Readies org `org` to take a new repository, made by `by`: its record is made when no user or
+/// org has the name. A disabled org, or a user of that name, is refused.
+priv fn owner_ready(d: bloodline.Repo, org: str, by: Option<bloodline.Provenance>) needs { std.sys.Fs } fails { std.sys.IoError, bloodline.Broken, bloodline.NameConflict } requires bloodline.hosts.is_part(org) {
+    let x = d.directory()
+    if x.org(org) is .Some(o) {
+        if o.disabled is .Some(_) { fail bloodline.NameConflict { kind: .PrincipalDisabled, name: org.clone() } }
+        return
+    }
+    if x.user(org) is .Some(_) { fail bloodline.NameConflict { kind: .PrincipalTaken, name: org.clone() } }
+    let _ = record_org(d, org, by)?
 }
 
 priv fn open_kept(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>) -> Mutex<Vec<Kept>> needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
@@ -72,8 +113,9 @@ priv fn kept_names(kept: Mutex<Vec<Kept>>) -> Vec<bloodline.RepoName> {
     out
 }
 
-priv fn make_kept(h: bloodline.hosts.Hosting, kept: Mutex<Vec<Kept>>, admin: Mutex<u64>, n: bloodline.RepoName) needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict } requires n.valid() {
+priv fn make_kept(h: bloodline.hosts.Hosting, people: bloodline.Repo, kept: Mutex<Vec<Kept>>, admin: Mutex<u64>, n: bloodline.RepoName, by: Option<bloodline.Provenance>) needs { std.sys.Fs, std.sys.Random, bloodline.LogStore } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NameConflict } requires n.valid() {
     admin.with { mut made =>
+        owner_ready(people, n.org, by)?
         bloodline.create_repo(h, n)?
         let served = Served.open(bloodline.repo_dir(h.root(), n))?
         kept.with { mut v => v.push(Kept { name: n.clone(), served: move served }) }

@@ -9,10 +9,12 @@ pub shareable service Host {
     fn repos() -> Vec<RepoName> fails { http.Answered }
 
     /// Makes the empty repository `r`, sent as JSON (`{"org": "acme", "name": "web"}`), and answers
-    /// its name. A name in use, or one whose deletion has not finished, is refused (409).
+    /// its name. Its org is made first when no org or user has that name. A name in use, one whose
+    /// deletion has not finished, a disabled org, or a user's name as the org, is refused (409).
     @http.post(path: "/repos", status: 201, max_body: 4096, body_plan: .Worker)
     @http.body(r)
-    fn make_repo(r: RepoName) -> RepoName fails { http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn make_repo(r: RepoName, authorization: Option<str>) -> RepoName fails { http.Answered }
 
     /// Deletes repository `org/repo` and everything in it, for good. Every route of it answers 404
     /// at once; its files go when the requests still using it end.
