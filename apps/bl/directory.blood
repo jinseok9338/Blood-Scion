@@ -1,0 +1,66 @@
+/// `bl user`, `bl org` and `bl team`: the users, orgs and teams of a server.
+namespace bl
+
+/// One `bl user`, `bl org` or `bl team` command: what to do, to whom, and the flags.
+pub struct Ask {
+    pub action: str
+    pub name: str = ""
+    pub user: str = ""
+    pub parent: str = ""
+    pub display: str = ""
+    pub why: str = ""
+}
+
+/// What `bl user <action> <server> [name]` prints, a line each: the users, or the one shown, made or disabled.
+pub fn user_lines(host: bloodline.Host.Http.Client, a: Ask) -> Vec<str> needs { http.Call } fails { http.ClientError, Refused } {
+    if a.action == "list" { return [principal_line(u.name, u.display, u.disabled) for u in host.users()?] }
+    let u = if a.action == "show" { host.user(a.name)? }
+        else if a.action == "create" { host.make_user(bloodline.NewPrincipal { name: a.name.clone(), display: a.display.clone() }, .None)? }
+        else if a.action == "disable" { host.disable_user(a.name, a.why, .None)? }
+        else { fail Refused { kind: .BadDirectoryAction, name: a.action.clone() } }
+    [principal_line(u.name, u.display, u.disabled)]
+}
+
+/// What `bl org <action> <server> [name]` prints, a line each: the orgs, or the one shown, made or disabled.
+pub fn org_lines(host: bloodline.Host.Http.Client, a: Ask) -> Vec<str> needs { http.Call } fails { http.ClientError, Refused } {
+    if a.action == "list" { return [principal_line(o.name, o.display, o.disabled) for o in host.orgs()?] }
+    let o = if a.action == "show" { host.org(a.name)? }
+        else if a.action == "create" { host.make_org(bloodline.NewPrincipal { name: a.name.clone(), display: a.display.clone() }, .None)? }
+        else if a.action == "disable" { host.disable_org(a.name, a.why, .None)? }
+        else { fail Refused { kind: .BadDirectoryAction, name: a.action.clone() } }
+    [principal_line(o.name, o.display, o.disabled)]
+}
+
+/// What `bl team <action> <server> <org/team | org> [user]` prints, a line each: the org's teams,
+/// or the one shown, made, disabled, or with `user` added or removed.
+pub fn team_lines(host: bloodline.Host.Http.Client, a: Ask) -> Vec<str> needs { http.Call } fails { http.ClientError, Refused } {
+    if a.action == "list" { return [team_line(t) for t in host.teams(a.name)?] }
+    let parts = a.name.split("/")
+    if parts.len() != 2 { fail Refused { kind: .BadTeamName, name: a.name.clone() } }
+    let org = parts[0].clone()
+    let team = parts[1].clone()
+    let t = if a.action == "show" { host.team(org, team)? }
+        else if a.action == "create" { host.make_team(org, bloodline.NewTeam { name: team.clone(), parent: a.parent.clone(), display: a.display.clone() }, .None)? }
+        else if a.action == "disable" { host.disable_team(org, team, a.why, .None)? }
+        else if a.action == "add" { host.join(org, team, a.user, .None)? }
+        else if a.action == "remove" { host.leave(org, team, a.user, .None)? }
+        else { fail Refused { kind: .BadDirectoryAction, name: a.action.clone() } }
+    [team_line(t)]
+}
+
+/// `name`, then ` (display)` when there is one, then `, disabled: <why>` when it is.
+priv fn principal_line(name: str, display: str, disabled: Option<bloodline.Disabled>) -> str {
+    let out = printable(name)
+    if !display.is_empty() { out.push(" (${printable(display)})") }
+    if disabled is .Some(d) { out.push(", disabled: ${printable(d.why)}") }
+    out
+}
+
+/// `org/team`, ` under <parent>` when nested, the display name, the members, and whether it is disabled.
+priv fn team_line(t: bloodline.Team) -> str {
+    let out = principal_line("${t.org}/${t.name}", t.display, .None)
+    if !t.parent.is_empty() { out.push(" under ${t.parent}") }
+    if !t.members.is_empty() { out.push(", members: ${std.text.join([printable(m) for m in t.members], ", ")}") }
+    if t.disabled is .Some(d) { out.push(", disabled: ${printable(d.why)}") }
+    out
+}
