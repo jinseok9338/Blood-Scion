@@ -1,0 +1,113 @@
+/// What a user may do on a repository: roles given to users and teams, on one repository or
+/// every repository of an org, and the role they add up to. No IO.
+namespace bloodline
+
+/// What its holder may do on a repository; each role includes the ones before it. `Read` reads,
+/// `Submit` uploads blobs and drafts, `Land` lands drafts, makes tags and moves pointers, `Admin`
+/// deletes tags and gives roles.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Role { Read, Submit, Land, Admin }
+
+/// Where `r` stands among the roles: 1 for `Read` up to 4 for `Admin`.
+pub fn Role.rank(r: Role) -> u8 { match r { .Read => 1, .Submit => 2, .Land => 3, .Admin => 4 } }
+
+/// Whether `has` is `need` or a role above it; no role allows nothing.
+pub fn allows(has: Option<Role>, need: Role) -> bool { has is .Some(r) && r.rank() >= need.rank() }
+
+/// Whether `r` is `floor` or above it; anything is at least no role.
+pub fn at_least(r: Option<Role>, floor: Option<Role>) -> bool {
+    match floor { .None => true, .Some(f) => allows(r, f) }
+}
+
+/// The higher of `a` and `b`.
+pub fn higher(a: Option<Role>, b: Option<Role>) -> Option<Role> ensures { r => at_least(r, a) && at_least(r, b) } {
+    if at_least(a, b) { a } else { b }
+}
+
+/// Role `role` given to `to` on repository `org/repo`, or on every repository of `org` when
+/// `repo` is "", by the record `made` names.
+@derive(std.Json, Eq, Show)
+pub struct Granted {
+    pub to: Principal
+    pub org: str
+    pub repo: str = ""
+    pub role: Role
+    pub made: Made
+}
+
+priv fn grant_key(to: Principal, org: str, repo: str) -> str {
+    match to {
+        Principal.User { name } => "$org/$repo/u:$name",
+        Principal.Org { name } => "$org/$repo/o:$name",
+        Principal.Team { name, .. } => "$org/$repo/t:$name",
+    }
+}
+
+/// The role given to `to` on `org/repo`, or on every repository of `org` when `repo` is "".
+pub fn Directory.granted(x: Directory, to: Principal, org: str, repo: str) -> Option<Granted> { x.grants.get_cloned(grant_key(to, org, repo)) }
+
+/// The roles given in org `org`: those on every repository first, then by repository and grantee.
+pub fn Directory.grants(x: Directory, org: str) -> Vec<Granted> {
+    let out = [g for k in x.grants.keys_view() if (x.grants.get_cloned(k) is .Some(g) && g.org == org)]
+    out.sort_by { a, b => grant_key(a.to, a.org, a.repo).cmp(grant_key(b.to, b.org, b.repo)) }
+    out
+}
+
+/// Whether user `user` is on record and not disabled: only such a user has a role.
+pub fn Directory.standing(x: Directory, user: str) -> bool { x.user(user) is .Some(u) && u.disabled is .None }
+
+/// The role given to user `user` itself on `org/repo` or on every repository of `org`.
+pub fn Directory.own_role(x: Directory, user: str, org: str, repo: str) -> Option<Role> { x.given(Principal.User { name: user.clone() }, org, repo) }
+
+/// The role user `user` has on repository `org/repo`: `Admin` on a repository under the user's
+/// own name, else the highest given to the user there or on every repository of the org, or to a
+/// team of the org the user is in or any team above it. A disabled user has none; a disabled team
+/// gives none, nor passes on the roles of the teams above it.
+pub fn Directory.role(x: Directory, user: str, org: str, repo: str) -> Option<Role> requires bloodline.hosts.is_part(org) && bloodline.hosts.is_part(repo) {
+    let teams = [x.team_role(t, repo) for t in x.teams(org) if t.members.contains(user)]
+    let who = if !x.standing(user) { Standing.Out } else if user == org { Standing.Owner } else { Standing.In }
+    add_up(who, x.own_role(user, org, repo), teams)
+}
+
+/// Where a user stands towards a repository: disabled or not on record, standing, or standing and
+/// owning it, under the user's own name.
+@derive(Copy, Eq, Show)
+pub enum Standing { Out, In, Owner }
+
+/// The role of a user who stands as `who`, given `own` itself and `teams` through its teams:
+/// none for one out, `Admin` for the owner, else the highest of them.
+pub fn add_up(who: Standing, own: Option<Role>, teams: Vec<Option<Role>>) -> Option<Role>
+    ensures { r => (!(who is Standing.Out) || r is .None) && (who is Standing.Out || (at_least(r, own) && above_all(r, teams))) && (!(who is Standing.Owner) || allows(r, .Admin)) }
+{
+    if who is Standing.Out { return .None }
+    if who is Standing.Owner { return .Some(.Admin) }
+    let best = own
+    for t in teams { best = higher(best, t) }
+    best
+}
+
+/// Whether `r` is at least every one of `all`.
+pub fn above_all(r: Option<Role>, all: Vec<Option<Role>>) -> bool {
+    for a in all { if !at_least(r, a) { return false } }
+    true
+}
+
+priv fn role_of(g: Option<Granted>) -> Option<Role> { if g is .Some(v) { .Some(v.role) } else { .None } }
+
+priv fn Directory.given(x: Directory, to: Principal, org: str, repo: str) -> Option<Role> {
+    higher(role_of(x.granted(to, org, repo)), role_of(x.granted(to, org, "")))
+}
+
+/// The role team `t` and the teams above it give their members on repository `repo` of the
+/// team's org, up to the first disabled one.
+priv fn Directory.team_role(x: Directory, t: Team, repo: str) -> Option<Role> {
+    let best: Option<Role> = .None
+    let at = t.clone()
+    for _ in 0..x.teams(t.org).len() {
+        if at.disabled is .Some(_) { return best }
+        best = higher(best, x.given(Principal.Team { org: at.org.clone(), name: at.name.clone() }, at.org, repo))
+        let .Some(up) = x.team(at.org, at.parent) else { return best }
+        at = up
+    }
+    best
+}

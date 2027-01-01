@@ -1,0 +1,145 @@
+namespace bloodline
+
+/// Org `acme` with teams `eng` and `web` under it, and the disabled team `ops`; users ada, bo, cy,
+/// dee, the disabled eve, and fay, who owns repositories under her own name. ada is an admin on
+/// every repository of acme, eng reads them all, web lands on `site`, ops lands on `api`; bo and
+/// eve are in web, cy in eng, dee in ops; cy also submits to `api`, and fay lets bo read `notes`.
+priv fn roles_world() -> Directory needs { std.sys.Random } fails { std.os.Errno, Invalid, Missing, NameConflict } {
+    let x = Directory.new(std.crypto.SipKey.random()?)
+    let es: Vec<Enrollment> = [
+        .Org { name: "acme", display: "" },
+        .Team { org: "acme", name: "eng", parent: "", display: "" },
+        .Team { org: "acme", name: "web", parent: "eng", display: "" },
+        .Team { org: "acme", name: "ops", parent: "", display: "" },
+    ]
+    for u in ["ada", "bo", "cy", "dee", "eve", "fay"] { es.push(.User { name: u.clone(), display: "" }) }
+    for (t, u) in [("web", "bo"), ("web", "eve"), ("eng", "cy"), ("ops", "dee")] { es.push(.Join { org: "acme", team: t.clone(), user: u.clone() }) }
+    for (to, repo, role) in [
+        (Principal.User { name: "ada" }, "", Role.Admin),
+        (Principal.Team { org: "acme", name: "eng" }, "", Role.Read),
+        (Principal.Team { org: "acme", name: "web" }, "site", Role.Land),
+        (Principal.Team { org: "acme", name: "ops" }, "api", Role.Land),
+        (Principal.User { name: "cy" }, "api", Role.Submit),
+    ] { es.push(.Grant { to: to.clone(), org: "acme", repo: repo.clone(), role }) }
+    es.push(.Grant { to: .User { name: "bo" }, org: "fay", repo: "notes", role: .Read })
+    es.push(.Disable { who: .User { name: "eve" }, why: "left" })
+    es.push(.Disable { who: .Team { org: "acme", name: "ops" }, why: "closed" })
+    for i in 0..es.len() { x.apply(es[i], .Some(Provenance { actor: "root" }), (i + 1) * 10)? }
+    x
+}
+
+test "who may do what: own, team, nested team, org-wide and owner roles add up to the highest, and disabled users and teams give none" {
+    provide { std.sys.Random.Fixed } {
+        let x = roles_world()?
+        for (user, org, repo, want) in [
+            ("ada", "acme", "site", Option<Role>.Some(Role.Admin)),
+            ("ada", "acme", "api", .Some(Role.Admin)),
+            ("bo", "acme", "site", .Some(Role.Land)),
+            ("bo", "acme", "api", .Some(Role.Read)),
+            ("cy", "acme", "site", .Some(Role.Read)),
+            ("cy", "acme", "api", .Some(Role.Submit)),
+            ("dee", "acme", "api", Option<Role>.None),
+            ("eve", "acme", "site", Option<Role>.None),
+            ("nobody", "acme", "site", Option<Role>.None),
+            ("fay", "fay", "notes", .Some(Role.Admin)),
+            ("bo", "fay", "notes", .Some(Role.Read)),
+            ("bo", "fay", "diary", Option<Role>.None),
+            ("fay", "acme", "site", Option<Role>.None),
+        ] { assert x.role(user, org, repo) == want }
+    }
+}
+
+test "a disabled team in the middle passes on no roles from the teams above it" {
+    provide { std.sys.Random.Fixed } {
+        let x = roles_world()?
+        x.apply(.Disable { who: .Team { org: "acme", name: "web" }, why: "x" }, .None, 900)?
+        assert x.role("bo", "acme", "site") is .None && x.role("cy", "acme", "site") == .Some(Role.Read)
+        x.apply(.Disable { who: .User { name: "ada" }, why: "x" }, .None, 910)?
+        assert x.role("ada", "acme", "api") is .None
+    }
+}
+
+test "a grant replaces the role given before, a revoke takes it away, and a read before the record does not see it" {
+    provide { std.sys.Random.Fixed } {
+        let x = roles_world()?
+        let bo = Principal.User { name: "bo" }
+        x.apply(.Grant { to: bo.clone(), org: "acme", repo: "site", role: .Admin }, .None, 900)?
+        assert x.role("bo", "acme", "site") == .Some(Role.Admin) && x.granted(bo, "acme", "site") is .Some(g) && g.made.at == 900
+        assert x.upto(900).role("bo", "acme", "site") == .Some(Role.Land)
+        x.apply(.Revoke { to: bo.clone(), org: "acme", repo: "site" }, .None, 910)?
+        assert x.role("bo", "acme", "site") == .Some(Role.Land) && x.granted(bo, "acme", "site") is .None
+        assert [g.repo.clone() for g in x.grants("acme")] == ["", "", "api", "api", "site"] && x.grants("fay").len() == 1
+    }
+}
+
+test "what is given already holds, and a grant or revoke that changes something does not" {
+    provide { std.sys.Random.Fixed } {
+        let x = roles_world()?
+        let cy = Principal.User { name: "cy" }
+        for (e, holds) in [
+            (Enrollment.Grant { to: cy.clone(), org: "acme", repo: "api", role: .Submit }, true),
+            (Enrollment.Grant { to: cy.clone(), org: "acme", repo: "api", role: .Land }, false),
+            (Enrollment.Grant { to: cy.clone(), org: "acme", repo: "", role: .Submit }, false),
+            (Enrollment.Revoke { to: cy.clone(), org: "acme", repo: "site" }, true),
+            (Enrollment.Revoke { to: cy.clone(), org: "acme", repo: "api" }, false),
+        ] { assert x.holds(e) == holds }
+    }
+}
+
+test "a grant to an org, to a team of another org, on a bad repository name, or to what is not there is refused before it folds in" {
+    provide { std.sys.Random.Fixed } {
+        let x = roles_world()?
+        x.apply(.Org { name: "other", display: "" }, .None, 900)?
+        x.apply(.Team { org: "other", name: "t", parent: "", display: "" }, .None, 910)?
+        for (e, invalid) in [
+            (Enrollment.Grant { to: .Org { name: "acme" }, org: "acme", repo: "", role: .Read }, true),
+            (Enrollment.Grant { to: .Team { org: "other", name: "t" }, org: "acme", repo: "", role: .Read }, true),
+            (Enrollment.Grant { to: .User { name: "bo" }, org: "acme", repo: "Site", role: .Read }, true),
+            (Enrollment.Revoke { to: .User { name: "bo" }, org: "Acme", repo: "" }, true),
+            (Enrollment.Grant { to: .User { name: "zed" }, org: "acme", repo: "", role: .Read }, false),
+            (Enrollment.Grant { to: .Team { org: "acme", name: "zed" }, org: "acme", repo: "", role: .Read }, false),
+            (Enrollment.Grant { to: .User { name: "bo" }, org: "nope", repo: "", role: .Read }, false),
+            (Enrollment.Revoke { to: .User { name: "zed" }, org: "acme", repo: "" }, false),
+        ] {
+            let got = try { x.check(e)?; "ok" } catch { Invalid { .. } => "invalid", Missing { .. } => "missing" }
+            assert got == (if invalid { "invalid" } else { "missing" })
+        }
+    }
+}
+
+test "a role for a disabled user or team, or in a disabled org or user's name, is a conflict; taking one away never is" {
+    provide { std.sys.Random.Fixed } {
+        let x = roles_world()?
+        x.apply(.Disable { who: .User { name: "fay" }, why: "x" }, .None, 900)?
+        for (e, refused) in [
+            (Enrollment.Grant { to: .User { name: "eve" }, org: "acme", repo: "", role: .Read }, true),
+            (Enrollment.Grant { to: .Team { org: "acme", name: "ops" }, org: "acme", repo: "", role: .Read }, true),
+            (Enrollment.Grant { to: .User { name: "bo" }, org: "fay", repo: "notes", role: .Land }, true),
+            (Enrollment.Grant { to: .User { name: "bo" }, org: "acme", repo: "", role: .Read }, false),
+            (Enrollment.Revoke { to: .User { name: "eve" }, org: "acme", repo: "" }, false),
+            (Enrollment.Revoke { to: .User { name: "bo" }, org: "fay", repo: "notes" }, false),
+        ] { assert (x.conflict(e) is .Some(c) && c.kind == .PrincipalDisabled) == refused }
+        x.apply(.Disable { who: .Org { name: "acme" }, why: "x" }, .None, 910)?
+        assert x.conflict(.Grant { to: .User { name: "bo" }, org: "acme", repo: "", role: .Read }) is .Some(_)
+    }
+}
+
+test "the predicates the role contracts use are false where they should be" {
+    for (has, need, want) in [(Option<Role>.None, Role.Read, false), (.Some(Role.Read), Role.Submit, false), (.Some(Role.Land), Role.Admin, false), (.Some(Role.Land), Role.Land, true), (.Some(Role.Admin), Role.Read, true)] { assert allows(has, need) == want }
+    assert !at_least(.None, .Some(Role.Read)) && !at_least(.Some(Role.Submit), .Some(Role.Land)) && at_least(.None, .None)
+    assert !above_all(.Some(Role.Read), [.None, .Some(Role.Submit)]) && above_all(.Some(Role.Land), [.None, .Some(Role.Submit)]) && above_all(.None, [])
+    assert higher(.Some(Role.Read), .Some(Role.Land)) == .Some(Role.Land) && higher(.None, .Some(Role.Read)) == .Some(Role.Read) && higher(.None, .None) is .None
+    let none: Vec<Option<Role>> = []
+    let land: Vec<Option<Role>> = [.Some(Role.Land)]
+    let mixed: Vec<Option<Role>> = [.None, .Some(Role.Land), .Some(Role.Submit)]
+    for (who, own, teams, want) in [
+        (Standing.Out, Option<Role>.Some(Role.Admin), land, Option<Role>.None),
+        (Standing.Owner, .None, none.clone(), .Some(Role.Admin)),
+        (Standing.In, .Some(Role.Read), mixed, .Some(Role.Land)),
+        (Standing.In, .None, none, Option<Role>.None),
+    ] { assert add_up(who, own, teams) == want }
+    provide { std.sys.Random.Fixed } {
+        let x = roles_world()?
+        assert !x.standing("eve") && !x.standing("nobody") && x.standing("bo")
+    }
+}
