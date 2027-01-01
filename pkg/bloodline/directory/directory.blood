@@ -14,7 +14,8 @@ pub enum Principal {
 /// record, and its name stays taken for good. `Grant` gives a user, or a team of `org`, `role` on
 /// repository `org/repo`, or on every repository of `org` when `repo` is "", in place of the role
 /// it had there; `Revoke` takes it away. `Drop` says repository `org/repo` was deleted: every
-/// role given on it goes, and the roles on all of the org's repositories stay. `Issue` gives user
+/// role given on it goes, and the roles on all of the org's repositories stay. `Agent` makes a
+/// user that acts for user `owner`, within write limits; `Limits` changes an agent's limits. `Issue` gives user
 /// `user` a token named `id`, known by the SHA-256 `hash` of its secret, until `expires` (unix
 /// seconds), within `scopes`; `Reissue` does that and withdraws token `replaces` of the same user,
 /// issued to a request whose answer was lost; `Withdraw` ends one for good.
@@ -29,6 +30,8 @@ pub enum Enrollment {
     Grant { to: Principal, org: str, repo: str, role: Role },
     Revoke { to: Principal, org: str, repo: str },
     Drop { org: str, repo: str },
+    Agent { name: str, owner: str, display: str, lands_per_hour: u64, bytes_per_day: u64 },
+    Limits { name: str, lands_per_hour: u64, bytes_per_day: u64 },
     Issue { id: str, hash: str, user: str, expires: u64, scopes: Vec<Scope> },
     Reissue { replaces: str, id: str, hash: str, user: str, expires: u64, scopes: Vec<Scope> },
     Withdraw { id: str, why: str },
@@ -55,6 +58,8 @@ pub struct User {
     pub display: str = ""
     pub made: Made
     pub disabled: Option<Disabled> = .None
+    /// For an agent, whom it acts for and its write limits.
+    @std.Json(omit_empty) pub agency: Option<Agency> = .None
 }
 
 @derive(std.Json, Eq, Show)

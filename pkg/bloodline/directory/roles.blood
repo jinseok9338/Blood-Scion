@@ -82,14 +82,27 @@ pub fn Directory.own_role(x: Directory, user: str, org: str, repo: str) -> Optio
 /// The role user `user` has on repository `org/repo`, or on every repository of `org` when `repo`
 /// is "": `Admin` on a repository under the user's
 /// own name, else the highest given to the user there or on every repository of the org, or to a
-/// team of the org the user is in or any team above it. A disabled user has none, nor has anyone
+/// team of the org the user is in or any team above it. An agent acts with at least `submit`, and
+/// never above its owner's role there ([[agent_adds_up]]); with its owner disabled, with none. A disabled user has none, nor has anyone
 /// on a disabled org's or user's repositories; a disabled team gives none, nor passes on the roles
 /// of the teams above it.
 pub fn Directory.role(x: Directory, user: str, org: str, repo: str) -> Option<Role> requires bloodline.hosts.is_part(org) && (repo.is_empty() || bloodline.hosts.is_part(repo)) {
     let teams = [x.team_role(t, repo) for t in x.teams(org) if t.members.contains(user)]
     let closed = x.is_disabled(Principal.Org { name: org.clone() }) || x.is_disabled(Principal.User { name: org.clone() })
     let who = if closed || !x.standing(user) { Standing.Out } else if user == org { Standing.Owner } else { Standing.In }
-    add_up(who, x.own_role(user, org, repo), teams)
+    let own = add_up(who, x.own_role(user, org, repo), teams)
+    let .Some(u) = x.user(user) else { return own }
+    let .Some(a) = u.agency else { return own }
+    if who is Standing.Out || a.owner == user { return .None }
+    agent_adds_up(x.owner_role(a.owner, org, repo), own)
+}
+
+/// The role of an agent's owner `owner` on `org/repo`: an owner who is itself an agent has none.
+priv fn Directory.owner_role(x: Directory, owner: str, org: str, repo: str) -> Option<Role> {
+    if x.is_agent(owner) || !x.standing(owner) { return .None }
+    let teams = [x.team_role(t, repo) for t in x.teams(org) if t.members.contains(owner)]
+    let closed = x.is_disabled(Principal.Org { name: org.clone() }) || x.is_disabled(Principal.User { name: org.clone() })
+    add_up(if closed { Standing.Out } else if owner == org { Standing.Owner } else { Standing.In }, x.own_role(owner, org, repo), teams)
 }
 
 /// Where a user stands towards a repository: out (disabled, not on record, or the repository's

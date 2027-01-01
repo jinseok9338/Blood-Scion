@@ -1,0 +1,34 @@
+/// Agents: users that act for an owner, who answers for them, within write limits. No IO.
+namespace bloodline
+
+/// Lands an agent may make an hour, and bytes it may upload a day, unless given others (#270).
+pub const AGENT_LANDS_PER_HOUR: u64 = 120
+pub const AGENT_BYTES_PER_DAY: u64 = 2 * 1024 * 1024 * 1024
+
+/// What makes a user an agent: the user it acts for, and its write limits.
+@derive(std.Json, Eq, Show)
+pub struct Agency {
+    pub owner: str
+    pub lands_per_hour: u64
+    pub bytes_per_day: u64
+}
+
+/// Whether user `name` is on record as an agent.
+pub fn Directory.is_agent(x: Directory, name: str) -> bool { x.user(name) is .Some(u) && u.agency is .Some(_) }
+
+/// The role an agent acts with, given `owner`'s role there and `own`, the role given to the agent
+/// itself and its teams: `submit` at least, never above its owner's.
+pub fn agent_adds_up(owner: Option<Role>, own: Option<Role>) -> Option<Role> ensures { r => agent_floor(owner, r) && agent_ceiling(owner, own, r) } {
+    lower(owner, higher(.Some(.Submit), own))
+}
+
+/// Whether `r` is at least `submit`, or its owner's role when that is lower.
+pub fn agent_floor(owner: Option<Role>, r: Option<Role>) -> bool { at_least(r, lower(owner, .Some(.Submit))) }
+
+/// Whether `r` is no more than its owner's role `owner`, nor more than `submit` and the agent's own `own`.
+pub fn agent_ceiling(owner: Option<Role>, own: Option<Role>, r: Option<Role>) -> bool { at_least(owner, r) && (at_least(own, r) || at_least(.Some(.Submit), r)) }
+
+/// Refuses limits that are not whole numbers above 0.
+pub fn check_limits(lands_per_hour: u64, bytes_per_day: u64) fails { Invalid } {
+    if lands_per_hour == 0 || bytes_per_day == 0 { fail Invalid { kind: .BadAgent, paths: ["$lands_per_hour lands an hour, $bytes_per_day bytes a day"] } }
+}

@@ -1,0 +1,63 @@
+namespace bloodline
+
+/// The roles world with agents: `bot` acts for bo (land on acme/site, read on the rest of acme),
+/// `ada-bot` for ada (admin on acme) and was given `land` on acme/api, `eve-bot` for eve, who is
+/// disabled later.
+priv fn agent_world() -> Directory needs { std.sys.Random } fails { std.os.Errno, Invalid, Missing, NameConflict } {
+    let x = roles_world()?
+    let at: u64 = 2000
+    for (name, owner) in [("bot", "bo"), ("ada-bot", "ada")] {
+        x.apply(.Agent { name: name.clone(), owner: owner.clone(), display: "", lands_per_hour: AGENT_LANDS_PER_HOUR, bytes_per_day: AGENT_BYTES_PER_DAY }, .None, at, "")?
+        at += 10
+    }
+    x.apply(.Grant { to: .User { name: "ada-bot" }, org: "acme", repo: "api", role: .Land }, .None, at, "")?
+    x
+}
+
+test "an agent submits wherever its owner may, lands only where it is given land and its owner may too, and never does more than its owner" {
+    provide { std.sys.Random.Fixed } {
+        let x = agent_world()?
+        for (agent, repo, want) in [
+            ("bot", "site", Option<Role>.Some(Role.Submit)),
+            ("bot", "api", .Some(Role.Read)),
+            ("ada-bot", "site", .Some(Role.Submit)),
+            ("ada-bot", "api", .Some(Role.Land)),
+        ] { assert x.role(agent, "acme", repo) == want }
+        assert x.role("bot", "fay", "notes") == .Some(Role.Read) && x.role("bot", "other", "x") is .None
+        x.apply(.Disable { who: .User { name: "bo" }, why: "left" }, .None, 3000, "")?
+        assert x.role("bot", "acme", "site") is .None && x.is_agent("bot") && !x.is_agent("bo")
+        x.apply(.Disable { who: .User { name: "ada-bot" }, why: "off" }, .None, 3010, "")?
+        assert x.role("ada-bot", "acme", "api") is .None
+    }
+}
+
+test "an agent needs a standing owner who is no agent, a free name and limits above 0, and its limits change in place" {
+    provide { std.sys.Random.Fixed } {
+        let x = agent_world()?
+        for (e, invalid) in [
+            (Enrollment.Agent { name: "b2", owner: "bot", display: "", lands_per_hour: 1, bytes_per_day: 1 }, true),
+            (Enrollment.Agent { name: "b2", owner: "bo", display: "", lands_per_hour: 0, bytes_per_day: 1 }, true),
+            (Enrollment.Agent { name: "B2", owner: "bo", display: "", lands_per_hour: 1, bytes_per_day: 1 }, true),
+            (Enrollment.Limits { name: "bo", lands_per_hour: 1, bytes_per_day: 1 }, true),
+            (Enrollment.Agent { name: "b2", owner: "zed", display: "", lands_per_hour: 1, bytes_per_day: 1 }, false),
+            (Enrollment.Limits { name: "zed", lands_per_hour: 1, bytes_per_day: 1 }, false),
+        ] {
+            let got = try { x.check(e)?; "ok" } catch { Invalid { .. } => "invalid", Missing { .. } => "missing" }
+            assert got == (if invalid { "invalid" } else { "missing" })
+        }
+        assert x.conflict(.Agent { name: "bo", owner: "ada", display: "", lands_per_hour: 1, bytes_per_day: 1 }) is .Some(c) && c.kind == .PrincipalTaken
+        assert x.conflict(.Agent { name: "b3", owner: "eve", display: "", lands_per_hour: 1, bytes_per_day: 1 }) is .Some(c2) && c2.kind == .PrincipalDisabled
+        let limits = Enrollment.Limits { name: "bot", lands_per_hour: 5, bytes_per_day: 100 }
+        assert !x.holds(limits, "")
+        x.apply(limits, .None, 3000, "")?
+        assert x.holds(limits, "") && x.user("bot") is .Some(u) && u.agency == .Some(Agency { owner: "bo", lands_per_hour: 5, bytes_per_day: 100 })
+        assert x.holds(.Agent { name: "ada-bot", owner: "ada", display: "", lands_per_hour: AGENT_LANDS_PER_HOUR, bytes_per_day: AGENT_BYTES_PER_DAY }, "")
+    }
+}
+
+test "the agent role predicates are false where they should be" {
+    let (none, read, sub, land) = (Option<Role>.None, Option<Role>.Some(Role.Read), Option<Role>.Some(Role.Submit), Option<Role>.Some(Role.Land))
+    assert !agent_floor(land, read) && agent_floor(read, read) && agent_floor(none, none)
+    assert !agent_ceiling(read, land, sub) && !agent_ceiling(land, none, land) && agent_ceiling(land, land, land) && agent_ceiling(land, none, sub)
+    for (owner, own, want) in [(none, land, none), (read, land, read), (land, none, sub), (land, land, land), (sub, .Some(Role.Admin), sub)] { assert agent_adds_up(owner, own) == want }
+}

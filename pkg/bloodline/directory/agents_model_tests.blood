@@ -1,0 +1,106 @@
+namespace bloodline
+
+/// Owner `a` of org `o` and its agent `g`, as the model sees them: whether `g` exists, the rank of
+/// the role given to `a` on all of `o` and to `g` on `o/r` (0 for none), and which is disabled.
+@derive(Copy, Eq, Hash, Show)
+priv struct AgentState {
+    made: bool
+    owner: u8
+    own: u8
+    owner_off: bool
+    agent_off: bool
+}
+
+@derive(Copy, Eq, Show)
+priv enum AgentAct {
+    Make,
+    GrantOwner { rank: u8 },
+    GrantAgent { rank: u8 },
+    DisableOwner,
+    DisableAgent,
+}
+
+/// An agent is made once, for a standing owner; a role is given only to one standing; what is
+/// disabled stays so. On `o/r` the agent acts with the lower of its owner's role and the higher
+/// of `submit` and its own, and with nothing once it or its owner is disabled.
+@derive(Copy)
+priv struct AgentModel {}
+
+impl verify.Model<AgentState, AgentAct> for AgentModel {
+    fn init(_m: Self, mut out: Vec<AgentState>) { out.push(AgentState { made: false, owner: 0, own: 0, owner_off: false, agent_off: false }) }
+    fn actions(_m: Self, _s: AgentState, mut out: Vec<AgentAct>) {
+        for a in [AgentAct.Make, AgentAct.GrantOwner { rank: 0 }, AgentAct.GrantOwner { rank: 1 }, AgentAct.GrantOwner { rank: 3 }, AgentAct.GrantAgent { rank: 0 }, AgentAct.GrantAgent { rank: 3 }, AgentAct.DisableOwner, AgentAct.DisableAgent] { out.push(a) }
+    }
+    fn step(_m: Self, s: AgentState, a: AgentAct) -> Option<AgentState> {
+        let next = s
+        match a {
+            AgentAct.Make => { if !s.owner_off { next.made = true } },
+            AgentAct.GrantOwner { rank } => { if !s.owner_off || rank == 0 { next.owner = rank } },
+            AgentAct.GrantAgent { rank } => { if s.made && (!s.agent_off || rank == 0) { next.own = rank } },
+            AgentAct.DisableOwner => { next.owner_off = true },
+            AgentAct.DisableAgent => { if s.made { next.agent_off = true } },
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<AgentAct> for AgentModel {
+    fn action_name(_m: Self, a: AgentAct) -> str { "$a" }
+}
+
+priv fn agent_spec(s: AgentState) -> u8 {
+    if !s.made || s.owner_off || s.agent_off { return 0 }
+    std.num.min(s.owner, std.num.max(2, s.own))
+}
+
+priv fn agent_change(a: AgentAct) -> Enrollment {
+    match a {
+        AgentAct.Make => .Agent { name: "g", owner: "a", display: "", lands_per_hour: 1, bytes_per_day: 1 },
+        AgentAct.GrantOwner { rank } => if rank == 0 { .Revoke { to: .User { name: "a" }, org: "o", repo: "" } } else { .Grant { to: .User { name: "a" }, org: "o", repo: "", role: rank_role(rank) } },
+        AgentAct.GrantAgent { rank } => if rank == 0 { .Revoke { to: .User { name: "g" }, org: "o", repo: "r" } } else { .Grant { to: .User { name: "g" }, org: "o", repo: "r", role: rank_role(rank) } },
+        AgentAct.DisableOwner => .Disable { who: .User { name: "a" }, why: "model" },
+        AgentAct.DisableAgent => .Disable { who: .User { name: "g" }, why: "model" },
+    }
+}
+
+/// What a client reads; a state no model reaches when the agent's role disagrees with the rule.
+priv fn agent_seen(x: Directory) -> AgentState {
+    let s = AgentState { made: x.is_agent("g"), owner: 0, own: 0, owner_off: !x.standing("a"), agent_off: x.is_disabled(.User { name: "g" }) }
+    if x.granted(.User { name: "a" }, "o", "") is .Some(g) { s.owner = g.role.rank() }
+    if x.granted(.User { name: "g" }, "o", "r") is .Some(g) { s.own = g.role.rank() }
+    if role_rank(x.role("g", "o", "r")) != agent_spec(s) { return AgentState { made: true, owner: 99, own: 99, owner_off: false, agent_off: false } }
+    s
+}
+
+priv struct AgentSut {
+    acts: Vec<AgentAct>
+}
+
+impl verify.Sut<AgentState, AgentAct> for AgentSut {
+    fn reset(mut sut: Self) { sut.acts = [] }
+    fn apply(mut sut: Self, a: AgentAct) fails { verify.Refused } { sut.acts.push(a) }
+    fn observe(sut: Self) -> AgentState {
+        provide { std.sys.Random.Fixed } {
+            let got: Option<AgentState> = try {
+                let x = Directory.new(std.crypto.SipKey.random()?)
+                x.apply(.User { name: "a", display: "" }, .None, 1, "")?
+                x.apply(.Org { name: "o", display: "" }, .None, 2, "")?
+                for i in 0..sut.acts.len() {
+                    let e = agent_change(sut.acts[i])
+                    if x.holds(e, "") { continue }
+                    let _: Option<()> = try { .Some(x.apply(e, .None, i + 3, "")?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
+                }
+                agent_seen(x)
+            }
+            got ?? AgentState { made: true, owner: 98, own: 98, owner_off: false, agent_off: false }
+        }
+    }
+}
+
+test "agents are made for a standing owner and act with submit at least and never above their owner, as the model does, every reachable step" {
+    let sp = verify.spec<AgentModel, AgentState, AgentAct>(AgentModel {})
+    let space = sp.explore(.{ name: "agents" })
+    let sut = AgentSut { acts: [] }
+    sp.conform(space, mut sut, .{ name: "agents" })
+    assert space.states_len() >= 30
+}
