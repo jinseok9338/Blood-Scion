@@ -52,6 +52,15 @@ pub struct AgentLimits {
     pub bytes_per_day: u64
 }
 
+/// An agent's limits and what is left of them now: lands this hour, bytes today.
+@derive(std.Json, Copy, Eq, Show)
+pub struct QuotaLine {
+    pub lands_per_hour: u64
+    pub lands_left: u64
+    pub bytes_per_day: u64
+    pub bytes_left: u64
+}
+
 /// A token just issued: its secret, shown this once and never kept, and its record.
 @derive(std.Json, Eq, Show)
 pub struct IssuedToken {
@@ -194,6 +203,11 @@ pub shareable service Host {
     @http.body(l)
     @http.headers(authorization: "Authorization")
     fn set_limits(name: str, l: AgentLimits, authorization: Option<str>) -> User fails { http.Answered }
+
+    /// Agent `name`'s limits and what is left of them: the operator, the agent or its owner may read them.
+    @http.get(path: "/users/{name}/quota", max_body: 0)
+    @http.headers(authorization: "Authorization")
+    fn quota(name: str, authorization: Option<str>) -> QuotaLine fails { http.Answered }
 
     /// The roles given on the repositories of org or user `org`: those on all of them first, then
     /// by repository and grantee. 404 when no org or user has the name.
