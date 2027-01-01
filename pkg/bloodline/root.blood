@@ -1,0 +1,79 @@
+/// A server root: many repositories under one directory, each in `repos/<org>/<name>`, made,
+/// deleted and moved only under the root's lock ([[bloodline.hosts.Hosting]]).
+namespace bloodline
+
+/// A repository's name on a server, `org/name`.
+@derive(Eq, Show, std.Json)
+pub struct RepoName {
+    pub org: str
+    pub name: str
+}
+
+/// Whether both parts of `n` are ones [[bloodline.hosts.is_part]] allows.
+pub fn RepoName.valid(n: RepoName) -> bool { bloodline.hosts.is_part(n.org) && bloodline.hosts.is_part(n.name) }
+
+/// The name `org`/`name`, refused as [[Invalid.Kind.BadRepoName]] unless both parts are allowed.
+pub fn RepoName.of(org: str, name: str) -> RepoName fails { Invalid } ensures { n => n.valid() } {
+    let n = RepoName { org: org.clone(), name: name.clone() }
+    if !n.valid() { fail Invalid { kind: .BadRepoName, paths: ["$org/$name"] } }
+    n
+}
+
+/// The name written `org/name`.
+pub fn RepoName.parse(text: str) -> RepoName fails { Invalid } ensures { n => n.valid() } {
+    let parts = text.split("/")
+    if parts.len() != 2 { fail Invalid { kind: .BadRepoName, paths: [text.clone()] } }
+    RepoName.of(parts[0], parts[1])?
+}
+
+pub fn RepoName.text(n: RepoName) -> str { "${n.org}/${n.name}" }
+
+/// `default/main`: a new root's first repository, and the one a stage-1 root's repository becomes.
+pub fn RepoName.first() -> RepoName { RepoName { org: bloodline.hosts.FIRST_ORG, name: bloodline.hosts.FIRST_NAME } }
+
+/// Where repository `n` of the root `root` lives.
+pub fn repo_dir(root: str, n: RepoName) -> str { std.path.join(std.path.join(std.path.join(root, bloodline.hosts.REPOS), n.org), n.name) }
+
+/// Makes a repository in `dir`, closed again, with no log store: a new repository's log is its own.
+priv fn init_repo(dir: str) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
+    std.sys.Fs.make_dir_all(dir)?
+    provide { LogStore.None } { Repo.close(Repo.open(dir)?) }
+}
+
+/// Locks the server root `root`, made if needed, and readies it: a new root gets `default/main`, and
+/// what cuts left in `staging/` and `trash/` is removed. Answers the lock and the
+/// repositories, sorted by name.
+pub fn open_root(root: str) -> (bloodline.hosts.RootLock, Vec<RepoName>) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
+    let lock = bloodline.hosts.RootLock.take(root)?
+    errdefer bloodline.hosts.RootLock.release(move lock)
+    let h = lock.hosting()
+    h.clear_scratch()?
+    let repos = std.path.join(root, bloodline.hosts.REPOS)
+    if !std.sys.Fs.exists(repos)? {
+        init_repo(std.path.join(std.path.join(std.path.join(std.path.join(root, bloodline.hosts.STAGING), bloodline.hosts.REPOS), bloodline.hosts.FIRST_ORG), bloodline.hosts.FIRST_NAME))?
+        h.found()?
+    }
+    (lock, names_in(repos)?)
+}
+
+/// The names `<org>/<name>` of the folders two levels under `dir`, sorted; none when it is missing.
+priv fn names_in(dir: str) -> Vec<RepoName> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<RepoName> = []
+    if !std.sys.Fs.exists(dir)? { return out }
+    for org in std.sys.Fs.list(dir)? {
+        if !bloodline.hosts.is_part(org.name) { continue }
+        for e in std.sys.Fs.list(std.path.join(dir, org.name))? {
+            if bloodline.hosts.is_part(e.name) { out.push(RepoName { org: org.name.clone(), name: e.name.clone() }) }
+        }
+    }
+    out.sort_by { a, b => a.text().cmp(b.text()) }
+    out
+}
+
+/// Makes repository `n`: built in `staging/`, then renamed into place, so it exists whole or not at
+/// all. Refused while a repository of that name exists.
+pub fn create_repo(h: bloodline.hosts.Hosting, n: RepoName) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported, NameConflict } requires n.valid() {
+    if std.sys.Fs.exists(repo_dir(h.root(), n))? { fail NameConflict { kind: .RepoExists, name: n.text() } }
+    init_repo(std.path.join(std.path.join(std.path.join(h.root(), bloodline.hosts.STAGING), n.org), n.name))?
+    h.publish(n.org, n.name)?
+}

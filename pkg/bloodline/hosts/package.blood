@@ -1,0 +1,5 @@
+Package {
+    name: "bloodline.hosts"
+    caps: [.Fs]
+    deps: [Dep { name: "bloodline.held", caps: [.Fs] }]
+}

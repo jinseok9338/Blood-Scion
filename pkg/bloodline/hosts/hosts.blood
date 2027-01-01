@@ -1,0 +1,94 @@
+/// Proofs that this process holds a server root's lock. Only this package builds them (Blood seals a
+/// struct to its package and namespace, not its file), so code that moves or removes a repository's
+/// directory under the root takes one and cannot run before the lock is held.
+namespace bloodline.hosts
+
+/// The root's lock file: held for the life of the server, so two servers never share a root.
+pub const LOCK_FILE: str = "hosts.lock"
+/// Where the repositories live: `repos/<org>/<name>`.
+pub const REPOS: str = "repos"
+/// Where a repository is made before it is moved into [[REPOS]].
+pub const STAGING: str = "staging"
+/// What a cut may leave half removed.
+pub const TRASH: str = "trash"
+/// The name of a new root's first repository.
+pub const FIRST_ORG: str = "default"
+pub const FIRST_NAME: str = "main"
+
+/// The longest part of a repository name.
+pub const MAX_PART: u64 = 64
+
+/// Whether `s` may be one part of a repository name: 1 to [[MAX_PART]] bytes of `a-z`, `0-9`, `-`,
+/// `_` and `.`, starting with a letter or digit.
+pub fn is_part(s: str) -> bool {
+    if s.is_empty() || s.len() > MAX_PART { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let alnum = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if !(alnum || (i > 0 && (c == '-' || c == '_' || c == '.'))) { return false }
+    }
+    true
+}
+
+/// The lock on a server root, from [[RootLock.take]] until [[RootLock.release]].
+pub linear struct RootLock {
+    priv fd: std.os.Fd
+    priv root: str
+}
+
+/// This process holds the lock on the server root `root`, so the directories of its repositories may
+/// be made, moved and removed.
+pub struct Hosting {
+    priv root: str
+}
+
+/// Makes `root` if needed and locks its [[LOCK_FILE]] without waiting.
+pub fn RootLock.take(root: str) -> RootLock needs { std.sys.Fs } fails { std.sys.IoError, bloodline.AlreadyOpen } {
+    std.sys.Fs.make_dir_all(root)?
+    let fd = std.sys.Fs.open(std.path.join(root, LOCK_FILE), std.sys.OpenHow.ReadWriteCreate)?
+    std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail bloodline.AlreadyOpen { dir: root.clone() }
+        },
+        e => {
+            std.sys.Fs.close_quiet(move fd)
+            fail e
+        },
+    }
+    RootLock { fd: move fd, root: root.clone() }
+}
+
+pub fn RootLock.hosting(l: RootLock) -> Hosting { Hosting { root: l.root.clone() } }
+
+pub fn RootLock.release(move l: RootLock) needs { std.sys.Fs } {
+    let RootLock { fd, root: _ } = move l
+    std.sys.Fs.close_quiet(move fd)
+}
+
+pub fn Hosting.root(h: Hosting) -> str { h.root.clone() }
+
+/// Empties [[STAGING]] and [[TRASH]]: they hold only what a cut left half made or half removed.
+pub fn Hosting.clear_scratch(h: Hosting) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for kept in [STAGING, TRASH] {
+        let scratch = std.path.join(h.root, kept)
+        if std.sys.Fs.exists(scratch)? { std.sys.Fs.remove_tree(scratch)? }
+    }
+}
+
+/// Moves `staging/<org>/<name>`, a whole repository on disk, to `repos/<org>/<name>`. The rename is
+/// the moment the repository exists: a cut before it leaves it in [[STAGING]], emptied at start.
+pub fn Hosting.publish(h: Hosting, org: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } requires is_part(org) && is_part(name) {
+    let into = std.path.join(std.path.join(h.root, REPOS), org)
+    std.sys.Fs.make_dir_all(into)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.join(h.root, REPOS)))?
+    std.sys.Fs.rename(std.path.join(std.path.join(std.path.join(h.root, STAGING), org), name), std.path.join(into, name))?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(into))?
+}
+
+/// Moves `staging/repos`, holding the first repository, to [[REPOS]], so a new root gets its
+/// repositories and its first one at once: a cut before the rename leaves the root new.
+pub fn Hosting.found(h: Hosting) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.rename(std.path.join(std.path.join(h.root, STAGING), REPOS), std.path.join(h.root, REPOS))?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(h.root))?
+}
