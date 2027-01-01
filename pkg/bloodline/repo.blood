@@ -212,26 +212,26 @@ pub fn Repo.commit_by(r: Repo, move c: Changeset, by: Option<Provenance>) -> str
     id
 }
 
-/// Writes `n` in a record of its own once the names, as the log folds them so far, take it, and returns
-/// once reads see it. One in effect already writes nothing, nor one that conflicts: the conflict is the answer.
-/// A failure once `n` may be on disk but is not yet synced is `NameUnknown`: sending it again answers whether it is.
-priv fn name_record(r: Repo, n: Naming, by: Option<Provenance>) -> Option<NameConflict> needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+/// Writes `n` in a record of its own once the names or the directory, as the log folds them so far, take it, and
+/// returns once reads see it. One in effect already writes nothing, nor one that conflicts: the conflict is the answer.
+/// A failure once `n` may be on disk but is not yet synced is [[rec_unknown]]: sending it again answers whether it is.
+priv fn name_record(r: Repo, n: Recorded, by: Option<Provenance>) -> Option<NameConflict> needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
     errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
     let (refused, end, unsynced) = r.state.with { mut s =>
         catch_up(r.log, mut s)?
         let refused: Option<NameConflict> = .None
-        while refused.is_none() && !s.index.names.holds(n) {
-            s.index.names.check(n, s.index.main_ids.len())?
-            refused = s.index.names.conflict(n)
+        while refused.is_none() && !rec_holds(s.index, n) {
+            rec_check(s.index, n)?
+            refused = rec_conflict(s.index, n)
             if refused.is_none() {
                 if s.broken { fail Broken { kind: .WriteFailed } }
-                let took = record(r.log, mut s, Entry { main: false, naming: .Some(n.clone()), by: by.clone() }) catch { std.sys.IoError { kind, path } => fail unknown(.NameUnknown, "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(.NameUnknown, "$kind") }
+                let took = record(r.log, mut s, rec_entry(n, by)) catch { std.sys.IoError { kind, path } => fail unknown(rec_unknown(n), "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(rec_unknown(n), "$kind") }
                 if !took { catch_up(r.log, mut s)? }
             }
         }
-        (refused, s.end, refused.is_none() && s.index.names.held_since(n) >= s.shown.upto().end)
+        (refused, s.end, refused.is_none() && rec_since(s.index, n) >= s.shown.upto().end)
     }
-    if !unsynced { r.wait_synced(end)? } else { r.wait_synced(end) catch { std.sys.IoError { kind, path } => fail unknown(.NameUnknown, "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(.NameUnknown, "$kind") } }
+    if !unsynced { r.wait_synced(end)? } else { r.wait_synced(end) catch { std.sys.IoError { kind, path } => fail unknown(rec_unknown(n), "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(rec_unknown(n), "$kind") } }
     refused
 }
 
@@ -264,7 +264,7 @@ pub fn Repo.land_by(r: Repo, id: str, by: Option<Provenance>) -> str needs { std
 }
 
 /// A write whose record may be on disk failed for `why`: a restart may or may not find it.
-priv fn unknown(kind: Broken.Kind, why: str) -> Broken requires kind == .LandUnknown || kind == .NameUnknown { Broken { kind, detail: why.clone() } }
+priv fn unknown(kind: Broken.Kind, why: str) -> Broken requires kind == .LandUnknown || kind == .NameUnknown || kind == .EnrollUnknown { Broken { kind, detail: why.clone() } }
 
 /// Folds in what other servers sharing the [[LogStore]] wrote since this one last looked, so a
 /// read that follows a landing on any of them sees it, once it is on this disk too. The store is

@@ -77,16 +77,17 @@ pub linear struct Index {
     priv drafts: std.SecureMap<str, Draft>
     priv landed: bloodline.table.IdTable
     priv names: Names
+    priv directory: Directory
 }
 
 /// An index with nothing in it, keeping landed drafts in `landed`, an empty [[fresh_landed]].
 pub fn Index.new(key: std.crypto.SipKey, move main_ids: MainIds, move landed: bloodline.table.IdTable) -> Index requires landed.len() == 0 {
-    Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed, names: Names.new(key) }
+    Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed, names: Names.new(key), directory: Directory.new(key) }
 }
 
 /// An index over tables an earlier run left, as a [[Checkpoint]] names them.
 pub fn Index.reopened(key: std.crypto.SipKey, move main_ids: MainIds, move landed: bloodline.table.IdTable) -> Index {
-    Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed, names: Names.new(key) }
+    Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed, names: Names.new(key), directory: Directory.new(key) }
 }
 
 pub fn Index.close(move x: Index) needs { std.sys.Fs } {
@@ -197,6 +198,11 @@ priv fn Entry.on_main(e: Entry) -> u64 { if e.main { e.sets.len() + e.lands.len(
 /// [[Index.apply]] to an index whose main held `start` positions: main grows by exactly the
 /// changesets `e` puts on it, and never moves back.
 priv fn Index.apply_from(mut x: Index, move e: Entry, at: u64, start: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires start == x.main_ids.len() ensures { _ => x.main_ids.len() == start + e.on_main() } {
+    if e.enrollment is .Some(d) {
+        if e.main || !e.sets.is_empty() || !e.lands.is_empty() || e.naming is .Some(_) { fail Broken { kind: .CorruptLog } }
+        x.directory.apply(d, e.by, at) catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => fail Broken { kind: .CorruptLog } }
+        return
+    }
     if e.naming is .Some(n) {
         if e.main || !e.sets.is_empty() || !e.lands.is_empty() { fail Broken { kind: .CorruptLog } }
         x.names.apply(n, e.by, at, start) catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => fail Broken { kind: .CorruptLog } }

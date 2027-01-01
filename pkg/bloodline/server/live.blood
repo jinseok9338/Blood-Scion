@@ -81,7 +81,7 @@ priv fn answer_broken(op: str, kind: bloodline.Broken.Kind, at: u64, detail: str
     let p = bloodline.Broken { kind, at }.problem()
     Audit.record(Event { event: "failed", route: op.clone(), status: 503, detail: if detail.is_empty() { p.why.clone() } else { detail.clone() } })
     let answer = http.Response.json(503, p)
-    http.Answered { answer: if kind == .LandUnknown || kind == .NameUnknown { answer.with_header("retry-after", "$UNKNOWN_RETRY_SECS") } else { answer } }
+    http.Answered { answer: if kind == .LandUnknown || kind == .NameUnknown || kind == .EnrollUnknown { answer.with_header("retry-after", "$UNKNOWN_RETRY_SECS") } else { answer } }
 }
 
 /// Seconds a client waits before sending again a landing, tag or pointer move whose outcome is unknown.

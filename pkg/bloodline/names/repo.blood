@@ -7,7 +7,7 @@ namespace bloodline
 pub fn Repo.tag(r: Repo, name: str, rev: str, note: Option<TagNote>, by: Option<Provenance>) -> Tagged needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, NameConflict, Broken } {
     check_name(name)?
     let pos = r.state.with { mut s => position(s, rev)? }
-    if name_record(r, Naming.Tag { name: name.clone(), pos, note: note.clone() }, by)? is .Some(c) { fail c }
+    if name_record(r, Recorded.Name { n: Naming.Tag { name: name.clone(), pos, note: note.clone() } }, by)? is .Some(c) { fail c }
     r.tag_named(name)?
 }
 
@@ -15,7 +15,7 @@ pub fn Repo.tag(r: Repo, name: str, rev: str, note: Option<TagNote>, by: Option<
 /// and the name is never given again. Deleting it again writes nothing.
 pub fn Repo.untag(r: Repo, name: str, why: str, by: Option<Provenance>) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
     check_name(name)?
-    let _ = name_record(r, Naming.Untag { name: name.clone(), why: why.clone() }, by)?
+    let _ = name_record(r, Recorded.Name { n: Naming.Untag { name: name.clone(), why: why.clone() } }, by)?
 }
 
 /// The tag `name` as reads see the log: standing, or deleted by an admin.
@@ -33,7 +33,7 @@ pub fn Repo.tags(r: Repo) -> Vec<Tagged> { r.state.with { mut s => s.index.names
 pub fn Repo.move_pointer(r: Repo, name: str, rev: str, why: str, by: Option<Provenance>) -> Pointer needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, NameConflict, Broken } {
     check_name(name)?
     let pos = r.state.with { mut s => position(s, rev)? }
-    if name_record(r, Naming.Move { name: name.clone(), pos, why: why.clone() }, by)? is .Some(c) { fail c }
+    if name_record(r, Recorded.Name { n: Naming.Move { name: name.clone(), pos, why: why.clone() } }, by)? is .Some(c) { fail c }
     r.pointer(name)?
 }
 

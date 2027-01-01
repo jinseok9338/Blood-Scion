@@ -1,0 +1,188 @@
+namespace bloodline
+
+/// Two names, `a` and `b`, and two teams of org `a`, as the model sees them. A name is 0 for
+/// none, 1 a user, 2 a disabled user, 3 an org, 4 a disabled org. A team is 0 for none, 1 at the
+/// top, 2 under the other team, and 10 more once disabled; its members are bits, one per name.
+@derive(Eq, Hash, Show)
+priv struct DirState {
+    who: Vec<u8>
+    teams: Vec<u8>
+    members: Vec<u8>
+}
+
+priv fn dir_start() -> DirState { DirState { who: [0, 0], teams: [0, 0], members: [0, 0] } }
+
+@derive(Copy, Eq, Show)
+priv enum DirAct {
+    User { n: u8 },
+    Org { n: u8 },
+    Team { t: u8, nested: bool },
+    Join { t: u8, n: u8 },
+    Leave { t: u8, n: u8 },
+    DisableUser { n: u8 },
+    DisableOrg { n: u8 },
+    DisableTeam { t: u8 },
+}
+
+/// A name is a user or an org, never both, and never given again. A team is made in an org
+/// standing, under a team standing or at the top, once. Only a standing user joins, and only a
+/// standing team of a standing org. Anyone leaves. What is disabled stays so.
+@derive(Copy)
+priv struct DirModel {}
+
+impl verify.Model<DirState, DirAct> for DirModel {
+    fn init(_m: Self, mut out: Vec<DirState>) { out.push(dir_start()) }
+    fn actions(_m: Self, _s: DirState, mut out: Vec<DirAct>) {
+        for i in 0u8..2 {
+            out.push(DirAct.User { n: i })
+            out.push(DirAct.Org { n: i })
+            out.push(DirAct.DisableUser { n: i })
+            out.push(DirAct.DisableOrg { n: i })
+            out.push(DirAct.Team { t: i, nested: false })
+            out.push(DirAct.Team { t: i, nested: true })
+            out.push(DirAct.DisableTeam { t: i })
+            for n in 0u8..2 {
+                out.push(DirAct.Join { t: i, n })
+                out.push(DirAct.Leave { t: i, n })
+            }
+        }
+    }
+    fn step(_m: Self, s: DirState, a: DirAct) -> Option<DirState> {
+        let next = s.clone()
+        match a {
+            DirAct.User { n } => { if s.who[n.to_u64()] == 0 { next.who[n.to_u64()] = 1 } },
+            DirAct.Org { n } => { if s.who[n.to_u64()] == 0 { next.who[n.to_u64()] = 3 } },
+            DirAct.DisableUser { n } => { if s.who[n.to_u64()] == 1 { next.who[n.to_u64()] = 2 } },
+            DirAct.DisableOrg { n } => { if s.who[n.to_u64()] == 3 { next.who[n.to_u64()] = 4 } },
+            DirAct.Team { t, nested } => {
+                let up = s.teams[1 - t.to_u64()]
+                if s.who[0] == 3 && s.teams[t.to_u64()] == 0 && (!nested || (up != 0 && up < 10)) { next.teams[t.to_u64()] = if nested { 2 } else { 1 } }
+            },
+            DirAct.DisableTeam { t } => { if s.teams[t.to_u64()] != 0 && s.teams[t.to_u64()] < 10 { next.teams[t.to_u64()] += 10 } },
+            DirAct.Join { t, n } => {
+                if s.who[0] == 3 && s.teams[t.to_u64()] != 0 && s.teams[t.to_u64()] < 10 && s.who[n.to_u64()] == 1 { next.members[t.to_u64()] = s.members[t.to_u64()] | (1u8 << n) }
+            },
+            DirAct.Leave { t, n } => { next.members[t.to_u64()] = s.members[t.to_u64()] & (255u8 - (1u8 << n)) },
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<DirAct> for DirModel {
+    fn action_name(_m: Self, a: DirAct) -> str { "$a" }
+}
+
+priv fn dir_name(n: u8) -> str { if n == 0 { "a" } else { "b" } }
+priv fn dir_team(t: u8) -> str { if t == 0 { "t0" } else { "t1" } }
+
+/// The change a client asks for to take `a`.
+priv fn dir_change(a: DirAct) -> Enrollment {
+    match a {
+        DirAct.User { n } => Enrollment.User { name: dir_name(n), display: "" },
+        DirAct.Org { n } => Enrollment.Org { name: dir_name(n), display: "" },
+        DirAct.DisableUser { n } => Enrollment.Disable { who: Principal.User { name: dir_name(n) }, why: "model" },
+        DirAct.DisableOrg { n } => Enrollment.Disable { who: Principal.Org { name: dir_name(n) }, why: "model" },
+        DirAct.Team { t, nested } => Enrollment.Team { org: "a", name: dir_team(t), parent: if nested { dir_team(1 - t) } else { "" }, display: "" },
+        DirAct.DisableTeam { t } => Enrollment.Disable { who: Principal.Team { org: "a", name: dir_team(t) }, why: "model" },
+        DirAct.Join { t, n } => Enrollment.Join { org: "a", team: dir_team(t), user: dir_name(n) },
+        DirAct.Leave { t, n } => Enrollment.Leave { org: "a", team: dir_team(t), user: dir_name(n) },
+    }
+}
+
+/// What a client reads of the names and teams; a state no model reaches when the lists and the
+/// reads of each disagree.
+priv fn dir_seen(x: Directory) -> DirState {
+    let s = dir_start()
+    for n in 0u8..2 {
+        let name = dir_name(n)
+        if x.user(name) is .Some(u) { s.who[n.to_u64()] = if u.disabled is .Some(_) { 2 } else { 1 } }
+        if x.org(name) is .Some(o) { s.who[n.to_u64()] = if o.disabled is .Some(_) { 4 } else { 3 } }
+    }
+    for t in 0u8..2 {
+        let .Some(team) = x.team("a", dir_team(t)) else { continue }
+        s.teams[t.to_u64()] = (if team.parent.is_empty() { 1u8 } else { 2u8 }) + (if team.disabled is .Some(_) { 10u8 } else { 0u8 })
+        for n in 0u8..2 { if team.members.contains(dir_name(n)) { s.members[t.to_u64()] += 1u8 << n } }
+    }
+    if [u.name.clone() for u in x.users()] != [dir_name(n) for n in 0u8..2 if (s.who[n.to_u64()] == 1 || s.who[n.to_u64()] == 2)] { return DirState { who: [], teams: [], members: [] } }
+    if [t.name.clone() for t in x.teams("a")] != [dir_team(t) for t in 0u8..2 if s.teams[t.to_u64()] != 0] { return DirState { who: [], teams: [], members: [] } }
+    s
+}
+
+/// Folds `a` in at offset `at` as a writer would: nothing when it holds, nothing when refused.
+priv fn dir_step(mut x: Directory, a: DirAct, at: u64) {
+    let e = dir_change(a)
+    if x.holds(e) { return }
+    let _: Option<()> = try { .Some(x.apply(e, .None, at)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
+}
+
+priv struct DirSut {
+    acts: Vec<DirAct>
+}
+
+impl verify.Sut<DirState, DirAct> for DirSut {
+    fn reset(mut sut: Self) { sut.acts = [] }
+    fn apply(mut sut: Self, a: DirAct) fails { verify.Refused } { sut.acts.push(a) }
+    fn observe(sut: Self) -> DirState {
+        provide { std.sys.Random.Fixed } {
+            let got: Option<DirState> = try {
+                let x = Directory.new(std.crypto.SipKey.random()?)
+                for i in 0..sut.acts.len() { dir_step(mut x, sut.acts[i], i + 1) }
+                dir_seen(x)
+            }
+            got ?? DirState { who: [], teams: [], members: [] }
+        }
+    }
+}
+
+test "users, orgs and nested teams are made, joined, left, refused and disabled as the model does, every reachable step" {
+    let sp = verify.spec<DirModel, DirState, DirAct>(DirModel {})
+    let space = sp.explore(.{ name: "directory" })
+    let sut = DirSut { acts: [] }
+    sp.conform(space, mut sut, .{ name: "directory" })
+    assert space.states_len() > 300
+}
+
+/// Sends `a` to the directory `r` keeps, as a client would; a refusal changes nothing.
+priv fn dir_send(r: Repo, a: DirAct) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Broken } {
+    let _: Option<()> = try { .Some(r.enroll(dir_change(a), .None)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None, _ => ? }
+}
+
+/// Runs `acts` on the directory of `/r`, reopening it after each act whose index is in `breaks`,
+/// with its checkpoint gone when that index is even, and answers what it reads at the end.
+priv fn dir_sessions(acts: [DirAct], breaks: Vec<u64>) -> DirState needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError, std.os.Errno, Broken, AlreadyOpen, Unsupported } {
+    let at: u64 = 0
+    loop {
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        while at < acts.len() {
+            dir_send(r, acts[at])?
+            at += 1
+            if breaks.contains(at - 1) { break }
+        }
+        if at >= acts.len() { return dir_seen(r.directory()) }
+        if at % 2 == 1 && std.sys.Fs.exists("/r/$CHECK_FILE")? { std.sys.Fs.remove("/r/$CHECK_FILE")? }
+    }
+}
+
+test "long random runs of directory changes with restarts, from the checkpoint or the whole log, read as the model does, also after a power cut" (seed: u64, mut t: std.Tape) {
+    let m = DirModel {}
+    let s = dir_start()
+    let acts: Vec<DirAct> = []
+    let breaks: Vec<u64> = []
+    for i in 0..40u64 {
+        let options: Vec<DirAct> = []
+        verify.Model.actions(m, s, mut options)
+        let a = options[t.pick(options.len())]
+        acts.push(a)
+        if t.pick(6) == 0 { breaks.push(i) }
+        s = verify.Model.step(m, s, a) ?? s
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, LogStore.None } {
+        std.sys.Fs.make_dir_all("/r")?
+        assert dir_sessions(acts, breaks)? == s
+        std.sim.Disk.crash(seed)
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        assert dir_seen(r.directory()) == s
+    }
+}
