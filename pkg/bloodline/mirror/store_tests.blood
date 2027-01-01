@@ -37,7 +37,7 @@ test "objects past a cut are not found though the table still names them, and ar
         let a = g.put(.Blob, std.bytes.of_str("a"), 0)?
         let end = g.end()
         let b = g.put(.Blob, std.bytes.of_str("b"), 0)?
-        g.cut(end)?
+        g.cut(end, 0)?
         assert g.find(b)?.is_none() && g.find(a)?.is_some()
         let c = g.put(.Blob, std.bytes.of_str("c"), 0)?
         assert g.find(b)?.is_none() && g.find(c)? == .Some((end, 0))
@@ -184,7 +184,7 @@ test "records stay in memory, readable and cut like written ones, until a flush 
             let b = g.put(.Blob, std.bytes.of_str("b"), 0)?
             assert !g.settled() && objects_size()? == GIT_HEAD
             assert g.get(a)?.is_some() && g.get(b)?.is_some() && g.end_of(a)? == .Some(end)
-            g.cut(end)?
+            g.cut(end, 0)?
             assert g.find(b)?.is_none() && g.get(a)?.is_some()
             let c = g.put(.Blob, std.bytes.of_str("c"), 0)?
             g.flush()?
