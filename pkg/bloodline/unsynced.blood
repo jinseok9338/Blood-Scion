@@ -71,3 +71,12 @@ priv fn written_to(s: State, id: str) -> Option<u64> needs { std.sys.Fs } fails 
     for u in s.unnamed { if u.id == id { return .Some(u.start + u.len) } }
     .None
 }
+
+/// Returns the ids of the blobs `ws` wrote, in order, once one sync has put the pack on disk past
+/// all of them.
+pub fn Repo.wait_blobs(r: Repo, ws: [Written]) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { ids => ids.len() == ws.len() } {
+    let upto: u64 = 0
+    for w in ws { upto = std.num.max(upto, w.upto) }
+    r.wait_packed(upto)?
+    [w.id.clone() for w in ws]
+}

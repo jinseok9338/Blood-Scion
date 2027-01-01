@@ -1,0 +1,35 @@
+namespace bloodline
+
+priv fn framed(blobs: [(str, Vec<u8>)]) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    for (base, bytes) in blobs { push_frame(mut body, base, bytes) }
+    body
+}
+
+test "blobs put in one batch read back whole in the order sent, one grown from a blob before it and one sent twice stored once" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let base = r.put_blob(version(0), "")?
+        let size = std.sys.Fs.stat("/r/blobs.pack")?.len
+        let ids = r.put_blobs(framed([(base.clone(), version(1)), (NO_BASE, std.bytes.of_str("x")), (base.clone(), version(1))]).view_of())?
+        assert ids == [hex_id(version(1)), hex_id(std.bytes.of_str("x")), hex_id(version(1))]
+        assert r.get_blob(ids[0])? == version(1) && r.get_blob(ids[1])? == std.bytes.of_str("x")
+        assert std.sys.Fs.stat("/r/blobs.pack")?.len - size < version(1).len() / 4
+        assert r.put_blobs([])?.is_empty()
+    }
+}
+
+test "a batch body cut short is refused as bad frames, and one of more than BATCH_IDS blobs as too many" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let body = framed([(NO_BASE, std.bytes.of_str("abc"))])
+        let cut = try { let _ = r.put_blobs(body.view_of()[0..body.len() - 1])?; "stored" } catch { Invalid { kind, .. } => "$kind", _ => ? }
+        assert cut == "Kind.BadFrames"
+        let many = framed([(NO_BASE, std.bytes.of_str("$i")) for i in 0..BATCH_IDS + 1])
+        let refused = try { let _ = r.put_blobs(many.view_of())?; "stored" } catch { Invalid { kind, .. } => "$kind", _ => ? }
+        assert refused == "Kind.TooManyIds"
+        assert !r.has_blob(hex_id(std.bytes.of_str("abc")))?
+    }
+}

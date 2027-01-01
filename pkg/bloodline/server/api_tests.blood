@@ -87,10 +87,10 @@ test "a malformed blob id is a 400 with the reason and an unknown one is a 404" 
     }
 }
 
-test "PUT /blobs and an upload part each take at most one part, the size send_blob splits at" {
-    for op in ["put_blob", "upload_part"] {
+test "PUT /blobs and an upload part each take at most one part, the size send_blob splits at, and PUT /blobs/many one chunk, the size Batch splits at" {
+    for (op, most) in [("put_blob", bloodline.UPLOAD_PART), ("upload_part", bloodline.UPLOAD_PART), ("put_blobs", bloodline.CHUNK)] {
         let ep = bloodline.Api.Http.contract().find(op) ?? fail std.NotFound {}
-        assert ep.max_body == .Some(bloodline.UPLOAD_PART)
+        assert ep.max_body == .Some(most)
     }
 }
 
@@ -184,5 +184,19 @@ test "git fields sent with a commit over HTTP come back in the log, and a gitlin
         let bad = bloodline.Change { path: "sub", blob, kind: sub.kind.clone() }
         let refused = try { let _ = api.commit(bloodline.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [bad] }, .None)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
         assert refused == 400
+    }
+}
+
+test "blobs sent in batches over HTTP come back as their ids in the order added, and each reads back whole" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let first = api.put_blob(std.bytes.of_str("version 1"), .None)?
+        let sent: Vec<Vec<u8>> = [std.bytes.of_str("version 2"), std.bytes.of_str("other"), std.bytes.of_str("version 2"), [0u8 for _ in 0..600_000]]
+        let batch = bloodline.Batch.new()
+        for b in sent { batch.add(b, .Some(first.clone())) }
+        let ids = batch.send(api)?
+        assert ids == [bloodline.hex_id(b) for b in sent]
+        for b in sent { assert api.get_blob(bloodline.hex_id(b))? == b }
+        assert batch.send(api)?.is_empty()
     }
 }

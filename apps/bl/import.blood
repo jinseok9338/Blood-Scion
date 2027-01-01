@@ -39,12 +39,15 @@ priv fn main_blobs(api: bloodline.Api.Http.Client, head: str) -> Map<str, str> n
 }
 
 /// The changes `diffs` of commit `sha` make, each new file's bytes read from `objects` and
-/// uploaded against the blob its path had. `files` follows each path to its blob.
+/// uploaded against the blob its path had, together in batches of up to one request, so the server
+/// syncs once for each. `files` follows each path to its blob.
 priv fn changes_of(api: bloodline.Api.Http.Client, mut objects: GitPipe, mut files: Map<str, str>, sha: str, diffs: [GitDiff]) -> Vec<bloodline.Change>
     needs { http.Call }
     fails { http.ClientError, std.sys.IoError, NotImported }
 {
     let out: Vec<bloodline.Change> = []
+    let batch = bloodline.Batch.new()
+    let waiting: Vec<u64> = []
     for d in diffs {
         let path = bloodline.git.path_text(d.path)
         if d.mode == "000000" || d.mode == "160000" {
@@ -56,13 +59,28 @@ priv fn changes_of(api: bloodline.Api.Http.Client, mut objects: GitPipe, mut fil
         let blob = if d.was == d.now && base is .Some(b) { b.clone() } else {
             let bytes = objects.object(d.now, "blob")? ?? fail NotImported { kind: .GitFailed, commit: sha.clone(), detail: "git cat-file gave no blob ${d.now}" }
             if bytes.len() > bloodline.MAX_BLOB { fail NotImported { kind: .Unfit, commit: sha.clone(), detail: "$path is over ${bloodline.MAX_BLOB} bytes" } }
-            bloodline.send_blob(api, bytes, base)?
+            if !bloodline.fits_batch(bytes) { bloodline.send_blob(api, bytes, base)? } else {
+                if batch.full(bytes) { name_sent(mut out, mut files, mut waiting, batch.send(api)?) }
+                batch.add(bytes, base)
+                waiting.push(out.len())
+                ""
+            }
         }
         files.insert(path.clone(), blob.clone())
         let git_mode = if d.raw.is_empty() || d.raw == d.mode { "" } else { d.raw.clone() }
         out.push(bloodline.Change { path, blob, exec: d.mode == "100755", kind: if d.mode == "120000" { .Some(.Symlink) } else { .None }, git_mode })
     }
+    name_sent(mut out, mut files, mut waiting, batch.send(api)?)
     out
+}
+
+/// Gives the changes at `waiting`, in order, the blob ids a batch answered for them, and empties it.
+priv fn name_sent(mut out: Vec<bloodline.Change>, mut files: Map<str, str>, mut waiting: Vec<u64>, ids: [str]) requires ids.len() == waiting.len() ensures { _ => waiting.is_empty() } {
+    for i in 0..ids.len() {
+        out[waiting[i]].blob = ids[i].clone()
+        files.insert(out[waiting[i]].path.clone(), ids[i].clone())
+    }
+    waiting.clear()
 }
 
 /// Lands, oldest first, at most `limit` first-parent commits of `rev` in the git repository at

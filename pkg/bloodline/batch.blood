@@ -42,3 +42,17 @@ pub fn read_frames(body: [u8]) -> Vec<(str, Vec<u8>)> fails { std.Malformed } {
     }
     out
 }
+
+/// The base a frame of `PUT /blobs/many` names for a blob that grew from none: no blob has this id.
+pub const NO_BASE: str = "0000000000000000000000000000000000000000000000000000000000000000"
+
+/// Stores each blob of `body`, framed as [[read_frames]] reads them with the blob it most likely
+/// grew from (the `base` of [[Repo.put_blob]], [[NO_BASE]] for none) in place of its own id, and
+/// returns their ids in order once one sync has put them all on disk.
+pub fn Repo.put_blobs(r: Repo, body: [u8]) -> Vec<str> needs { std.sys.Fs, BlobStore, Squeeze } fails { std.sys.IoError, Invalid, Damaged, Broken } {
+    let frames = read_frames(body) catch { std.Malformed { .. } => fail Invalid { kind: .BadFrames } }
+    if frames.len() > BATCH_IDS { fail Invalid { kind: .TooManyIds } }
+    let ws: Vec<Written> = []
+    for (base, bytes) in frames { ws.push(r.write_blob(bytes, base)?) }
+    r.wait_blobs(ws)?
+}

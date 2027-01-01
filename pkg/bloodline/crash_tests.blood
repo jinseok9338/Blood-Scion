@@ -72,7 +72,7 @@ test "a landing that was acknowledged survives a power cut" (seed: u64) {
 priv fn raw(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 
 /// Writes three blobs, one twice, before waiting on any, waits on them out of order, puts a fourth
-/// as a delta from one of them, then commits and lands all four. `acked` gets each blob's bytes
+/// as a delta from one of them and two more in one batch, then commits and lands all six. `acked` gets each blob's bytes
 /// once a wait or put answers for it, as a server answers an upload.
 priv fn grouped_puts(mut acked: Vec<Vec<u8>>) needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported } {
     let r = Repo.open_with("/r", 1)?
@@ -90,7 +90,13 @@ priv fn grouped_puts(mut acked: Vec<Vec<u8>>) needs { Squeeze, std.sys.Fs, std.s
     acked.push(raw("ab"))
     let _ = r.wait_blob(c)?
     acked.push(raw("c"))
-    let changes = [Change { path: p.clone(), blob: hex_id(raw(p)) } for p in ["a", "ab", "b", "c"]]
+    let body = std.bytes.Bytes.new()
+    push_frame(mut body, hex_id(raw("c")), raw("cd"))
+    push_frame(mut body, NO_BASE, raw("e"))
+    let _ = r.put_blobs(body.view_of())?
+    acked.push(raw("cd"))
+    acked.push(raw("e"))
+    let changes = [Change { path: p.clone(), blob: hex_id(raw(p)) } for p in ["a", "ab", "b", "c", "cd", "e"]]
     let _ = r.land(r.commit(Changeset { parent: "", author: "t", message: "four", time: 1, changes })?)?
 }
 
@@ -99,13 +105,13 @@ priv fn grouped_puts(mut acked: Vec<Vec<u8>>) needs { Squeeze, std.sys.Fs, std.s
 priv fn acked_after_reboot(acked: Vec<Vec<u8>>) -> bool needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported, std.Malformed } {
     let r = Repo.open_with("/r", 1)?
     defer Repo.close(move r)
-    for p in ["a", "ab", "b", "c"] {
+    for p in ["a", "ab", "b", "c", "cd", "e"] {
         let id = hex_id(raw(p))
         let must = acked.contains(raw(p))
         if (must || r.has_blob(id)?) && r.get_blob(id)? != raw(p) { return false }
     }
     let files = r.list("main", "")?
-    if files.len() != 0 && files.len() != 4 { return false }
+    if files.len() != 0 && files.len() != 6 { return false }
     for f in files { if text_at(r, "main", f.path)? != f.path { return false } }
     tree_agrees(r)?
 }

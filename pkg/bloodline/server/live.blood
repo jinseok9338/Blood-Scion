@@ -16,6 +16,8 @@ pub layer Live(dir: str): bloodline.Api, GitRead, Exporter needs { Opener, blood
 
     fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered } { put_blob_on(s, data, base)? }
 
+    fn put_blobs(data: [u8]) -> Vec<str> fails { http.Answered } { put_blobs_on(s, data)? }
+
     fn start_upload() -> str fails { http.Answered } { start_upload_on(s)? }
 
     fn upload_part(id: str, data: [u8], offset: u64) -> u64 fails { http.Answered } { upload_part_on(s, id, data, offset)? }

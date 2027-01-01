@@ -12,6 +12,17 @@ priv fn put_blob_on(s: std.sync.Shared<Served>, data: [u8], base: Option<str>) -
     } })?
 }
 
+priv fn put_blobs_on(s: std.sync.Shared<Served>, data: [u8]) -> Vec<str> needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, Audit } fails { http.Answered } {
+    on(s, { repo, _ => try {
+        repo.put_blobs(data) catch {
+            bloodline.Invalid { kind, paths } => fail answer("put_blobs", 400, bloodline.Invalid { kind, paths }.problem()),
+            bloodline.Damaged { id: bad, at } => fail answer_damaged("put_blobs", bad, at),
+            bloodline.Broken { kind, at, detail } => fail answer_broken("put_blobs", kind, at, detail),
+            std.sys.IoError { kind, path } => fail internal("put_blobs", "${std.text.show(kind)} $path"),
+        }
+    } })?
+}
+
 priv fn start_upload_on(s: std.sync.Shared<Served>) -> str needs { std.sys.Fs, std.sys.Random, Audit } fails { http.Answered } {
     on(s, { repo, _ => try {
         repo.start_upload() catch {
