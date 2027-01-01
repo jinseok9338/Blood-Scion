@@ -1,0 +1,126 @@
+/// The server's users, orgs and teams: the records of its directory's log, folded in. No IO.
+namespace bloodline
+
+/// Whom a record is about. Users and orgs share one namespace; a team's name is its org's own.
+@derive(std.Json, Eq, Show)
+pub enum Principal {
+    User { name: str },
+    Org { name: str },
+    Team { org: str, name: str },
+}
+
+/// A record's change to the directory; who made it is the record's `by`. A team nests under
+/// `parent` in its org, "" for none, set when it is made and never changed. `Disable` keeps the
+/// record, and its name stays taken for good.
+@derive(std.Json, Eq, Show)
+pub enum Enrollment {
+    User { name: str, display: str },
+    Org { name: str, display: str },
+    Team { org: str, name: str, parent: str, display: str },
+    Join { org: str, team: str, user: str },
+    Leave { org: str, team: str, user: str },
+    Disable { who: Principal, why: str },
+}
+
+/// Who made a principal, and the log offset of the record.
+@derive(std.Json, Eq, Show)
+pub struct Made {
+    pub by: Option<Provenance> = .None
+    pub at: u64
+}
+
+/// Who disabled a principal, why, and the log offset of the record.
+@derive(std.Json, Eq, Show)
+pub struct Disabled {
+    pub by: Option<Provenance> = .None
+    pub why: str
+    pub at: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct User {
+    pub name: str
+    pub display: str = ""
+    pub made: Made
+    pub disabled: Option<Disabled> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Org {
+    pub name: str
+    pub display: str = ""
+    pub made: Made
+    pub disabled: Option<Disabled> = .None
+}
+
+/// A team of `org`, under team `parent` of the same org or "" for none; `members` are user names, sorted.
+@derive(std.Json, Eq, Show)
+pub struct Team {
+    pub org: str
+    pub name: str
+    pub parent: str = ""
+    pub display: str = ""
+    pub members: Vec<str> = []
+    pub made: Made
+    pub disabled: Option<Disabled> = .None
+}
+
+/// A change folded in, with who made it and where its record is.
+priv struct Enrolled {
+    priv change: Enrollment
+    priv by: Option<Provenance>
+    priv at: u64
+}
+
+/// The directory as the log folds it so far, keyed with a per-process secret like the index's
+/// drafts, and every change folded in, oldest first.
+pub struct Directory {
+    priv key: std.crypto.SipKey
+    priv users: std.SecureMap<str, User>
+    priv orgs: std.SecureMap<str, Org>
+    priv teams: std.SecureMap<str, Team>
+    priv done: Vec<Enrolled>
+}
+
+pub fn Directory.new(key: std.crypto.SipKey) -> Directory {
+    Directory { key, users: std.SecureMap.with_key(key), orgs: std.SecureMap.with_key(key), teams: std.SecureMap.with_key(key), done: [] }
+}
+
+/// Offsets of the records folded in, oldest first: what a restart point keeps so a restart reads them again.
+pub fn Directory.records(x: Directory) -> Vec<u64> { [d.at for d in x.done] }
+
+priv fn team_key(org: str, name: str) -> str { "$org/$name" }
+
+pub fn Directory.user(x: Directory, name: str) -> Option<User> { x.users.get_cloned(name) }
+pub fn Directory.org(x: Directory, name: str) -> Option<Org> { x.orgs.get_cloned(name) }
+pub fn Directory.team(x: Directory, org: str, name: str) -> Option<Team> { x.teams.get_cloned(team_key(org, name)) }
+
+/// The users, by name.
+pub fn Directory.users(x: Directory) -> Vec<User> {
+    let out = [u for k in x.users.keys_view() if (x.users.get_cloned(k) is .Some(u))]
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// The orgs, by name.
+pub fn Directory.orgs(x: Directory) -> Vec<Org> {
+    let out = [o for k in x.orgs.keys_view() if (x.orgs.get_cloned(k) is .Some(o))]
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// The teams of `org`, by name.
+pub fn Directory.teams(x: Directory, org: str) -> Vec<Team> {
+    let out = [t for k in x.teams.keys_view() if (x.teams.get_cloned(k) is .Some(t) && t.org == org)]
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// Whether `who` is on record and disabled.
+pub fn Directory.is_disabled(x: Directory, who: Principal) -> bool {
+    match who {
+        Principal.User { name } => x.user(name) is .Some(u) && u.disabled is .Some(_),
+        Principal.Org { name } => x.org(name) is .Some(o) && o.disabled is .Some(_),
+        Principal.Team { org, name } => x.team(org, name) is .Some(t) && t.disabled is .Some(_),
+    }
+}
