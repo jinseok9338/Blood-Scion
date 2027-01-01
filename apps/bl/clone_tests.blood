@@ -172,11 +172,13 @@ test "a listed gitlink names a commit and no blob, and a listed file names a blo
     }
 }
 
-priv layer AsToken(t: bloodline.server.Tokens, token: str): http.Call needs { http.Call } {
+/// Refuses every request an issued token of `user` with `read` everywhere may not send.
+priv layer AsReader(user: str): http.Call needs { http.Call } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
         let path = (req.url.strip_prefix("http://local") ?? req.url).split("?")[0].clone()
         let need = bloodline.server.need_of(req.method, path, "", "")
-        if !(bloodline.server.access(t, need, .Some("Bearer $token"), 0, bloodline.server.Holder.User, .Some(bloodline.Role.Read)) is .Allowed { .. }) {
+        let reader = bloodline.Issued { id: "0123456789abcdef", user: user.clone(), expires: 1, scopes: [], made: bloodline.Made { at: 1 } }
+        if !(bloodline.server.decide_issued(reader, need, 0, .Some(bloodline.Role.Read)) is .Allowed { .. }) {
             fail http.ClientError.Request { method: req.method, url: req.url.clone(), kind: http.RequestError.Transport { detail: "403 for $path" } }
         }
         http.Call.open(req)?
@@ -185,11 +187,10 @@ priv layer AsToken(t: bloodline.server.Tokens, token: str): http.Call needs { ht
 }
 
 test "a read-only token clones: every request clone sends is a read" {
-    let t = bloodline.server.Tokens.parse(bloodline.server.token_line("bl_ci", bloodline.Role.Read, "ci", 9_999_999_999))?
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "README.md", "hello")?
-        provide { AsToken(t, "bl_ci") } { clone(api, "/w")? }
+        provide { AsReader("ci") } { clone(api, "/w")? }
         assert std.sys.Fs.read_text("/w/README.md")? == "hello"
     }
 }

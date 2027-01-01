@@ -24,7 +24,7 @@ priv fn issue(at: str, role: str, days: u64) -> http.TestReq { http.TestReq.post
 priv fn with_token(req: http.TestReq, secret: str) -> u16 needs { http.App, http.HeadGate } { http.call_gated(req.clone().header("authorization", "Bearer $secret"), http.Config {}).status }
 
 test "over HTTP an issued token reaches its scopes, issues only narrower tokens for its user, and is refused on the next request once withdrawn or expired" {
-    let t = Tokens.parse(token_line("bl_root", bloodline.Role.Admin, "root", 9_999_999_999))?
+    let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
     provide { std.sys.Clock.Test, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)

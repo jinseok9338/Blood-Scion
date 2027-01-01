@@ -2,11 +2,11 @@ namespace bloodline.server
 
 test "each request is one line with who, route and status; refusals add why; the token never shows" {
     let token = "bl_audit-reader"
-    let t = Tokens.parse(token_line(token, bloodline.Role.Read, "ci", 9_999_999_999))?
+    let t = Tokens.parse("")?
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem, std.sys.Clock.Fixed } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Gate(t, 50), Room.Plenty, Hardened(counts) } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Given([(token.clone(), "ci", bloodline.Role.Read)]), Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Gate(t, 50), Room.Plenty, Hardened(counts) } {
             assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer $token")).status == 200
             assert http.call_exchange(http.TestReq.get("/head")).status == 401
             assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer bl_nope")).status == 401

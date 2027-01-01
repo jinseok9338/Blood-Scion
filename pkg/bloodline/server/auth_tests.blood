@@ -39,46 +39,31 @@ test "each route needs what its reach asks: a role on its repository, or on an o
     ] { assert need_of(method, pattern, p0, p1) == want }
 }
 
-test "a token may do the lower of its file role and its user's role where the route needs one, the operator (an admin token no user holds) anything, and nothing once unknown or expired" {
-    let reader = "bl_reader-token"
-    let writer = "bl_writer-token"
-    let submitter = "bl_submit-token"
-    let old = "bl_expired-token"
+test "a token of the tokens file is the operator's and may do anything until it expires; any other is not the file's to allow" {
     let admin = "bl_admin-token"
-    let t = Tokens.parse("# tokens\n\n${token_line(reader, bloodline.Role.Read, "ci", 2000)}\n${token_hash(writer)}  write  alice 2000\n${token_line(submitter, bloodline.Role.Submit, "bot", 2000)}\n${token_line(old, bloodline.Role.Land, "old", 999)}\n${token_line(admin, bloodline.Role.Admin, "root", 2000)}\n")?
-    assert t.len() == 5
-    for (need, auth, holder, role, want) in [
-        (Need.Public, Option<str>.None, Holder.Nobody, Option<bloodline.Role>.None, Access.Public),
-        (web(.Read), .None, Holder.User, .Some(bloodline.Role.Admin), Access.Unauthenticated),
-        (web(.Read), .Some("Basic abc"), Holder.User, .Some(bloodline.Role.Admin), Access.Unauthenticated),
-        (web(.Read), .Some("Bearer "), Holder.User, .Some(bloodline.Role.Admin), Access.Unauthenticated),
-        (web(.Read), .Some("Bearer bl_unknown"), Holder.User, .Some(bloodline.Role.Admin), Access.Unauthenticated),
-        (web(.Read), .Some("Bearer $old"), Holder.User, .Some(bloodline.Role.Admin), Access.Unauthenticated),
-        (web(.Read), .Some("Bearer $reader"), Holder.User, .Some(bloodline.Role.Admin), ok("ci", .Some(bloodline.Role.Read))),
-        (web(.Read), .Some("Bearer $reader"), Holder.User, .None, Access.Forbidden { name: "ci", need: web(.Read) }),
-        (web(.Submit), .Some("Bearer $reader"), Holder.User, .Some(bloodline.Role.Admin), Access.Forbidden { name: "ci", need: web(.Submit) }),
-        (web(.Submit), .Some("Bearer $submitter"), Holder.User, .Some(bloodline.Role.Land), ok("bot", .Some(bloodline.Role.Submit))),
-        (web(.Land), .Some("Bearer $submitter"), Holder.User, .Some(bloodline.Role.Land), Access.Forbidden { name: "bot", need: web(.Land) }),
-        (web(.Land), .Some("Bearer $writer"), Holder.User, .Some(bloodline.Role.Land), ok("alice", .Some(bloodline.Role.Land))),
-        (web(.Land), .Some("Bearer $writer"), Holder.User, .Some(bloodline.Role.Submit), Access.Forbidden { name: "alice", need: web(.Land) }),
-        (web(.Admin), .Some("Bearer $writer"), Holder.User, .Some(bloodline.Role.Admin), Access.Forbidden { name: "alice", need: web(.Admin) }),
-        (web(.Admin), .Some("Bearer $admin"), Holder.Nobody, .None, ok("root", .Some(bloodline.Role.Admin))),
-        (Need.Token, .Some("Bearer $reader"), Holder.User, .None, Access.Allowed { permit: Permit { actor: "ci" } }),
-        (Need.Operator, .Some("Bearer $writer"), Holder.User, .Some(bloodline.Role.Admin), Access.Forbidden { name: "alice", need: Need.Operator }),
-        (Need.Operator, .Some("Bearer $admin"), Holder.Nobody, .None, Access.Allowed { permit: Permit { actor: "root", role: .Some(bloodline.Role.Admin) } }),
-        (Need.Operator, .Some("Bearer $admin"), Holder.User, .Some(bloodline.Role.Admin), Access.Forbidden { name: "root", need: Need.Operator }),
-        (web(.Admin), .Some("Bearer $admin"), Holder.User, .Some(bloodline.Role.Admin), ok("root", .Some(bloodline.Role.Admin))),
-        (web(.Read), .Some("Bearer $admin"), Holder.User, .None, Access.Forbidden { name: "root", need: web(.Read) }),
-        (web(.Read), .Some("Bearer $writer"), Holder.Nobody, .None, Access.Forbidden { name: "alice", need: web(.Read) }),
-    ] { assert access(t, need, auth, 1000, holder, role) == want }
-    assert access(t, web(.Read), .Some("Bearer $reader"), 2000, Holder.User, .Some(bloodline.Role.Read)) is Access.Allowed { .. }
-    assert access(t, web(.Read), .Some("Bearer $reader"), 2001, Holder.User, .Some(bloodline.Role.Read)) == Access.Unauthenticated
+    let old = "bl_expired-token"
+    let t = Tokens.parse("# tokens\n\n${token_line(admin, "root", 2000)}\n${token_line(old, "old", 999)}\n")?
+    assert t.len() == 2
+    for (need, auth, want) in [
+        (Need.Public, Option<str>.None, Access.Public),
+        (web(.Read), .None, Access.Unauthenticated),
+        (web(.Read), .Some("Basic abc"), Access.Unauthenticated),
+        (web(.Read), .Some("Bearer "), Access.Unauthenticated),
+        (web(.Read), .Some("Bearer bl_unknown"), Access.Unauthenticated),
+        (web(.Read), .Some("Bearer $old"), Access.Unauthenticated),
+        (web(.Admin), .Some("Bearer $admin"), ok("root", .Some(bloodline.Role.Admin))),
+        (Need.Operator, .Some("Bearer $admin"), Access.Allowed { permit: Permit { actor: "root", role: .Some(bloodline.Role.Admin) } }),
+        (Need.Own { user: "ada" }, .Some("Bearer $admin"), Access.Allowed { permit: Permit { actor: "root", role: .Some(bloodline.Role.Admin) } }),
+        (Need.Token, .Some("Bearer $admin"), Access.Allowed { permit: Permit { actor: "root", role: .Some(bloodline.Role.Admin) } }),
+    ] { assert access(t, need, auth, 1000) == want }
+    assert access(t, web(.Read), .Some("Bearer $admin"), 2000) is Access.Allowed { .. }
+    assert access(t, web(.Read), .Some("Bearer $admin"), 2001) == Access.Unauthenticated
     for (route, more) in [("/uploads/{id}", true), ("/r/{org}/{repo}/uploads/{id}/end", true), ("/uploads", false), ("/r/{org}/{repo}/head", false)] { assert continues_upload(route) == more }
 }
 
-test "a tokens file line that is not a hash, a role and a name is refused with its line number" {
+test "a tokens file line that is not a hash, operator, a name and an expiry is refused with its line number, the roles of before included" {
     let good = token_hash("x")
-    for (text, line) in [("$good read b\u{7}ob 9", 1u64), ("$good owner bob 9", 1u64), ("\nnot-a-hash read bob 9", 2u64), ("$good read bob", 1u64), ("$good read bob soon", 1u64), ("$good read bob 9 extra", 1u64)] {
+    for (text, line) in [("$good operator b\u{7}ob 9", 1u64), ("$good admin bob 9", 1u64), ("$good write bob 9", 1u64), ("$good read bob 9", 1u64), ("\nnot-a-hash operator bob 9", 2u64), ("$good operator bob", 1u64), ("$good operator bob soon", 1u64), ("$good operator bob 9 extra", 1u64)] {
         let got = try { let _ = Tokens.parse(text)?; 0u64 } catch { BadTokens { line } => line }
         assert got == line
     }
@@ -111,12 +96,12 @@ priv fn records_by(authorization: Option<str>) -> Vec<Option<bloodline.Provenanc
 }
 
 test "with tokens the draft and landing records name the token, its name and the role it wrote with, and without tokens they name no one" {
-    let t = Tokens.parse(token_line("bl_alice", bloodline.Role.Land, "alice", 9_999_999_999))?
-    let alice = bloodline.Provenance { actor: "alice", token_id: token_id("bl_alice"), role: "land" }
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
+    let t = Tokens.parse("")?
+    let alice = bloodline.Provenance { actor: "alice", token_id: token_id("bl_alice") }
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Given([("bl_alice", "alice", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem } {
         assert records_by(.Some("Bearer bl_alice"))? == [.Some(alice.clone()), .Some(alice.clone())]
     }
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Given([("bl_alice", "alice", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem } {
         assert records_by(.None)? == [.None, .None]
     }
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem } {
@@ -125,9 +110,9 @@ test "with tokens the draft and landing records name the token, its name and the
 }
 
 test "with tokens a commit is recorded under the token's name, whatever author it claims" {
-    let t = Tokens.parse(token_line("bl_alice", bloodline.Role.Land, "alice", 9_999_999_999))?
+    let t = Tokens.parse("")?
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem } {
-        provide { std.sys.Clock.Fixed, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } { assert author_of_commit("mallory", .Some("Bearer bl_alice"))? == "alice" }
+        provide { std.sys.Clock.Fixed, Roles.Given([("bl_alice", "alice", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem } { assert author_of_commit("mallory", .Some("Bearer bl_alice"))? == "alice" }
         provide { Identity.Anyone, Audit.Mem } { assert author_of_commit("bob", .None)? == "bob" }
     }
 }
@@ -159,9 +144,9 @@ test "the rate comes from BLOODLINE_RATE, and a value that is not a number above
 
 test "a token named anyone is rate limited like every other token" {
     let token = "bl_named_anyone"
-    let t = Tokens.parse(token_line(token, bloodline.Role.Read, "anyone", 9_999_999_999))?
+    let t = Tokens.parse("")?
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, Gate(t, 1) } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Given([("bl_named_anyone", "anyone", bloodline.Role.Read)]), Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, Gate(t, 1) } {
             let cfg = http.Config {}
             let statuses: Vec<u16> = [http.call_gated(http.TestReq.get("/head").header("authorization", "Bearer $token"), cfg).status for _ in 0..11]
             assert statuses[0..10].to_vec() == [200u16 for _ in 0..10]
@@ -174,7 +159,7 @@ test "a token named anyone is rate limited like every other token" {
 test "tokens come from the file BLOODLINE_TOKENS_FILE names, and none apply when it is unset or empty" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/run")?
-        std.sys.Fs.write("/run/tokens", std.bytes.of_str(token_line("bl_x", bloodline.Role.Read, "x", 9_999_999_999)))?
+        std.sys.Fs.write("/run/tokens", std.bytes.of_str(token_line("bl_x", "x", 9_999_999_999)))?
         let cases: Vec<(Vec<(str, str)>, bool)> = [
             ([("BLOODLINE_TOKENS_FILE", "/run/tokens")], true),
             ([("HOME", "/h"), ("BLOODLINE_TOKENS_FILE", "/run/tokens")], true),
@@ -190,10 +175,14 @@ test "a record names a token by 16 hex that are not the tokens file's key for it
     assert id.len() == 16 && !token_hash("bl_alice").starts_with(id) && id != token_id("bl_bob")
 }
 
-/// Every user has role `r` everywhere: a token may then do what its file role allows, as before roles.
-layer Roles.Fixed(r: Option<bloodline.Role>): Roles {
-    fn issued(_hash: str) -> Option<bloodline.Issued> { .None }
-    fn token_role(_hash: str, _org: str, _repo: str, _now: u64) -> Option<bloodline.Role> { .None }
-    fn holder(_name: str) -> Holder { Holder.User }
-    fn role(_user: str, _org: str, _repo: str) -> Option<bloodline.Role> { r }
+/// The tokens `given` as issued: each secret's user, with the role it acts with everywhere, until far off.
+layer Roles.Given(given: Vec<(str, str, bloodline.Role)>): Roles {
+    fn issued(hash: str) -> Option<bloodline.Issued> {
+        for (secret, user, _) in given { if token_hash(secret) == hash { return .Some(bloodline.Issued { id: token_id(secret), user: user.clone(), expires: 9_999_999_999, scopes: [], made: bloodline.Made { at: 1 } }) } }
+        .None
+    }
+    fn token_role(hash: str, _org: str, _repo: str, _now: u64) -> Option<bloodline.Role> {
+        for (secret, _, role) in given { if token_hash(secret) == hash { return .Some(role) } }
+        .None
+    }
 }

@@ -16,14 +16,13 @@ pub fn run(cmd: Command)
             let vars = bloodline.server.with_secret_files(std.sys.Env.vars())?
             bloodline.server.serve(dir, port, bloodline.server.s3_from_env(vars)?, bloodline.server.pg_from_env(vars)?, bloodline.server.access_from_env(vars)?)?
         },
-        .Token { name, read_only, admin, days } => {
+        .Token { name, days } => {
             if name.is_empty() || name.contains(" ") || days == 0 { fail Refused { kind: .BadTokenName, name: name.clone() } }
             let token = bloodline.server.new_token()?
             let expires = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + days * 86_400
-            let role = if admin { bloodline.Role.Admin } else if read_only { bloodline.Role.Read } else { bloodline.Role.Land }
-            let line = bloodline.server.token_line(token, role, name, expires)
+            let line = bloodline.server.token_line(token, name, expires)
             std.sys.Stdio.write_out(std.bytes.of_str("$token\n"))?
-            std.sys.Stdio.eprintln("Give the token above to its user as BL_TOKEN; it is not shown again. Add this line to the server's BLOODLINE_TOKENS_FILE and restart it:\n$line")
+            std.sys.Stdio.eprintln("Give the token above to the operator as BL_TOKEN; it is not shown again. Add this line to the server's BLOODLINE_TOKENS_FILE and restart it:\n$line")
         },
         .Repack { dir } => {
             let done = provide { bloodline.BlobStore.None, bloodline.LogStore.None } { bloodline.repack(dir)? }

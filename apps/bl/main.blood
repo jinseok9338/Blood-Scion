@@ -64,14 +64,10 @@ pub enum Command {
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
     },
-    /// Makes a token for the server's BLOODLINE_TOKENS_FILE. Prints the token once; the server keeps only its hash.
+    /// Makes an operator's token for the server's BLOODLINE_TOKENS_FILE: it may do anything. Prints the token once; the server keeps only its hash.
     Token {
-        @cli.Command(positional: true, help: "Who or what will use it, such as ci or alice")
+        @cli.Command(positional: true, help: "The operator's name, such as root")
         name: str,
-        @cli.Command(help: "Allow reading only, not commit or land")
-        read_only: bool,
-        @cli.Command(help: "Also allow deleting tags, and keep the git author of changesets bl import sends; wins over --read-only")
-        admin: bool,
         @cli.Command(help: "Days until it stops working", default: "90")
         days: u64,
     },
