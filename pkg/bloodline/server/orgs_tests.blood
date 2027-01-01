@@ -22,26 +22,28 @@ test "a start records the org of every repository it keeps once, and a new repos
     }
 }
 
-test "a disabled org, or a user's name as the org, takes no new repository, and a start records no org under a user's name" {
+test "a disabled org or user takes no new repository, a user's name takes one the user owns, and a start records no org under a user's name" {
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
         let (lock, _) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
         {
             let d = bloodline.Repo.open(bloodline.directory_dir("/s"))?
             defer bloodline.Repo.close(move d)
-            for e in [bloodline.Enrollment.Org { name: "acme", display: "" }, bloodline.Enrollment.Disable { who: bloodline.Principal.Org { name: "acme" }, why: "closed" }, bloodline.Enrollment.User { name: "ada", display: "" }] { d.enroll(e, .None)? }
+            for e in [bloodline.Enrollment.Org { name: "acme", display: "" }, bloodline.Enrollment.Disable { who: bloodline.Principal.Org { name: "acme" }, why: "closed" }, bloodline.Enrollment.User { name: "ada", display: "" }, bloodline.Enrollment.User { name: "bo", display: "" }, bloodline.Enrollment.Disable { who: bloodline.Principal.User { name: "bo" }, why: "left" }] { d.enroll(e, .None)? }
         }
         bloodline.create_repo(lock.hosting(), bloodline.RepoName.of("ada", "old")?)?
         provide { Repos.On(lock.hosting(), [bloodline.RepoName.of("ada", "old")?, bloodline.RepoName.first()]), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
             assert Repos.directory().org("ada") is .None
-            for org in ["acme", "ada"] {
+            for org in ["acme", "bo"] {
                 let n = bloodline.RepoName { org: org.clone(), name: "web" }
                 let refused = http.call(.Post, "/repos", "", std.json.encode(n))
                 assert refused.status == 409 && (std.bytes.to_str(refused.body.as_bytes()) ?? "").contains(n.org)
                 assert !std.sys.Fs.exists(bloodline.repo_dir("/s", n))?
             }
-            assert [n.text() for n in Repos.names()] == ["ada/old", "default/main"]
-            assert Repos.directory().records().len() == 4
+            assert http.call(.Post, "/repos", "", std.json.encode(bloodline.RepoName { org: "ada", name: "web" })).status == 201
+            assert [n.text() for n in Repos.names()] == ["ada/old", "ada/web", "default/main"]
+            assert Repos.directory().records().len() == 6 && Repos.directory().org("ada") is .None
+            assert Repos.directory().role("ada", "ada", "web") == .Some(bloodline.Role.Admin)
         }
     }
 }

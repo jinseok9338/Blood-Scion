@@ -26,7 +26,7 @@ test "over HTTP a token reaches only what its user's roles allow on each reposit
     let lines: Vec<str> = [token_line("bl_root", bloodline.Role.Admin, "root", 9_999_999_999)]
     for n in names { lines.push(token_line("bl_$n", if n == "ada" { bloodline.Role.Admin } else { bloodline.Role.Land }, n, 9_999_999_999)) }
     let t = Tokens.parse(std.text.join(lines, "\n"))?
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.FromTokens(t), Audit.Mem } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
         provide { Repos.On(lock.hosting(), found), Many("/s", false), bloodline.Host.Http.App, Bare, Roles.Kept, Gate(t, 1000) } {
@@ -55,6 +55,48 @@ test "over HTTP a token reaches only what its user's roles allow on each reposit
                 let got = http.call_gated(http.TestReq.new(method, path).header("authorization", "Bearer bl_$who"), http.Config {}).status
                 assert "$who $path ${got == 403} $got" == "$who $path $refused $got"
             }
+        }
+    }
+}
+
+/// Every name but `root` is a user's; users have `submit` on repository `web` and nothing anywhere else.
+priv layer Roles.OnWeb: Roles {
+    fn holder(name: str) -> Holder { if name == "root" { Holder.Nobody } else { Holder.User } }
+    fn role(_user: str, _org: str, repo: str) -> Option<bloodline.Role> { if repo == "web" { .Some(.Submit) } else { .None } }
+}
+
+test "a record names the role its token acts with on the repository it writes, and the operator's records admin" {
+    let t = Tokens.parse("${token_line("bl_bo", bloodline.Role.Land, "bo", 9_999_999_999)}\n${token_line("bl_root", bloodline.Role.Admin, "root", 9_999_999_999)}")?
+    provide { Roles.OnWeb, Identity.FromTokens(t) } {
+        assert Identity.who(.Some("Bearer bl_bo")) is .Some(p) && p.role == ""
+        provide { Identity.At("acme", "web") } {
+            assert Identity.who(.Some("Bearer bl_bo")) is .Some(p) && p.actor == "bo" && p.role == "submit"
+            assert Identity.who(.Some("Bearer bl_root")) is .Some(p) && p.role == "admin"
+        }
+        provide { Identity.At("acme", "api") } { assert Identity.who(.Some("Bearer bl_bo")) is .Some(p) && p.role == "" }
+    }
+}
+
+test "a repository is made by the operator, an org-wide admin in the org, or a user under the user's own name with an admin token, who then owns it" {
+    let lines: Vec<str> = [token_line("bl_root", bloodline.Role.Admin, "root", 9_999_999_999)]
+    for (n, cap) in [("fay", bloodline.Role.Admin), ("ada", bloodline.Role.Admin), ("bo", bloodline.Role.Land)] { lines.push(token_line("bl_$n", cap, n, 9_999_999_999)) }
+    let t = Tokens.parse(std.text.join(lines, "\n"))?
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s", false), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+            Repos.make(bloodline.RepoName { org: "acme", name: "web" }, .None)?
+            for u in ["fay", "ada", "bo"] { Repos.enroll(.User { name: u.clone(), display: "" }, .None)? }
+            Repos.enroll(.Grant { to: .User { name: "ada" }, org: "acme", repo: "", role: .Admin }, .None)?
+            for (who, org, name, want) in [("fay", "fay", "notes", 201u16), ("bo", "fay", "x", 403), ("bo", "bo", "x", 403), ("ada", "acme", "api", 201), ("bo", "acme", "y", 403), ("ada", "neworg", "z", 403), ("root", "neworg", "z", 201)] {
+                let got = http.call_gated(http.TestReq.post("/repos").header("authorization", "Bearer bl_$who").json(bloodline.RepoName { org: org.clone(), name: name.clone() }), http.Config {}).status
+                assert "$who $org/$name $got" == "$who $org/$name $want"
+            }
+            assert [n.text() for n in Repos.names()] == ["acme/api", "acme/web", "default/main", "fay/notes", "neworg/z"]
+            assert Repos.directory().org("fay") is .None && Repos.directory().org("neworg") is .Some(o) && o.made.by is .Some(p) && p.role == "admin"
+            assert http.call_gated(http.TestReq.put("/orgs/fay/repos/notes/roles/users/bo?role=read").header("authorization", "Bearer bl_fay"), http.Config {}).status == 200
+            assert Repos.directory().granted(.User { name: "bo" }, "fay", "notes") is .Some(g) && g.made.by is .Some(p) && p.actor == "fay" && p.role == "admin"
+            assert http.call_gated(http.TestReq.get("/r/fay/notes/head").header("authorization", "Bearer bl_bo"), http.Config {}).status == 200
         }
     }
 }

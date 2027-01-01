@@ -74,7 +74,7 @@ priv fn role_change(op: str, at: RoleAt, role: Option<str>, authorization: Optio
         if !repo.is_empty() { repo_kept(op, org, repo)? }
         bloodline.Enrollment.Grant { to, org: org.clone(), repo: repo.clone(), role: r }
     } else { bloodline.Enrollment.Revoke { to, org: org.clone(), repo: repo.clone() } }
-    enroll_answer(op, e, authorization)?
+    provide { Identity.At(org, repo) } { enroll_answer(op, e, authorization)? }
     roles_of(op, org)?
 }
 

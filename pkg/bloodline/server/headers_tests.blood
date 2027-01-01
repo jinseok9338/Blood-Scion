@@ -11,7 +11,7 @@ test "every answer, refusals included, carries the security headers; blobs downl
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Roles.Fixed(.Some(bloodline.Role.Admin)), Gate(t, 50), Room.Plenty, Hardened(counts) } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Gate(t, 50), Room.Plenty, Hardened(counts) } {
             let auth = "Bearer $token"
             let put = http.call_exchange(http.TestReq.put("/blobs").header("authorization", auth).body_bytes(std.bytes.of_str("hello")))
             assert put.status == 200

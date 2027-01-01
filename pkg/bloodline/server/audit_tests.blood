@@ -6,7 +6,7 @@ test "each request is one line with who, route and status; refusals add why; the
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem, std.sys.Clock.Fixed } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Roles.Fixed(.Some(bloodline.Role.Admin)), Gate(t, 50), Room.Plenty, Hardened(counts) } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Gate(t, 50), Room.Plenty, Hardened(counts) } {
             assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer $token")).status == 200
             assert http.call_exchange(http.TestReq.get("/head")).status == 401
             assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer bl_nope")).status == 401
@@ -23,6 +23,7 @@ test "each request is one line with who, route and status; refusals add why; the
             "refused ci POST /land/{id} 403 needs land on default/main",
             "request ci POST /land/{id} 403 ",
         ]
+        assert got[0].role == "read" && got[6].role == "read" && got[2].role == ""
         for e in got { assert !std.json.encode(e).contains(token) && !std.json.encode(e).contains("bl_nope") }
     }
 }

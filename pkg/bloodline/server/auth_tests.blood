@@ -27,7 +27,7 @@ test "each route needs what its reach asks: a role on its repository, or on an o
         (.Get, "/repos", "", "", Need.Token),
         (.Get, "/orgs/{org}/roles", "acme", "", Need.Token),
         (.Get, "/llms.txt", "", "", Need.Token),
-        (.Post, "/repos", "", "", Need.Operator),
+        (.Post, "/repos", "", "", Need.Token),
         (.Delete, "/repos/{org}/{repo}", "acme", "web", Need.Operator),
         (.Post, "/users", "", "", Need.Operator),
         (.Put, "/orgs/{org}/teams/{team}/members/{user}", "acme", "eng", Need.Operator),
@@ -107,13 +107,13 @@ priv fn records_by(authorization: Option<str>) -> Vec<Option<bloodline.Provenanc
     [e.by.clone() for e in bloodline.LogStore.read_from(0)?]
 }
 
-test "with tokens the draft and landing records name the token and its name, and without tokens they name no one" {
+test "with tokens the draft and landing records name the token, its name and the role it wrote with, and without tokens they name no one" {
     let t = Tokens.parse(token_line("bl_alice", bloodline.Role.Land, "alice", 9_999_999_999))?
-    let alice = bloodline.Provenance { actor: "alice", token_id: token_id("bl_alice") }
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.FromTokens(t), Audit.Mem } {
+    let alice = bloodline.Provenance { actor: "alice", token_id: token_id("bl_alice"), role: "land" }
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
         assert records_by(.Some("Bearer bl_alice"))? == [.Some(alice.clone()), .Some(alice.clone())]
     }
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.FromTokens(t), Audit.Mem } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
         assert records_by(.None)? == [.None, .None]
     }
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem } {
@@ -124,7 +124,7 @@ test "with tokens the draft and landing records name the token and its name, and
 test "with tokens a commit is recorded under the token's name, whatever author it claims" {
     let t = Tokens.parse(token_line("bl_alice", bloodline.Role.Land, "alice", 9_999_999_999))?
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem } {
-        provide { Identity.FromTokens(t), Audit.Mem } { assert author_of_commit("mallory", .Some("Bearer bl_alice"))? == "alice" }
+        provide { Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } { assert author_of_commit("mallory", .Some("Bearer bl_alice"))? == "alice" }
         provide { Identity.Anyone, Audit.Mem } { assert author_of_commit("bob", .None)? == "bob" }
     }
 }
@@ -158,7 +158,7 @@ test "a token named anyone is rate limited like every other token" {
     let token = "bl_named_anyone"
     let t = Tokens.parse(token_line(token, bloodline.Role.Read, "anyone", 9_999_999_999))?
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, Roles.Fixed(.Some(bloodline.Role.Admin)), Gate(t, 1) } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Opener.Fresh, Live("/r"), bloodline.Api.Http.App, Gate(t, 1) } {
             let cfg = http.Config {}
             let statuses: Vec<u16> = [http.call_gated(http.TestReq.get("/head").header("authorization", "Bearer $token"), cfg).status for _ in 0..11]
             assert statuses[0..10].to_vec() == [200u16 for _ in 0..10]
