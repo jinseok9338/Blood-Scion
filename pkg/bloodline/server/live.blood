@@ -5,211 +5,69 @@ pub const LOG_LIMIT: u64 = 100
 
 /// Serves the repository in `dir`, which only this process may open, over the API and git's read protocol.
 pub layer Live(dir: str): bloodline.Api, GitRead, Exporter needs { bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
-    let repo: bloodline.Repo = bloodline.Repo.open(dir)?
-    defer bloodline.Repo.close(move repo)
-    let git: Mutex<bloodline.GitMirror> = open_mirror(repo)?
-    defer close_mirror(move git)
-    let packs: Mutex<Map<u64, bloodline.PackSend>> = Mutex.new(Map.new())
-    let exporting: Mutex<Option<bloodline.PackRun>> = Mutex.new(.None)
+    let s: std.sync.Shared<Served> = Served.open(dir)?
+    defer Served.release(move s)
 
-    fn head() -> str fails { http.Answered } {
-        fresh(repo, "head")?
-        repo.head()
-    }
+    fn head() -> str fails { http.Answered } { head_on(s)? }
 
-    fn health() -> str fails { http.Answered } {
-        repo.health() catch { bloodline.Broken { kind, at, detail } => fail answer_broken("health", kind, at, detail), std.sys.IoError { kind, path } => fail internal("health", "${std.text.show(kind)} $path") }
-    }
+    fn health() -> str fails { http.Answered } { health_on(s)? }
 
-    fn log(path: Option<str>, limit: Option<u64>) -> Vec<bloodline.LogLine> fails { http.Answered } {
-        fresh(repo, "log")?
-        repo.log(path ?? "", std.num.min(limit ?? LOG_LIMIT, LOG_LIMIT)) catch {
-            bloodline.Broken { kind, at, detail } => fail answer_broken("log", kind, at, detail),
-            std.sys.IoError { kind, path: where } => fail internal("log", "${std.text.show(kind)} $where"),
-        }
-    }
+    fn log(path: Option<str>, limit: Option<u64>) -> Vec<bloodline.LogLine> fails { http.Answered } { log_on(s, path, limit)? }
 
-    fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered } {
-        repo.put_blob(data, base ?? "") catch {
-            bloodline.Invalid { kind, paths } => fail answer("put_blob", 400, bloodline.Invalid { kind, paths }.problem()),
-            bloodline.Damaged { id: bad, at } => fail answer_damaged("put_blob", bad, at),
-            bloodline.Broken { kind, at, detail } => fail answer_broken("put_blob", kind, at, detail),
-            std.sys.IoError { kind, path } => fail internal("put_blob", "${std.text.show(kind)} $path"),
-        }
-    }
+    fn put_blob(data: [u8], base: Option<str>) -> str fails { http.Answered } { put_blob_on(s, data, base)? }
 
-    fn start_upload() -> str fails { http.Answered } {
-        repo.start_upload() catch {
-            bloodline.Invalid { kind, paths } => fail answer("start_upload", 400, bloodline.Invalid { kind, paths }.problem()),
-            std.sys.IoError { kind, path } => fail internal("start_upload", "${std.text.show(kind)} $path"),
-            std.os.Errno { .. } => fail internal("start_upload", "no entropy for an upload id"),
-        }
-    }
+    fn start_upload() -> str fails { http.Answered } { start_upload_on(s)? }
 
-    fn upload_part(id: str, data: [u8], offset: u64) -> u64 fails { http.Answered } {
-        repo.upload_part(id, offset, data) catch {
-            bloodline.Invalid { kind, paths } => fail answer("upload_part", 400, bloodline.Invalid { kind, paths }.problem()),
-            bloodline.Missing { kind, name } => fail answer("upload_part", 404, bloodline.Missing { kind, name }.problem()),
-            std.sys.IoError { kind, path } => fail internal("upload_part", "${std.text.show(kind)} $path"),
-        }
-    }
+    fn upload_part(id: str, data: [u8], offset: u64) -> u64 fails { http.Answered } { upload_part_on(s, id, data, offset)? }
 
-    fn upload_size(id: str) -> u64 fails { http.Answered } {
-        repo.upload_size(id) catch {
-            bloodline.Missing { kind, name } => fail answer("upload_size", 404, bloodline.Missing { kind, name }.problem()),
-            std.sys.IoError { kind, path } => fail internal("upload_size", "${std.text.show(kind)} $path"),
-        }
-    }
+    fn upload_size(id: str) -> u64 fails { http.Answered } { upload_size_on(s, id)? }
 
-    fn finish_upload(id: str, base: Option<str>) -> str fails { http.Answered } {
-        repo.finish_upload(id, base ?? "") catch {
-            bloodline.Invalid { kind, paths } => fail answer("finish_upload", 400, bloodline.Invalid { kind, paths }.problem()),
-            bloodline.Missing { kind, name } => fail answer("finish_upload", 404, bloodline.Missing { kind, name }.problem()),
-            bloodline.Damaged { id: bad, at } => fail answer_damaged("finish_upload", bad, at),
-            bloodline.Broken { kind, at, detail } => fail answer_broken("finish_upload", kind, at, detail),
-            std.sys.IoError { kind, path } => fail internal("finish_upload", "${std.text.show(kind)} $path"),
-        }
-    }
+    fn finish_upload(id: str, base: Option<str>) -> str fails { http.Answered } { finish_upload_on(s, id, base)? }
 
-    fn get_blob(id: str) -> Vec<u8> fails { http.Answered } {
-        repo.get_blob(id) catch {
-            bloodline.Invalid { kind, paths } => fail answer("get_blob", 400, bloodline.Invalid { kind, paths }.problem()),
-            bloodline.Missing { kind, name } => fail answer("get_blob", 404, bloodline.Missing { kind, name }.problem()),
-            bloodline.Damaged { id: bad, at } => fail answer_damaged("get_blob", bad, at),
-            bloodline.Broken { kind, at, detail } => fail answer_broken("get_blob", kind, at, detail),
-            std.sys.IoError { kind, path } => fail internal("get_blob", "${std.text.show(kind)} $path"),
-        }
-    }
+    fn get_blob(id: str) -> Vec<u8> fails { http.Answered } { get_blob_on(s, id)? }
 
-    fn get_blobs(ids: Vec<str>) -> http.Response fails { http.Answered } {
-        let out = repo.get_blobs(ids) catch {
-            bloodline.Invalid { kind, paths } => fail answer("get_blobs", 400, bloodline.Invalid { kind, paths }.problem()),
-            bloodline.Missing { kind, name } => fail answer("get_blobs", 404, bloodline.Missing { kind, name }.problem()),
-            bloodline.Damaged { id: bad, at } => fail answer_damaged("get_blobs", bad, at),
-            bloodline.Broken { kind, at, detail } => fail answer_broken("get_blobs", kind, at, detail),
-            std.sys.IoError { kind, path } => fail internal("get_blobs", "${std.text.show(kind)} $path"),
-        }
-        http.Response.bytes(200, std.bytes.Bytes.into_vec(move out))
-    }
+    fn get_blobs(ids: Vec<str>) -> http.Response fails { http.Answered } { get_blobs_on(s, ids)? }
 
-    fn commit(c: bloodline.Changeset, authorization: Option<str>) -> str fails { http.Answered } {
-        let sent = c.clone()
-        if Identity.of(authorization) is .Some(name) && !(sent.git is .Some(_) && Identity.imports(authorization)) { sent.author = name.clone() }
-        repo.commit_by(move sent, Identity.who(authorization)) catch {
-            bloodline.Invalid { kind, paths } => fail answer("commit", 400, bloodline.Invalid { kind, paths }.problem()),
-            bloodline.Missing { kind, name } => fail answer("commit", 404, bloodline.Missing { kind, name }.problem()),
-            bloodline.Broken { kind, at, detail } => fail answer_broken("commit", kind, at, detail),
-            std.sys.IoError { kind, path } => fail internal("commit", "${std.text.show(kind)} $path"),
-        }
-    }
+    fn commit(c: bloodline.Changeset, authorization: Option<str>) -> str fails { http.Answered } { commit_on(s, c, authorization)? }
 
-    fn land(id: str, authorization: Option<str>) -> bloodline.Landed fails { http.Answered } {
-        repo.land_stack(id, Identity.who(authorization)) catch {
-            bloodline.Invalid { kind, paths } => fail answer("land", 400, bloodline.Invalid { kind, paths }.problem()),
-            bloodline.Missing { kind, name } => fail answer("land", 404, bloodline.Missing { kind, name }.problem()),
-            bloodline.Conflict { paths } => fail answer("land", 409, bloodline.Conflict { paths }.problem()),
-            bloodline.Broken { kind, at, detail } => fail answer_broken("land", kind, at, detail),
-            std.sys.IoError { kind, path } => fail internal("land", "${std.text.show(kind)} $path"),
-        }
-    }
+    fn land(id: str, authorization: Option<str>) -> bloodline.Landed fails { http.Answered } { land_on(s, id, authorization)? }
 
-    fn file(rev: str, path: str) -> bloodline.File fails { http.Answered } {
-        let relative = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
-        fresh(repo, "file")?
-        repo.file_at(rev, relative) catch {
-            bloodline.Missing { kind, name } => fail answer("file", 404, bloodline.Missing { kind, name }.problem()),
-            bloodline.Broken { kind, at, detail } => fail answer_broken("file", kind, at, detail),
-            std.sys.IoError { kind, path: where } => fail internal("file", "${std.text.show(kind)} $where"),
-        }
-    }
+    fn file(rev: str, path: str) -> bloodline.File fails { http.Answered } { file_on(s, rev, path)? }
 
-    fn list(rev: str, prefix: Option<str>, after: Option<str>, limit: Option<u64>) -> Vec<bloodline.File> fails { http.Answered } {
-        fresh(repo, "list")?
-        let whole = after.is_none() && limit.is_none()
-        let want = if whole { bloodline.LIST_PAGE + 1 } else { std.num.max(1, std.num.min(limit ?? bloodline.LIST_PAGE, bloodline.LIST_PAGE)) }
-        let files = repo.list_page(rev, prefix ?? "", after ?? "", want) catch {
-            bloodline.Missing { kind, name } => fail answer("list", 404, bloodline.Missing { kind, name }.problem()),
-            bloodline.Broken { kind, at, detail } => fail answer_broken("list", kind, at, detail),
-            std.sys.IoError { kind, path } => fail internal("list", "${std.text.show(kind)} $path"),
-        }
-        if whole && files.len() > bloodline.LIST_PAGE {
-            fail answer("list", 400, bloodline.Invalid { kind: .TooManyFiles }.problem())
-        }
-        files
-    }
+    fn list(rev: str, prefix: Option<str>, after: Option<str>, limit: Option<u64>) -> Vec<bloodline.File> fails { http.Answered } { list_on(s, rev, prefix, after, limit)? }
 
-    fn git_sha(pos: u64) -> str fails { http.Answered } {
-        fresh(repo, "git_sha")?
-        let found: Option<str> = try { caught_up(repo, git)?; git.with { mut m => repo.git_sha(mut m, pos)? } } catch {
-            bloodline.Damaged { id: bad, at } => fail answer_damaged("git_sha", bad, at),
-            bloodline.Broken { kind, at, detail } => fail answer_broken("git_sha", kind, at, detail),
-            std.sys.IoError { kind, path } => fail internal("git_sha", "${std.text.show(kind)} $path"),
-        }
-        found ?? fail answer("git_sha", 404, bloodline.Missing { kind: .Revision, name: "main@$pos" }.problem())
-    }
+    fn git_sha(pos: u64) -> str fails { http.Answered } { git_sha_on(s, pos)? }
 
-    fn git_main(sha: str) -> u64 fails { http.Answered } {
-        fresh(repo, "git_main")?
-        let found: Option<u64> = try { caught_up(repo, git)?; git.with { mut m => repo.git_main(mut m, sha)? } } catch {
-            bloodline.Invalid { kind, paths } => fail answer("git_main", 400, bloodline.Invalid { kind, paths }.problem()),
-            bloodline.Damaged { id: bad, at } => fail answer_damaged("git_main", bad, at),
-            bloodline.Broken { kind, at, detail } => fail answer_broken("git_main", kind, at, detail),
-            std.sys.IoError { kind, path } => fail internal("git_main", "${std.text.show(kind)} $path"),
-        }
-        found ?? fail answer("git_main", 404, bloodline.Missing { kind: .Revision, name: sha.clone() }.problem())
-    }
+    fn git_main(sha: str) -> u64 fails { http.Answered } { git_main_on(s, sha)? }
 
-    fn tags() -> Vec<bloodline.TagLine> fails { http.Answered } {
-        fresh(repo, "tags")?
-        tag_lines(repo, git, "tags", repo.tags())?
-    }
+    fn tags() -> Vec<bloodline.TagLine> fails { http.Answered } { tags_on(s)? }
 
-    fn tag(name: str) -> bloodline.TagLine fails { http.Answered } {
-        fresh(repo, "tag")?
-        tag_answer(repo, git, "tag", name)?
-    }
+    fn tag(name: str) -> bloodline.TagLine fails { http.Answered } { tag_on(s, name)? }
 
-    fn make_tag(t: bloodline.TagRequest, authorization: Option<str>) -> bloodline.TagLine fails { http.Answered } { make_tag_answer(repo, git, t, Identity.who(authorization))? }
+    fn make_tag(t: bloodline.TagRequest, authorization: Option<str>) -> bloodline.TagLine fails { http.Answered } { make_tag_on(s, t, authorization)? }
 
-    fn untag(name: str, why: str, authorization: Option<str>) -> bloodline.TagLine fails { http.Answered } { untag_answer(repo, git, name, why, Identity.who(authorization))? }
+    fn untag(name: str, why: str, authorization: Option<str>) -> bloodline.TagLine fails { http.Answered } { untag_on(s, name, why, authorization)? }
 
-    fn pointers() -> Vec<bloodline.Pointer> fails { http.Answered } {
-        fresh(repo, "pointers")?
-        repo.pointers()
-    }
+    fn pointers() -> Vec<bloodline.Pointer> fails { http.Answered } { pointers_on(s)? }
 
-    fn pointer(name: str) -> bloodline.Pointer fails { http.Answered } {
-        fresh(repo, "pointer")?
-        let moves = moves_answer(repo, "pointer", name)?
-        bloodline.Pointer { name: name.clone(), pos: moves[moves.len() - 1].pos }
-    }
+    fn pointer(name: str) -> bloodline.Pointer fails { http.Answered } { pointer_on(s, name)? }
 
-    fn pointer_moves(name: str) -> Vec<bloodline.MoveLine> fails { http.Answered } {
-        fresh(repo, "pointer_moves")?
-        [m.line() for m in moves_answer(repo, "pointer_moves", name)?]
-    }
+    fn pointer_moves(name: str) -> Vec<bloodline.MoveLine> fails { http.Answered } { pointer_moves_on(s, name)? }
 
-    fn move_pointer(name: str, m: bloodline.MoveRequest, authorization: Option<str>) -> bloodline.Pointer fails { http.Answered } { move_answer(repo, name, m, Identity.who(authorization))? }
+    fn move_pointer(name: str, m: bloodline.MoveRequest, authorization: Option<str>) -> bloodline.Pointer fails { http.Answered } { move_pointer_on(s, name, m, authorization)? }
 
     fn llms() -> http.Response { http.Response.text(200, llms_txt()) }
 
     fn advertise() -> http.Response { git_body("advertisement", bloodline.git_capabilities("bloodline/$VERSION")) }
 
-    fn upload(flight: u64, body: [u8], encoding: str) -> Option<http.Response> { git_upload_answer(repo, git, packs, flight, body, encoding) }
+    fn upload(flight: u64, body: [u8], encoding: str) -> Option<http.Response> { git_upload_held(s, flight, body, encoding) }
 
-    fn pull(flight: u64, mut out: std.bytes.Bytes) -> bool { git_pull_answer(repo, packs, flight, mut out) }
+    fn pull(flight: u64, mut out: std.bytes.Bytes) -> bool { git_pull_held(s, flight, mut out) }
 
-    fn forget(flight: u64) { let _ = packs.with { mut p => p.remove(flight) } }
+    fn forget(flight: u64) { git_forget(s, flight) }
 
-    fn export_step(lag: u64) -> ExportTurn { export_turn(repo, git, exporting, lag) }
+    fn export_step(lag: u64) -> ExportTurn { export_held(s, lag) }
 }
-
-/// The git mirror of `repo`, for one request at a time.
-priv fn open_mirror(repo: bloodline.Repo) -> Mutex<bloodline.GitMirror> needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
-    Mutex.new(bloodline.GitMirror.open(repo)?)
-}
-
-priv fn close_mirror(move git: Mutex<bloodline.GitMirror>) needs { std.sys.Fs } { bloodline.GitMirror.close(Mutex.into_inner(move git)) }
 
 /// A refusal (4xx) or failure (5xx) answered to the client, also recorded in the [[Audit]] log.
 priv fn answer(op: str, status: u16, move p: bloodline.Problem) -> http.Answered needs { Audit } {
