@@ -45,6 +45,12 @@ pub fn need_of(method: http.Method, pattern: str, p0: str, p1: str) -> Need {
 /// The rank [[bloodline.permit]] gives role `r`: 1 (`read`) to 4 (`admin`), 0 for none.
 pub fn rank_of(r: Option<bloodline.Role>) -> u8 { if r is .Some(v) { v.rank() } else { 0 } }
 
+/// The role of rank `rank` (1 to 4), none for 0.
+pub fn role_of_rank(rank: u8) -> Option<bloodline.Role> {
+    for r in [bloodline.Role.Read, bloodline.Role.Submit, bloodline.Role.Land, bloodline.Role.Admin] { if r.rank() == rank { return .Some(r) } }
+    .None
+}
+
 /// What an issued token `t` may do where `need` is asked at `now` (unix seconds), acting with
 /// `has` there ([[bloodline.Directory.token_role]]): 401 once withdrawn or expired; routes any
 /// token may call, its own user's token routes, and routes needing a role `has` allows.

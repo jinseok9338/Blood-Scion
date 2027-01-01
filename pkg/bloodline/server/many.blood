@@ -7,7 +7,7 @@ namespace bloodline.server
 pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Clock } {
     fn repos() -> Vec<bloodline.RepoName> fails { http.Answered } { Repos.names() }
     fn make_repo(r: bloodline.RepoName, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { make_answer(r, one, authorization)? }
-    fn delete_repo(org: str, repo: str, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { delete_answer(org, repo, Identity.who(authorization))? }
+    fn delete_repo(org: str, repo: str, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { delete_answer(org, repo, authorization)? }
     fn health() -> str { "ok" }
     fn users() -> Vec<bloodline.User> fails { http.Answered } { Repos.directory().users() }
     fn make_user(u: bloodline.NewPrincipal, authorization: Option<str>) -> bloodline.User fails { http.Answered } { user_after("make_user", .User { name: u.name.clone(), display: u.display.clone() }, u.name, authorization)? }
@@ -51,10 +51,10 @@ priv fn kept_name(op: str, org: str, name: str) -> bloodline.RepoName needs { Au
 priv fn make_answer(r: bloodline.RepoName, one: bool, authorization: Option<str>) -> bloodline.RepoName needs { Repos, Identity, Audit } fails { http.Answered } {
     if one { fail answer("make_repo", 409, bloodline.Problem { error: "conflict", why: "this server keeps its blobs or log in an external store, which holds one repository", paths: [r.text()] }) }
     let n = bloodline.RepoName.of(r.org, r.name) catch { bloodline.Invalid { kind, paths } => fail answer("make_repo", 400, bloodline.Invalid { kind, paths }.problem()) }
-    let role = Identity.role_on(authorization, n.org, "")
-    if !bloodline.allows(role, .Admin) { fail answer("make_repo", 403, bloodline.Problem { error: "forbidden", why: "this needs admin on every repository of ${n.org}, or an admin token no user holds", paths: [n.text()] }) }
+    let p = Identity.permit(authorization, Need.Role { role: .Admin, org: n.org.clone(), repo: "" }) ?? fail answer("make_repo", 403, bloodline.Problem { error: "forbidden", why: "this needs admin on every repository of ${n.org}, or the operator's token", paths: [n.text()] })
     let by = Identity.who(authorization)
-    Repos.make(n, if by is .Some(p) { .Some(bloodline.Provenance { role: role_word(role), ..p }) } else { .None }) catch {
+    Repos.make(n, if by is .Some(b) { .Some(bloodline.Provenance { role: role_word(role_of_rank(p.rank())), ..b }) } else { .None }, p) catch {
+        bloodline.Forbidden { name } => fail answer("make_repo", 403, bloodline.Forbidden { name }.problem()),
         bloodline.NameConflict { kind, name } => fail answer("make_repo", 409, bloodline.NameConflict { kind, name }.problem()),
         bloodline.Broken { kind, at, detail } => fail answer_broken("make_repo", kind, at, detail),
         bloodline.AlreadyOpen { dir } => fail internal("make_repo", "$dir is open in another process"),
@@ -65,9 +65,11 @@ priv fn make_answer(r: bloodline.RepoName, one: bool, authorization: Option<str>
     n
 }
 
-priv fn delete_answer(org: str, name: str, by: Option<bloodline.Provenance>) -> bloodline.RepoName needs { Repos, Audit } fails { http.Answered } {
+priv fn delete_answer(org: str, name: str, authorization: Option<str>) -> bloodline.RepoName needs { Repos, Identity, Audit } fails { http.Answered } {
     let n = kept_name("delete_repo", org, name)?
-    Repos.delete(n, by) catch {
+    let p = Identity.permit(authorization, Need.Operator) ?? fail answer("delete_repo", 403, bloodline.Forbidden { name: n.text() }.problem())
+    Repos.delete(n, Identity.who(authorization), p) catch {
+        bloodline.Forbidden { name: refused } => fail answer("delete_repo", 403, bloodline.Forbidden { name: refused }.problem()),
         bloodline.Missing { kind, name: missing } => fail answer("delete_repo", 404, bloodline.Missing { kind, name: missing }.problem()),
         bloodline.Broken { kind, at, detail } => fail answer_broken("delete_repo", kind, at, detail),
         std.sys.IoError { kind, path } => fail internal("delete_repo", "${std.text.show(kind)} $path"),

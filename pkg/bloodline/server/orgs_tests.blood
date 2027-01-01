@@ -9,8 +9,8 @@ test "a start records the org of every repository it keeps once, and a new repos
         provide { Repos.On(lock.hosting(), [bloodline.RepoName.of("acme", "web")?, bloodline.RepoName.first()]) } {
             assert [o.name.clone() for o in Repos.directory().orgs()] == ["acme", "default"]
             assert Repos.directory().org("acme") is .Some(o) && o.made.by == .None
-            Repos.make(bloodline.RepoName.of("beta", "x")?, .Some(root.clone()))?
-            Repos.make(bloodline.RepoName.of("beta", "y")?, .None)?
+            Repos.make(bloodline.RepoName.of("beta", "x")?, .Some(root.clone()), bloodline.permit.operator("test"))?
+            Repos.make(bloodline.RepoName.of("beta", "y")?, .None, bloodline.permit.operator("test"))?
             assert Repos.directory().org("beta") is .Some(o) && o.made.by == .Some(root.clone())
             assert Repos.directory().records().len() == 3
         }

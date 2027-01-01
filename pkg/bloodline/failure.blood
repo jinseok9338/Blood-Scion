@@ -10,6 +10,14 @@ pub struct Invalid {
 @derive(Copy, Eq, Show)
 pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha, BadName, NoReason, BadTime, BadGitMode, BadRepoName, BadPrincipal, BadFrames, BadRole, BadKey, BadToken }
 
+/// The permit a request carries does not let it change this. Answers 403. The auth layer minted
+/// the permit for the route, so a store refusing one means a handler asked for more than its route.
+pub struct Forbidden {
+    pub name: str
+}
+
+pub fn Forbidden.problem(e: Forbidden) -> Problem { Problem { error: "forbidden", why: "this token may not change this", paths: [e.name.clone()] } }
+
 /// The revision or file named does not exist. Answers 404.
 pub struct Missing {
     pub kind: Missing.Kind

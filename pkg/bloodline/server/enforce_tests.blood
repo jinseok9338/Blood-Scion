@@ -30,3 +30,31 @@ test "over HTTP without the gate, a request whose token earns no permit is refus
         }
     }
 }
+
+test "the server's routes change repositories and the directory only with a permit for that change: anything else is Forbidden and writes nothing" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), found) } {
+            let op = bloodline.permit.operator("root")
+            for e in [bloodline.Enrollment.User { name: "bo", display: "" }, .Org { name: "acme", display: "" }] { Repos.enroll(e, .None, "", op)? }
+            Repos.enroll(.Issue { id: token_id("bl_bo"), hash: token_hash("bl_bo"), user: "bo", expires: 9, scopes: [bloodline.Scope { org: "acme", role: .Read }] }, .None, "", op)?
+            let acme_admin = bloodline.permit.grant("ada", 4, 4, "acme", "") ?? bloodline.permit.any("nobody")
+            let web_land = bloodline.permit.grant("bo", 3, 1, "acme", "web") ?? bloodline.permit.any("nobody")
+            let records = Repos.directory().records().len()
+            for (e, p) in [
+                (bloodline.Enrollment.User { name: "cy", display: "" }, acme_admin.clone()),
+                (.Grant { to: .User { name: "bo" }, org: "acme", repo: "web", role: .Admin }, web_land.clone()),
+                (.Grant { to: .User { name: "bo" }, org: "other", repo: "", role: .Read }, acme_admin.clone()),
+                (.Withdraw { id: token_id("bl_bo"), why: "x" }, bloodline.permit.any("ada")),
+                (.Issue { id: token_id("bl_x"), hash: token_hash("bl_x"), user: "bo", expires: 9, scopes: [bloodline.Scope { org: "acme", role: .Read }] }, bloodline.permit.any("ada")),
+            ] { assert try { Repos.enroll(e, .None, "", p)?; false } catch { bloodline.Forbidden { .. } => true, _ => ? } }
+            assert Repos.directory().records().len() == records
+            assert try { Repos.make(bloodline.RepoName { org: "other", name: "x" }, .None, acme_admin)?; false } catch { bloodline.Forbidden { .. } => true, _ => ? }
+            Repos.make(bloodline.RepoName { org: "acme", name: "web" }, .None, acme_admin)?
+            assert try { Repos.delete(bloodline.RepoName { org: "acme", name: "web" }, .None, acme_admin)?; false } catch { bloodline.Forbidden { .. } => true, _ => ? }
+            Repos.enroll(.Withdraw { id: token_id("bl_bo"), why: "mine" }, .None, "", bloodline.permit.any("bo"))?
+            assert [n.text() for n in Repos.names()] == ["acme/web", "default/main"]
+        }
+    }
+}
