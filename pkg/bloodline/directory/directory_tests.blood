@@ -3,7 +3,7 @@ namespace bloodline
 /// `x` with each of `es` folded in at offsets 10, 20, ...
 priv fn folded(es: [Enrollment]) -> Directory needs { std.sys.Random } fails { std.os.Errno, Invalid, Missing, NameConflict } {
     let x = Directory.new(std.crypto.SipKey.random()?)
-    for i in 0..es.len() { x.apply(es[i], .Some(Provenance { actor: "root" }), (i + 1) * 10)? }
+    for i in 0..es.len() { x.apply(es[i], .Some(Provenance { actor: "root" }), (i + 1) * 10, "")? }
     x
 }
 
@@ -46,7 +46,7 @@ test "what is in effect already holds, and what would change something does not"
     provide { std.sys.Random.Fixed } {
         let x = folded(acme())?
         let gone = Principal.User { name: "bo" }
-        x.apply(Enrollment.Disable { who: gone.clone(), why: "left" }, .None, 80)?
+        x.apply(Enrollment.Disable { who: gone.clone(), why: "left" }, .None, 80, "")?
         for (e, holds) in [
             (Enrollment.User { name: "ada", display: "Ada L." }, true),
             (Enrollment.User { name: "ada", display: "Ada" }, false),
@@ -59,7 +59,7 @@ test "what is in effect already holds, and what would change something does not"
             (Enrollment.Leave { org: "acme", team: "web", user: "ada" }, false),
             (Enrollment.Disable { who: gone.clone(), why: "again" }, true),
             (Enrollment.Disable { who: Principal.User { name: "ada" }, why: "x" }, false),
-        ] { assert x.holds(e) == holds }
+        ] { assert x.holds(e, "") == holds }
     }
 }
 
@@ -80,7 +80,7 @@ test "bad names, a display with control bytes, no reason and what is not there a
         ] {
             let got = try { x.check(e)?; "ok" } catch { Invalid { .. } => "invalid", Missing { .. } => "missing" }
             assert got == (if invalid { "invalid" } else { "missing" })
-            let refused = try { x.apply(e, .None, 99)?; false } catch { Invalid { .. } | Missing { .. } => true, NameConflict { .. } => false }
+            let refused = try { x.apply(e, .None, 99, "")?; false } catch { Invalid { .. } | Missing { .. } => true, NameConflict { .. } => false }
             assert refused
         }
         assert x.records().len() == 7
@@ -90,7 +90,7 @@ test "bad names, a display with control bytes, no reason and what is not there a
 test "a name taken by a user or org, or a disabled org, parent, team or user, is a conflict; leaving and disabling never are" {
     provide { std.sys.Random.Fixed } {
         let x = folded(acme())?
-        for who in [Principal.User { name: "bo" }, Principal.Team { org: "acme", name: "eng" }] { x.apply(Enrollment.Disable { who: who.clone(), why: "x" }, .None, 80)? }
+        for who in [Principal.User { name: "bo" }, Principal.Team { org: "acme", name: "eng" }] { x.apply(Enrollment.Disable { who: who.clone(), why: "x" }, .None, 80, "")? }
         for (e, kind) in [
             (Enrollment.User { name: "acme", display: "" }, Option<NameConflict.Kind>.Some(NameConflict.Kind.PrincipalTaken)),
             (Enrollment.Org { name: "ada", display: "" }, .Some(NameConflict.Kind.PrincipalTaken)),
@@ -107,7 +107,7 @@ test "a name taken by a user or org, or a disabled org, parent, team or user, is
             let got: Option<NameConflict.Kind> = if x.conflict(e) is .Some(c) { .Some(c.kind) } else { .None }
             assert got == kind
         }
-        x.apply(Enrollment.Disable { who: Principal.Org { name: "acme" }, why: "x" }, .None, 90)?
+        x.apply(Enrollment.Disable { who: Principal.Org { name: "acme" }, why: "x" }, .None, 90, "")?
         assert x.conflict(Enrollment.Team { org: "acme", name: "ops", parent: "", display: "" }) is .Some(c) && c.kind == .PrincipalDisabled
         assert x.conflict(Enrollment.Join { org: "acme", team: "web", user: "ada" }) is .Some(c2) && c2.kind == .PrincipalDisabled
     }

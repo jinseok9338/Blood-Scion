@@ -17,8 +17,8 @@ priv fn test_key() -> std.crypto.SipKey { std.crypto.SipKey.from_bytes([1u8, 2, 
 /// `ok`, or the failure's kind.
 priv fn fold_answer(before: [Naming], n: Naming, main: u64) -> str fails { Invalid, Missing, NameConflict } {
     let x = Names.new(test_key())
-    for b in before { x.apply(b, .None, x.records().len(), main)? }
-    try { x.apply(n, .None, 99, main)?; "ok" } catch {
+    for b in before { x.apply(b, .None, x.records().len(), main, "")? }
+    try { x.apply(n, .None, 99, main, "")?; "ok" } catch {
         Invalid { kind, .. } => "invalid ${std.text.show(kind)}",
         Missing { kind, .. } => "missing ${std.text.show(kind)}",
         NameConflict { kind, .. } => "conflict ${std.text.show(kind)}",
@@ -75,10 +75,10 @@ test "a pointer moves first anywhere on main, then only forward or back to a pos
 
 test "a pointer's moves keep where each came from, who and why, and a move to where it points is in effect already" {
     let x = Names.new(test_key())
-    x.apply(mv("prod", 2), .Some(Provenance { actor: "alice" }), 10, 3)?
-    x.apply(mv("prod", 3), .None, 20, 3)?
-    x.apply(Naming.Move { name: "prod", pos: 2, why: "rollback" }, .None, 30, 3)?
-    assert x.holds(mv("prod", 2)) && !x.holds(mv("prod", 3)) && !x.holds(mv("staging", 0))
+    x.apply(mv("prod", 2), .Some(Provenance { actor: "alice" }), 10, 3, "")?
+    x.apply(mv("prod", 3), .None, 20, 3, "")?
+    x.apply(Naming.Move { name: "prod", pos: 2, why: "rollback" }, .None, 30, 3, "")?
+    assert x.holds(mv("prod", 2), "") && !x.holds(mv("prod", 3), "") && !x.holds(mv("staging", 0), "")
     assert [(m.pos, m.from, m.at) for m in x.moves("prod", 31)] == [(2u64, 0u64, 10u64), (3, 2, 20), (2, 3, 30)]
     assert x.moves("prod", 31)[0].by == .Some(Provenance { actor: "alice" }) && x.moves("prod", 31)[2].why == "rollback"
     assert x.moves("prod", 20).len() == 1 && x.pointers(10).is_empty()
@@ -87,22 +87,22 @@ test "a pointer's moves keep where each came from, who and why, and a move to wh
 
 test "only the same tag again, or a deletion of a deleted tag, is in effect already" {
     let x = Names.new(test_key())
-    x.apply(tag("v1", 1), .None, 0, 2)?
-    assert x.holds(tag("v1", 1))
-    assert !x.holds(tag("v1", 2))
-    assert !x.holds(Naming.Tag { name: "v1", pos: 1, note: .Some(TagNote { tagger: Committer { name: "a", time: 1 } }) })
-    assert !x.holds(Naming.Untag { name: "v1", why: "w" })
-    x.apply(Naming.Untag { name: "v1", why: "w" }, .None, 1, 2)?
-    assert x.holds(Naming.Untag { name: "v1", why: "w" })
-    assert !x.holds(tag("v1", 1))
+    x.apply(tag("v1", 1), .None, 0, 2, "")?
+    assert x.holds(tag("v1", 1), "")
+    assert !x.holds(tag("v1", 2), "")
+    assert !x.holds(Naming.Tag { name: "v1", pos: 1, note: .Some(TagNote { tagger: Committer { name: "a", time: 1 } }) }, "")
+    assert !x.holds(Naming.Untag { name: "v1", why: "w" }, "")
+    x.apply(Naming.Untag { name: "v1", why: "w" }, .None, 1, 2, "")?
+    assert x.holds(Naming.Untag { name: "v1", why: "w" }, "")
+    assert !x.holds(tag("v1", 1), "")
     assert x.records() == [0u64, 1]
 }
 
 test "a read sees a tag and its deletion only once their records are before where it reads to" {
     let x = Names.new(test_key())
-    x.apply(tag("v2", 1), .None, 10, 2)?
-    x.apply(tag("v1", 2), .None, 20, 2)?
-    x.apply(Naming.Untag { name: "v2", why: "w" }, .None, 30, 2)?
+    x.apply(tag("v2", 1), .None, 10, 2, "")?
+    x.apply(tag("v1", 2), .None, 20, 2, "")?
+    x.apply(Naming.Untag { name: "v2", why: "w" }, .None, 30, 2, "")?
     let cases: Vec<(u64, Vec<str>, bool)> = [(10, [], false), (11, ["v2"], false), (21, ["v1", "v2"], false), (31, ["v1"], true)]
     for (end, standing, gone) in cases {
         assert [t.name.clone() for t in x.tags(end)] == standing
@@ -126,9 +126,9 @@ priv fn tagged_repo(every: u64) needs { Squeeze, std.sys.Fs, std.sys.Random, Blo
     let _ = r.tag("v1", first, .None, .Some(Provenance { actor: "alice" }))?
     let _ = r.tag("v2", "main", .None, .None)?
     r.untag("v2", "built from the wrong commit", .Some(Provenance { actor: "admin" }))?
-    let _ = r.move_pointer("prod", first, "first deploy", .Some(Provenance { actor: "alice" }))?
-    let _ = r.move_pointer("prod", "main", "deploy", .None)?
-    let _ = r.move_pointer("prod", "main@1", "rollback", .None)?
+    let _ = r.move_pointer("prod", first, "first deploy", .Some(Provenance { actor: "alice" }), "")?
+    let _ = r.move_pointer("prod", "main", "deploy", .None, "")?
+    let _ = r.move_pointer("prod", "main@1", "rollback", .None, "")?
 }
 
 test "tags, their deletions and pointer moves read the same after a restart from a checkpoint and from the whole log" {
@@ -184,5 +184,12 @@ test "a tag that was acknowledged survives a power cut" (seed: u64) {
         defer Repo.close(move r)
         assert [(t.name.clone(), t.pos) for t in r.tags()] == [("v2", 2u64)]
         assert r.tag_named("v1")?.gone is .Some(_) && r.tag_named("v1")?.note is .Some(n) && n.message == "m"
+    }
+}
+
+test "a request key is 1 to 64 letters, digits, - or _, and anything else is refused" {
+    for (k, want) in [("a", true), ("Zz09-_", true), (std.text.repeat("k", 64), true), ("", false), (std.text.repeat("k", 65), false), ("a b", false), ("a/b", false), ("k\u{7}", false), ("é", false)] {
+        assert is_request_key(k) == want
+        assert (try { check_key(k)?; true } catch { Invalid { .. } => false }) == (want || k.is_empty())
     }
 }

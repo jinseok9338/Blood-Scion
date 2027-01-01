@@ -73,7 +73,7 @@ pub fn run(cmd: Command)
         },
         .Env { name, at, why, dir } => {
             let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
-            for l in env_lines(api, name, at, why)? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+            for l in env_lines(api, name, bloodline.MoveRequest { at: at.clone(), why: why.clone(), key: request_key()? })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
         .Import { repo, server, rev } => {
             let api = bloodline.Api.Http.Client { base: server.clone() }
@@ -94,7 +94,7 @@ pub fn run(cmd: Command)
             for l in org_lines(bloodline.Host.Http.Client { base: server.clone() }, Ask { action: action.clone(), name: name.clone(), display: display.clone(), why: why.clone() })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
         .Team { action, server, name, user, parent, display, why } => {
-            for l in team_lines(bloodline.Host.Http.Client { base: server.clone() }, Ask { action: action.clone(), name: name.clone(), user: user.clone(), parent: parent.clone(), display: display.clone(), why: why.clone() })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+            for l in team_lines(bloodline.Host.Http.Client { base: server.clone() }, Ask { action: action.clone(), name: name.clone(), user: user.clone(), parent: parent.clone(), display: display.clone(), why: why.clone(), key: request_key()? })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
         .Role { action, server, at, who, role, team } => {
             for l in role_lines(bloodline.Host.Http.Client { base: server.clone() }, RoleAsk { action: action.clone(), at: at.clone(), who: who.clone(), role: role.clone(), team })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }

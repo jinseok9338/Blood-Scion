@@ -21,11 +21,11 @@ pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Sq
         let _ = org_of("teams", org)?
         Repos.directory().teams(org)
     }
-    fn make_team(org: str, t: bloodline.NewTeam, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("make_team", .Team { org: org.clone(), name: t.name.clone(), parent: t.parent.clone(), display: t.display.clone() }, org, t.name, authorization)? }
+    fn make_team(org: str, t: bloodline.NewTeam, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("make_team", .Team { org: org.clone(), name: t.name.clone(), parent: t.parent.clone(), display: t.display.clone() }, org, t.name, authorization, "")? }
     fn team(org: str, team: str) -> bloodline.Team fails { http.Answered } { team_of("team", org, team)? }
-    fn disable_team(org: str, team: str, why: str, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("disable_team", .Disable { who: .Team { org: org.clone(), name: team.clone() }, why: why.clone() }, org, team, authorization)? }
-    fn join(org: str, team: str, user: str, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("join", .Join { org: org.clone(), team: team.clone(), user: user.clone() }, org, team, authorization)? }
-    fn leave(org: str, team: str, user: str, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("leave", .Leave { org: org.clone(), team: team.clone(), user: user.clone() }, org, team, authorization)? }
+    fn disable_team(org: str, team: str, why: str, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("disable_team", .Disable { who: .Team { org: org.clone(), name: team.clone() }, why: why.clone() }, org, team, authorization, "")? }
+    fn join(org: str, team: str, user: str, key: Option<str>, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("join", .Join { org: org.clone(), team: team.clone(), user: user.clone() }, org, team, authorization, key ?? "")? }
+    fn leave(org: str, team: str, user: str, key: Option<str>, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("leave", .Leave { org: org.clone(), team: team.clone(), user: user.clone() }, org, team, authorization, key ?? "")? }
     fn roles(org: str) -> Vec<bloodline.Granted> fails { http.Answered } { roles_of("roles", org)? }
     fn grant_org(org: str, kind: str, name: str, role: str, authorization: Option<str>) -> Vec<bloodline.Granted> fails { http.Answered } { role_change("grant_org", RoleAt { org: org.clone(), repo: "", kind: kind.clone(), name: name.clone() }, .Some(role.clone()), authorization)? }
     fn revoke_org(org: str, kind: str, name: str, authorization: Option<str>) -> Vec<bloodline.Granted> fails { http.Answered } { role_change("revoke_org", RoleAt { org: org.clone(), repo: "", kind: kind.clone(), name: name.clone() }, .None, authorization)? }

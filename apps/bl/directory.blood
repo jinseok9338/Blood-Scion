@@ -9,6 +9,8 @@ pub struct Ask {
     pub parent: str = ""
     pub display: str = ""
     pub why: str = ""
+    /// The [[request_key]] an add or remove is sent with, so the retry after an `unknown` answer writes it at most once.
+    pub key: str = ""
 }
 
 /// What `bl user <action> <server> [name]` prints, a line each: the users, or the one shown, made or disabled.
@@ -42,8 +44,8 @@ pub fn team_lines(host: bloodline.Host.Http.Client, a: Ask) -> Vec<str> needs { 
     let t = if a.action == "show" { host.team(org, team)? }
         else if a.action == "create" { host.make_team(org, bloodline.NewTeam { name: team.clone(), parent: a.parent.clone(), display: a.display.clone() }, .None)? }
         else if a.action == "disable" { host.disable_team(org, team, a.why, .None)? }
-        else if a.action == "add" { host.join(org, team, a.user, .None)? }
-        else if a.action == "remove" { host.leave(org, team, a.user, .None)? }
+        else if a.action == "add" { host.join(org, team, a.user, .Some(a.key.clone()), .None)? }
+        else if a.action == "remove" { host.leave(org, team, a.user, .Some(a.key.clone()), .None)? }
         else { fail Refused { kind: .BadDirectoryAction, name: a.action.clone() } }
     [team_line(t)]
 }

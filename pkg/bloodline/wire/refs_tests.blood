@@ -14,8 +14,8 @@ priv fn named_repo(r: Repo) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } f
     let note = TagNote { tagger: Committer { name: "Ann <ann@example.com>", time: 1700000100, tz: "+0900" }, message: "first\n" }
     let _ = r.tag("v1", "main@1", .Some(note), .None)?
     let _ = r.tag("v2", "main@3", .None, .None)?
-    let _ = r.move_pointer("staging", "main@3", "try", .None)?
-    let _ = r.move_pointer("prod", "main@2", "ship", .None)?
+    let _ = r.move_pointer("staging", "main@3", "try", .None, "")?
+    let _ = r.move_pointer("prod", "main@2", "ship", .None, "")?
 }
 
 test "the refs are HEAD, the pointers as env branches, main and the tags, each at its position's commit" {

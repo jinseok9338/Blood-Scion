@@ -130,8 +130,8 @@ priv fn role_seen(x: Directory) -> RoleState {
 /// Folds `a` in at offset `at` as a writer would: nothing when it holds, nothing when refused.
 priv fn role_step(mut x: Directory, a: RoleAct, at: u64) {
     let e = role_change(a)
-    if x.holds(e) { return }
-    let _: Option<()> = try { .Some(x.apply(e, .None, at)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
+    if x.holds(e, "") { return }
+    let _: Option<()> = try { .Some(x.apply(e, .None, at, "")?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
 }
 
 priv struct RoleSut {
@@ -146,7 +146,7 @@ impl verify.Sut<RoleState, RoleAct> for RoleSut {
             let got: Option<RoleState> = try {
                 let x = Directory.new(std.crypto.SipKey.random()?)
                 let setup = role_setup()
-                for i in 0..setup.len() { x.apply(setup[i], .None, i + 1)? }
+                for i in 0..setup.len() { x.apply(setup[i], .None, i + 1, "")? }
                 for i in 0..sut.acts.len() { role_step(mut x, sut.acts[i], setup.len() + i + 1) }
                 role_seen(x)
             }
@@ -165,7 +165,7 @@ test "roles are given, replaced, taken away, refused and added up through nested
 
 /// Sends `a` to the directory `r` keeps, as a client would; a refusal changes nothing.
 priv fn role_send(r: Repo, e: Enrollment) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Broken } {
-    let _: Option<()> = try { .Some(r.enroll(e, .None)?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None, _ => ? }
+    let _: Option<()> = try { .Some(r.enroll(e, .None, "")?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None, _ => ? }
 }
 
 test "long random runs of role changes with restarts, from the checkpoint or the whole log, read and add up as the model does, also after a power cut" (seed: u64, mut t: std.Tape) {

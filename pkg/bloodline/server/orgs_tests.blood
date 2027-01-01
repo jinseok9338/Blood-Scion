@@ -29,7 +29,7 @@ test "a disabled org or user takes no new repository, a user's name takes one th
         {
             let d = bloodline.Repo.open(bloodline.directory_dir("/s"))?
             defer bloodline.Repo.close(move d)
-            for e in [bloodline.Enrollment.Org { name: "acme", display: "" }, bloodline.Enrollment.Disable { who: bloodline.Principal.Org { name: "acme" }, why: "closed" }, bloodline.Enrollment.User { name: "ada", display: "" }, bloodline.Enrollment.User { name: "bo", display: "" }, bloodline.Enrollment.Disable { who: bloodline.Principal.User { name: "bo" }, why: "left" }] { d.enroll(e, .None)? }
+            for e in [bloodline.Enrollment.Org { name: "acme", display: "" }, bloodline.Enrollment.Disable { who: bloodline.Principal.Org { name: "acme" }, why: "closed" }, bloodline.Enrollment.User { name: "ada", display: "" }, bloodline.Enrollment.User { name: "bo", display: "" }, bloodline.Enrollment.Disable { who: bloodline.Principal.User { name: "bo" }, why: "left" }] { d.enroll(e, .None, "")? }
         }
         bloodline.create_repo(lock.hosting(), bloodline.RepoName.of("ada", "old")?)?
         provide { Repos.On(lock.hosting(), [bloodline.RepoName.of("ada", "old")?, bloodline.RepoName.first()]), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {

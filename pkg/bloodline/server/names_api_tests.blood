@@ -67,3 +67,16 @@ test "a pointer over HTTP moves forward or back to where it was, and keeps who m
         assert http.call(.Get, "/env/nope").status == 404 && http.call(.Get, "/env/nope/moves").status == 404
     }
 }
+
+test "a pointer move sent again with its key answers where the pointer is and never moves it back, and a key that is not one is refused" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        for p in ["a", "b"] { let _ = land_paths(api, [p.clone()])? }
+        let mine = bloodline.MoveRequest { at: "main@1", why: "deploy", key: "k1" }
+        assert api.move_pointer("prod", mine, .None)? == bloodline.Pointer { name: "prod", pos: 1 }
+        let _ = api.move_pointer("prod", bloodline.MoveRequest { at: "main@2", why: "hotfix", key: "k2" }, .None)?
+        assert api.move_pointer("prod", mine, .None)? == bloodline.Pointer { name: "prod", pos: 2 }
+        assert api.pointer_moves("prod")?.len() == 2
+        assert move_status(api, "prod", bloodline.MoveRequest { at: "main@1", why: "x", key: "not a key" })? == 400
+    }
+}

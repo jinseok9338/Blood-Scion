@@ -24,7 +24,7 @@ priv fn roles_world() -> Directory needs { std.sys.Random } fails { std.os.Errno
     es.push(.Grant { to: .User { name: "bo" }, org: "fay", repo: "notes", role: .Read })
     es.push(.Disable { who: .User { name: "eve" }, why: "left" })
     es.push(.Disable { who: .Team { org: "acme", name: "ops" }, why: "closed" })
-    for i in 0..es.len() { x.apply(es[i], .Some(Provenance { actor: "root" }), (i + 1) * 10)? }
+    for i in 0..es.len() { x.apply(es[i], .Some(Provenance { actor: "root" }), (i + 1) * 10, "")? }
     x
 }
 
@@ -52,12 +52,12 @@ test "who may do what: own, team, nested team, org-wide and owner roles add up t
 test "a disabled team in the middle passes on no roles from the teams above it, and a disabled user, org or owner none at all" {
     provide { std.sys.Random.Fixed } {
         let x = roles_world()?
-        x.apply(.Disable { who: .Team { org: "acme", name: "web" }, why: "x" }, .None, 900)?
+        x.apply(.Disable { who: .Team { org: "acme", name: "web" }, why: "x" }, .None, 900, "")?
         assert x.role("bo", "acme", "site") is .None && x.role("cy", "acme", "site") == .Some(Role.Read)
-        x.apply(.Disable { who: .User { name: "ada" }, why: "x" }, .None, 910)?
+        x.apply(.Disable { who: .User { name: "ada" }, why: "x" }, .None, 910, "")?
         assert x.role("ada", "acme", "api") is .None
-        x.apply(.Disable { who: .User { name: "fay" }, why: "x" }, .None, 920)?
-        x.apply(.Disable { who: .Org { name: "acme" }, why: "x" }, .None, 930)?
+        x.apply(.Disable { who: .User { name: "fay" }, why: "x" }, .None, 920, "")?
+        x.apply(.Disable { who: .Org { name: "acme" }, why: "x" }, .None, 930, "")?
         assert x.role("bo", "fay", "notes") is .None && x.role("cy", "acme", "api") is .None
     }
 }
@@ -66,10 +66,10 @@ test "a grant replaces the role given before, a revoke takes it away, and a read
     provide { std.sys.Random.Fixed } {
         let x = roles_world()?
         let bo = Principal.User { name: "bo" }
-        x.apply(.Grant { to: bo.clone(), org: "acme", repo: "site", role: .Admin }, .None, 900)?
+        x.apply(.Grant { to: bo.clone(), org: "acme", repo: "site", role: .Admin }, .None, 900, "")?
         assert x.role("bo", "acme", "site") == .Some(Role.Admin) && x.granted(bo, "acme", "site") is .Some(g) && g.made.at == 900
         assert x.upto(900).role("bo", "acme", "site") == .Some(Role.Land)
-        x.apply(.Revoke { to: bo.clone(), org: "acme", repo: "site" }, .None, 910)?
+        x.apply(.Revoke { to: bo.clone(), org: "acme", repo: "site" }, .None, 910, "")?
         assert x.role("bo", "acme", "site") == .Some(Role.Land) && x.granted(bo, "acme", "site") is .None
         assert [g.repo.clone() for g in x.grants("acme")] == ["", "", "api", "api", "site"] && x.grants("fay").len() == 1
     }
@@ -85,15 +85,15 @@ test "what is given already holds, and a grant or revoke that changes something 
             (Enrollment.Grant { to: cy.clone(), org: "acme", repo: "", role: .Submit }, false),
             (Enrollment.Revoke { to: cy.clone(), org: "acme", repo: "site" }, true),
             (Enrollment.Revoke { to: cy.clone(), org: "acme", repo: "api" }, false),
-        ] { assert x.holds(e) == holds }
+        ] { assert x.holds(e, "") == holds }
     }
 }
 
 test "a grant to an org, to a team of another org, on a bad repository name, or to what is not there is refused before it folds in" {
     provide { std.sys.Random.Fixed } {
         let x = roles_world()?
-        x.apply(.Org { name: "other", display: "" }, .None, 900)?
-        x.apply(.Team { org: "other", name: "t", parent: "", display: "" }, .None, 910)?
+        x.apply(.Org { name: "other", display: "" }, .None, 900, "")?
+        x.apply(.Team { org: "other", name: "t", parent: "", display: "" }, .None, 910, "")?
         for (e, invalid) in [
             (Enrollment.Grant { to: .Org { name: "acme" }, org: "acme", repo: "", role: .Read }, true),
             (Enrollment.Grant { to: .Team { org: "other", name: "t" }, org: "acme", repo: "", role: .Read }, true),
@@ -113,7 +113,7 @@ test "a grant to an org, to a team of another org, on a bad repository name, or 
 test "a role for a disabled user or team, or in a disabled org or user's name, is a conflict; taking one away never is" {
     provide { std.sys.Random.Fixed } {
         let x = roles_world()?
-        x.apply(.Disable { who: .User { name: "fay" }, why: "x" }, .None, 900)?
+        x.apply(.Disable { who: .User { name: "fay" }, why: "x" }, .None, 900, "")?
         for (e, refused) in [
             (Enrollment.Grant { to: .User { name: "eve" }, org: "acme", repo: "", role: .Read }, true),
             (Enrollment.Grant { to: .Team { org: "acme", name: "ops" }, org: "acme", repo: "", role: .Read }, true),
@@ -122,7 +122,7 @@ test "a role for a disabled user or team, or in a disabled org or user's name, i
             (Enrollment.Revoke { to: .User { name: "eve" }, org: "acme", repo: "" }, false),
             (Enrollment.Revoke { to: .User { name: "bo" }, org: "fay", repo: "notes" }, false),
         ] { assert (x.conflict(e) is .Some(c) && c.kind == .PrincipalDisabled) == refused }
-        x.apply(.Disable { who: .Org { name: "acme" }, why: "x" }, .None, 910)?
+        x.apply(.Disable { who: .Org { name: "acme" }, why: "x" }, .None, 910, "")?
         assert x.conflict(.Grant { to: .User { name: "bo" }, org: "acme", repo: "", role: .Read }) is .Some(_)
     }
 }
@@ -152,7 +152,7 @@ test "a repository's role read in place is the role of the directory reads see, 
         std.sys.Fs.make_dir_all("/r")?
         let r = Repo.open_with("/r", 1)?
         defer Repo.close(move r)
-        for e in [Enrollment.User { name: "ada", display: "" }, .Org { name: "acme", display: "" }, .Grant { to: .User { name: "ada" }, org: "acme", repo: "", role: .Submit }] { r.enroll(e, .None)? }
+        for e in [Enrollment.User { name: "ada", display: "" }, .Org { name: "acme", display: "" }, .Grant { to: .User { name: "ada" }, org: "acme", repo: "", role: .Submit }] { r.enroll(e, .None, "")? }
         assert r.role("ada", "acme", "site") == .Some(Role.Submit) && r.directory().role("ada", "acme", "site") == .Some(Role.Submit)
         let x = r.directory()
         let last = x.records()[2]

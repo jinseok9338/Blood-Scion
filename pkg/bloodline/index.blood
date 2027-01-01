@@ -200,12 +200,12 @@ priv fn Entry.on_main(e: Entry) -> u64 { if e.main { e.sets.len() + e.lands.len(
 priv fn Index.apply_from(mut x: Index, move e: Entry, at: u64, start: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires start == x.main_ids.len() ensures { _ => x.main_ids.len() == start + e.on_main() } {
     if e.enrollment is .Some(d) {
         if e.main || !e.sets.is_empty() || !e.lands.is_empty() || e.naming is .Some(_) { fail Broken { kind: .CorruptLog } }
-        x.directory.apply(d, e.by, at) catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => fail Broken { kind: .CorruptLog } }
+        x.directory.apply(d, e.by, at, e.key) catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => fail Broken { kind: .CorruptLog } }
         return
     }
     if e.naming is .Some(n) {
         if e.main || !e.sets.is_empty() || !e.lands.is_empty() { fail Broken { kind: .CorruptLog } }
-        x.names.apply(n, e.by, at, start) catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => fail Broken { kind: .CorruptLog } }
+        x.names.apply(n, e.by, at, start, e.key) catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => fail Broken { kind: .CorruptLog } }
         return
     }
     if !e.lands.is_empty() && (!e.main || !e.sets.is_empty()) { fail Broken { kind: .CorruptLog } }

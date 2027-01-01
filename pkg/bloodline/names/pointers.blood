@@ -3,7 +3,7 @@
 namespace bloodline
 
 /// One move of an environment pointer: to `pos`, from `from` (0 on its first move), who moved it
-/// and why, and the log offset of its record.
+/// and why, the log offset of its record, and the request key it was sent with ("" for none).
 @derive(Eq, Show)
 pub struct Moved {
     pub pos: u64
@@ -11,6 +11,7 @@ pub struct Moved {
     pub by: Option<Provenance> = .None
     pub why: str
     pub at: u64
+    pub key: str = ""
 }
 
 /// An environment pointer as a read finds it: the main position it points at.
@@ -24,6 +25,14 @@ pub struct Pointer {
 priv fn pointer_at(x: Names, name: str) -> u64 {
     let .Some(moves) = x.pointers.get_view(name) else { return 0 }
     moves[moves.len() - 1].pos
+}
+
+/// The move of pointer `name` to `pos` sent with request key `key`, when `key` is not "".
+priv fn keyed_move(x: Names, name: str, pos: u64, key: str) -> Option<Moved> {
+    if key.is_empty() { return .None }
+    let .Some(moves) = x.pointers.get_view(name) else { return .None }
+    for m in moves { if m.key == key && m.pos == pos { return .Some(m.clone()) } }
+    .None
 }
 
 /// Whether pointer `name` may move to `pos`: anywhere on its first move, then forward along main or

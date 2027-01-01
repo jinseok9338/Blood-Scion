@@ -104,15 +104,19 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn disable_team(org: str, team: str, why: str, authorization: Option<str>) -> Team fails { http.Answered }
 
-    /// Puts user `user` in team `team` of org `org`; one already in it writes nothing.
+    /// Puts user `user` in team `team` of org `org`; one already in it writes nothing, and so does
+    /// the same request sent again with its `key` once its record is in the log.
     @http.put(path: "/orgs/{org}/teams/{team}/members/{user}", max_body: 0, body_plan: .Worker)
+    @http.query_params(key: "key")
     @http.headers(authorization: "Authorization")
-    fn join(org: str, team: str, user: str, authorization: Option<str>) -> Team fails { http.Answered }
+    fn join(org: str, team: str, user: str, key: Option<str>, authorization: Option<str>) -> Team fails { http.Answered }
 
-    /// Takes user `user` out of team `team` of org `org`; one not in it writes nothing.
+    /// Takes user `user` out of team `team` of org `org`; one not in it writes nothing, and so
+    /// does the same request sent again with its `key` once its record is in the log.
     @http.delete(path: "/orgs/{org}/teams/{team}/members/{user}", max_body: 0, body_plan: .Worker)
+    @http.query_params(key: "key")
     @http.headers(authorization: "Authorization")
-    fn leave(org: str, team: str, user: str, authorization: Option<str>) -> Team fails { http.Answered }
+    fn leave(org: str, team: str, user: str, key: Option<str>, authorization: Option<str>) -> Team fails { http.Answered }
 
     /// The roles given on the repositories of org or user `org`: those on all of them first, then
     /// by repository and grantee. 404 when no org or user has the name.

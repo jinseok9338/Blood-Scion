@@ -215,21 +215,21 @@ pub fn Repo.commit_by(r: Repo, move c: Changeset, by: Option<Provenance>) -> str
 /// Writes `n` in a record of its own once the names or the directory, as the log folds them so far, take it, and
 /// returns once reads see it. One in effect already writes nothing, nor one that conflicts: the conflict is the answer.
 /// A failure once `n` may be on disk but is not yet synced is [[rec_unknown]]: sending it again answers whether it is.
-priv fn name_record(r: Repo, n: Recorded, by: Option<Provenance>) -> Option<NameConflict> needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+priv fn name_record(r: Repo, n: Recorded, by: Option<Provenance>, key: str) -> Option<NameConflict> needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
     errdefer { let _: Option<()> = try r.wait_synced(r.state.with { mut s => s.end }) }
     let (refused, end, unsynced) = r.state.with { mut s =>
         catch_up(r.log, mut s)?
         let refused: Option<NameConflict> = .None
-        while refused.is_none() && !rec_holds(s.index, n) {
+        while refused.is_none() && !rec_holds(s.index, n, key) {
             rec_check(s.index, n)?
             refused = rec_conflict(s.index, n)
             if refused.is_none() {
                 if s.broken { fail Broken { kind: .WriteFailed } }
-                let took = record(r.log, mut s, rec_entry(n, by)) catch { std.sys.IoError { kind, path } => fail unknown(rec_unknown(n), "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(rec_unknown(n), "$kind") }
+                let took = record(r.log, mut s, rec_entry(n, by, key)) catch { std.sys.IoError { kind, path } => fail unknown(rec_unknown(n), "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(rec_unknown(n), "$kind") }
                 if !took { catch_up(r.log, mut s)? }
             }
         }
-        (refused, s.end, refused.is_none() && rec_since(s.index, n) >= s.shown.upto().end)
+        (refused, s.end, refused.is_none() && rec_since(s.index, n, key) >= s.shown.upto().end)
     }
     if !unsynced { r.wait_synced(end)? } else { r.wait_synced(end) catch { std.sys.IoError { kind, path } => fail unknown(rec_unknown(n), "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(rec_unknown(n), "$kind") } }
     refused

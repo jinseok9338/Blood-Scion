@@ -3,8 +3,10 @@ namespace bloodline
 
 /// Whether `e` is in effect already, so writing it changes nothing: a principal made the same
 /// way, a member already in the team, one not in it leaving, a disabled one disabled again, a
-/// role given already, one not given taken away.
-pub fn Directory.holds(x: Directory, e: Enrollment) -> bool {
+/// role given already, one not given taken away, or the same change sent before with request
+/// key `key` (not ""), whatever changed since.
+pub fn Directory.holds(x: Directory, e: Enrollment, key: str) -> bool {
+    if !key.is_empty() { for d in x.done { if d.key == key && d.change == e { return true } } }
     match e {
         Enrollment.User { name, display } => x.user(name) is .Some(u) && u.display == display,
         Enrollment.Org { name, display } => x.org(name) is .Some(o) && o.display == display,
@@ -106,15 +108,15 @@ pub fn Directory.conflict(x: Directory, e: Enrollment) -> Option<NameConflict> e
 
 /// Folds in `e`, which [[Directory.check]] takes and nothing [[Directory.conflict]]s with, written
 /// by `by` in the record at log offset `at`.
-pub fn Directory.apply(mut x: Directory, e: Enrollment, by: Option<Provenance>, at: u64) fails { Invalid, Missing, NameConflict } {
+pub fn Directory.apply(mut x: Directory, e: Enrollment, by: Option<Provenance>, at: u64, key: str) fails { Invalid, Missing, NameConflict } {
     x.check(e)?
     if x.conflict(e) is .Some(c) { fail c }
     let start = x.done.len()
-    x.apply_from(e, by, at, start)
+    x.apply_from(e, by, at, start, key)
 }
 
 /// [[Directory.apply]] once checked, to a directory of `start` records: one record more, never fewer.
-priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provenance>, at: u64, start: u64) requires start == x.done.len() ensures { _ => x.done.len() == start + 1 } {
+priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provenance>, at: u64, start: u64, key: str) requires start == x.done.len() ensures { _ => x.done.len() == start + 1 } {
     let made = Made { by: by.clone(), at }
     match e {
         Enrollment.User { name, display } => x.users.insert(name.clone(), User { name: name.clone(), display: display.clone(), made }),
@@ -135,7 +137,7 @@ priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provena
         Enrollment.Grant { to, org, repo, role } => x.grants.insert(grant_key(to, org, repo), Granted { to: to.clone(), org: org.clone(), repo: repo.clone(), role, made }),
         Enrollment.Revoke { to, org, repo } => { let _ = x.grants.remove(grant_key(to, org, repo)) },
     }
-    x.done.push(Enrolled { change: e.clone(), by: by.clone(), at })
+    x.done.push(Enrolled { change: e.clone(), by: by.clone(), at, key: key.clone() })
 }
 
 /// Puts team `t`, whose parent team is `up`, in the directory.

@@ -23,6 +23,9 @@ priv enum NameAct {
     TagCut { t: u8, pos: u64, kept: bool },
     UntagCut { t: u8, kept: bool },
     MoveCut { pos: u64, kept: bool },
+    /// A move to `pos` answered unknown and cut like `MoveCut`; after the restart another client
+    /// moves the pointer to `then`, and then the first sends its move again with the same key.
+    MoveLost { pos: u64, then: u64, kept: bool },
 }
 
 /// The tag, deletion or move a cut act `a` sends, and whether the cut keeps its record.
@@ -30,7 +33,7 @@ priv fn uncut(a: NameAct) -> Option<(NameAct, bool)> {
     match a {
         NameAct.TagCut { t, pos, kept } => .Some((NameAct.Tag { t, pos }, kept)),
         NameAct.UntagCut { t, kept } => .Some((NameAct.Untag { t }, kept)),
-        NameAct.MoveCut { pos, kept } => .Some((NameAct.Move { pos }, kept)),
+        NameAct.MoveCut { pos, kept } | NameAct.MoveLost { pos, kept, .. } => .Some((NameAct.Move { pos }, kept)),
         _ => .None,
     }
 }
@@ -64,9 +67,15 @@ impl verify.Model<NameState, NameAct> for NameModel {
             for pos in 1..3u64 { out.push(NameAct.TagCut { t: 0, pos, kept }) }
             out.push(NameAct.UntagCut { t: 0, kept })
             if s.ptr.len() < 3 { for pos in 1..3u64 { out.push(NameAct.MoveCut { pos, kept }) } }
+            if s.ptr.is_empty() { for pos in 1..3u64 { out.push(NameAct.MoveLost { pos, then: 3 - pos, kept }) } }
         }
     }
     fn step(m: Self, s: NameState, a: NameAct) -> Option<NameState> {
+        if a is NameAct.MoveLost { pos, then, kept } {
+            let first = if kept { verify.Model.step(m, s, NameAct.Move { pos })? } else { s.clone() }
+            let other = verify.Model.step(m, first, NameAct.Move { pos: then })?
+            return if kept { .Some(other) } else { verify.Model.step(m, other, NameAct.Move { pos }) }
+        }
         if uncut(a) is .Some((b, kept)) { return if kept { verify.Model.step(m, s, b) } else { .Some(s.clone()) } }
         let next = s.clone()
         match a {
@@ -89,8 +98,9 @@ impl verify.Named<NameAct> for NameModel {
 
 priv fn model_tag(t: u8) -> str { "v$t" }
 
-/// Applies `a`, any action but a restart, to `r` as a client would; a refusal changes nothing.
-priv fn name_step(r: Repo, a: NameAct) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Conflict, Broken } {
+/// Applies `a`, any action but a restart, to `r` as a client would, a move with request key `key`;
+/// a refusal changes nothing.
+priv fn name_step(r: Repo, a: NameAct, key: str) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Conflict, Broken } {
     match a {
         NameAct.Land => { let _ = r.land(edit(r, r.head(), "f", r.head())?)? },
         NameAct.Tag { t, pos } => {
@@ -98,7 +108,7 @@ priv fn name_step(r: Repo, a: NameAct) needs { Squeeze, std.sys.Fs, BlobStore, L
         },
         NameAct.Untag { t } => { let _: Option<()> = try { .Some(r.untag(model_tag(t), "model", .None)?) } catch { Missing { .. } => .None, _ => ? } },
         NameAct.Move { pos } => {
-            let _: Option<Pointer> = try { .Some(r.move_pointer("prod", "main@$pos", "model", .None)?) } catch { Missing { .. } | NameConflict { .. } => .None, _ => ? }
+            let _: Option<Pointer> = try { .Some(r.move_pointer("prod", "main@$pos", "model", .None, key)?) } catch { Missing { .. } | NameConflict { .. } => .None, _ => ? }
         },
         _ => {},
     }
@@ -112,7 +122,7 @@ priv fn name_cut(r: Repo, a: NameAct, seed: u64) -> bool needs { Squeeze, std.sy
     let .Some((b, kept)) = uncut(a) else { return false }
     let (before, was) = (r.state.with { mut s => s.end }, names_seen(r)?)
     let _ = std.sim.Disk.run(.Cut { at: 2, before: true })?
-    let answer = try { name_step(r, b)?; names_seen(r)? == was } catch {
+    let answer = try { name_step(r, b, "k$seed")?; names_seen(r)? == was } catch {
         Broken { kind, .. } => kind == .NameUnknown,
         std.sys.IoError { .. } | Invalid { .. } | Missing { .. } | Damaged { .. } | Conflict { .. } => false,
     }
@@ -170,15 +180,22 @@ priv fn name_sessions(acts: [NameAct]) -> NameState
     fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Conflict, Broken, AlreadyOpen, Unsupported }
 {
     let at: u64 = 0
+    let resend: Option<(u64, u64, u64)> = .None
     loop {
         let r = Repo.open_with("/r", 1)?
         defer Repo.close(move r)
+        if resend is .Some((pos, then, i)) {
+            name_step(r, NameAct.Move { pos: then }, "o$i")?
+            name_step(r, NameAct.Move { pos }, "k$i")?
+            resend = .None
+        }
         while at < acts.len() && !(acts[at] is NameAct.Restart) && !(acts[at] is NameAct.Replay) && uncut(acts[at]) is .None {
-            name_step(r, acts[at])?
+            name_step(r, acts[at], "")?
             at += 1
         }
         if at >= acts.len() { return names_seen(r)? }
         if uncut(acts[at]) is .Some(_) && !name_cut(r, acts[at], at)? { return NameState { len: 995, tags: [] } }
+        if acts[at] is NameAct.MoveLost { pos, then, .. } { resend = .Some((pos, then, at)) }
         if acts[at] is NameAct.Replay && std.sys.Fs.exists("/r/$CHECK_FILE")? { std.sys.Fs.remove("/r/$CHECK_FILE")? }
         at += 1
     }
@@ -226,7 +243,7 @@ test "long random runs of landings, tags, deletions, pointer moves and restarts 
         {
             let r = Repo.open_with("/r", 1)?
             defer Repo.close(move r)
-            for a in acts { name_step(r, a)? }
+            for a in acts { name_step(r, a, "")? }
             assert names_seen(r)? == s
             std.sim.Disk.crash(seed)
         }

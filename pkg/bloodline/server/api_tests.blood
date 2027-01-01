@@ -61,6 +61,8 @@ test "llms.txt explains the server and lists every endpoint it serves" {
         }
         assert text.contains("`GET /r/{org}/{repo}/head`: The id of the newest changeset on main")
         assert text.contains("`POST /repos`: Makes the empty repository")
+        for marker in ["\n<<<<<<< ", "\n=======\n", "\n>>>>>>> "] { assert !text.contains(marker) }
+        assert text.split("\n- Access:").len() == 2
     }
 }
 
