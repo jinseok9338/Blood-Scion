@@ -24,7 +24,7 @@ priv struct Grant {
 pub enum Access {
     /// A route anyone may call without a token: no rate limit, no name.
     Public,
-    Allowed { permit: Permit },
+    Allowed { permit: bloodline.permit.Permit },
     /// No token, a malformed `Authorization`, a token the server does not know, or one past its expiry: 401.
     Unauthenticated,
     /// A known token without what the route needs: 403.
@@ -89,8 +89,7 @@ pub fn access(t: Tokens, need: Need, authorization: Option<str>, now: u64) -> Ac
     if token.is_empty() { return Access.Unauthenticated }
     let .Some(g) = t.by_hash.get_cloned(token_hash(token)) else { return Access.Unauthenticated }
     if now > g.expires { return Access.Unauthenticated }
-    let (org, repo) = if need is Need.Role { org, repo, .. } { (org.clone(), repo.clone()) } else { ("", "") }
-    Access.Allowed { permit: Permit { actor: g.name.clone(), role: .Some(.Admin), org, repo } }
+    Access.Allowed { permit: bloodline.permit.operator(g.name) }
 }
 
 /// Requests per second each token may make when `BLOODLINE_RATE` is not set.
@@ -120,7 +119,7 @@ pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock, Audit
         match verdict {
             Access.Public => http.HeadVerdict.for_head(req.head),
             Access.Allowed { permit } => {
-                let name = permit.actor.clone()
+                let name = permit.actor()
                 let ms = std.sys.Clock.now() / 1_000_000
                 let ok = buckets.with { mut m =>
                     let b = m.get_cloned(name) ?? Bucket.full(ms, rate)

@@ -1,6 +1,7 @@
 #!/bin/sh
 # The order proofs (bloodline.order.Planned, bloodline.saved.LogSynced/TablesOrdered/NodesOrdered/PackPublished/PackSynced,
-# bloodline.table.Ordered, bloodline.kept.Kept and bloodline.hosts.Hosting) are
+# bloodline.table.Ordered, bloodline.kept.Kept, bloodline.hosts.Hosting) and the auth proof
+# (bloodline.permit.Permit) are
 # sealed by their packages: Blood seals a struct to its package and namespace, never its file
 # (blood #8547), so any file of a package that holds them could build one. For each proof
 # package this fails if
@@ -8,7 +9,9 @@
 #      the proof's namespace can build a proof (it writes three forge forms into a scratch file and
 #      expects blood check to refuse each),
 #   2. a file outside the package enters its namespace, or
-#   3. the package gains a file not listed here: every file there can build the proofs.
+#   3. the package gains a file not listed here: every file there can build the proofs,
+# and 4. a file other than the auth layer's (pkg/bloodline/server/auth.blood, permit.blood) calls
+# bloodline.permit's minting functions, tests aside.
 # scripts/check-held.sh does the same for bloodline.held.
 set -u
 cd "$(dirname "$0")/.."
@@ -16,7 +19,19 @@ bad=0
 
 forge=pkg/bloodline/zz_forge_proofs.blood
 forge_bl=apps/bl/zz_forge_proofs.blood
-trap 'rm -f "$forge" "$forge_bl"' EXIT
+forge_srv=pkg/bloodline/server/zz_forge_proofs.blood
+trap 'rm -f "$forge" "$forge_bl" "$forge_srv"' EXIT
+cat > "$forge_srv" <<'BLOOD'
+namespace bloodline.server
+
+pub fn bloodline.permit.forge(actor: str) -> bloodline.permit.Permit { bloodline.permit.Permit { actor: actor.clone(), rank: 4, org: "", repo: "" } }
+
+pub fn bloodline.permit.Permit.mint(actor: str) -> bloodline.permit.Permit { bloodline.permit.Permit { actor: actor.clone(), rank: 4, org: "", repo: "" } }
+
+namespace bloodline.permit
+
+pub fn forge_reopened(actor: str) -> Permit { Permit { actor: actor.clone(), rank: 4, org: "", repo: "" } }
+BLOOD
 cat > "$forge" <<'BLOOD'
 namespace bloodline
 
@@ -78,16 +93,16 @@ namespace bloodline.kept
 pub fn forge_reopened(id: str) -> Kept { Kept { id: id.clone() } }
 BLOOD
 out=$(blood check 2>&1)
-rm -f "$forge" "$forge_bl"
-for name in bloodline.kept.forge bloodline.kept.Kept.mint bloodline.kept.forge_reopened bloodline.order.forge bloodline.order.Planned.mint bloodline.order.forge_reopened bloodline.saved.forge bloodline.saved.LogSynced.mint bloodline.saved.forge_tables bloodline.saved.forge_reopened bloodline.saved.forge_pack bloodline.saved.PackPublished.mint bloodline.saved.forge_pack_reopened bloodline.saved.forge_synced bloodline.saved.PackSynced.mint bloodline.saved.forge_synced_reopened bloodline.table.forge bloodline.table.Ordered.mint bloodline.table.forge_reopened bloodline.hosts.forge bloodline.hosts.Hosting.mint bloodline.hosts.forge_reopened; do
+rm -f "$forge" "$forge_bl" "$forge_srv"
+for name in bloodline.permit.forge bloodline.permit.Permit.mint bloodline.permit.forge_reopened bloodline.kept.forge bloodline.kept.Kept.mint bloodline.kept.forge_reopened bloodline.order.forge bloodline.order.Planned.mint bloodline.order.forge_reopened bloodline.saved.forge bloodline.saved.LogSynced.mint bloodline.saved.forge_tables bloodline.saved.forge_reopened bloodline.saved.forge_pack bloodline.saved.PackPublished.mint bloodline.saved.forge_pack_reopened bloodline.saved.forge_synced bloodline.saved.PackSynced.mint bloodline.saved.forge_synced_reopened bloodline.table.forge bloodline.table.Ordered.mint bloodline.table.forge_reopened bloodline.hosts.forge bloodline.hosts.Hosting.mint bloodline.hosts.forge_reopened; do
   if ! printf '%s\n' "$out" | grep -q "privacy_violation.*($name)"; then
     echo "a proof built outside its package was not refused: $name"
     bad=1
   fi
 done
-[ "$bad" -eq 0 ] && echo "ok: blood check refuses all twenty-two forged order proofs (privacy_violation)"
+[ "$bad" -eq 0 ] && echo "ok: blood check refuses all twenty-five forged order and auth proofs (privacy_violation)"
 
-for owned in "hosts:hosts.blood package.blood" "kept:kept.blood package.blood" "order:order.blood package.blood" "saved:saved.blood package.blood" "table:bulk.blood idtable.blood package.blood rows.blood table.blood"; do
+for owned in "permit:permit.blood package.blood" "hosts:hosts.blood package.blood" "kept:kept.blood package.blood" "order:order.blood package.blood" "saved:saved.blood package.blood" "table:bulk.blood idtable.blood package.blood rows.blood table.blood"; do
   ns=${owned%%:*}
   files=${owned#*:}
   home=pkg/bloodline/$ns
@@ -103,4 +118,10 @@ for owned in "hosts:hosts.blood package.blood" "kept:kept.blood package.blood" "
     case " $files " in *" $f "*) ;; *) echo "$home/$f: a new file in a proof package can build its proofs; add it to scripts/check-proofs.sh only after review"; bad=1 ;; esac
   done
 done
+mints=$(grep -rn -E 'bloodline\.permit\.(operator|any|grant)\(' pkg apps --include='*.blood' | grep -v '_tests\.blood:' | grep -v -E '^pkg/bloodline/(permit/|server/(auth|permit)\.blood:)')
+if [ -n "$mints" ]; then
+  echo "$mints"
+  echo "-> only the auth layer (pkg/bloodline/server/auth.blood, permit.blood) mints a bloodline.permit.Permit."
+  bad=1
+fi
 exit $bad

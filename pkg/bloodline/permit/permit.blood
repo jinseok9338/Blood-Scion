@@ -1,0 +1,43 @@
+/// Proof that the auth layer let a request through: a value only this package can make, so a
+/// store function that takes one cannot be reached without the check. It lives in its own package
+/// because Blood seals a struct to its package and namespace, not its file, and it does not depend
+/// on `bloodline`: a role is its rank, 1 (`read`) to 4 (`admin`), 0 for none.
+namespace bloodline.permit
+
+/// Who sent a request the auth layer let through, the rank of the role it acts with, and where:
+/// repository `org/repo`, every repository of `org` when `repo` is "", or anywhere when `org` is "".
+@derive(Eq, Show)
+pub struct Permit {
+    priv actor: str
+    priv rank: u8
+    priv org: str
+    priv repo: str
+}
+
+/// The operator's permit, named `actor`: anything, anywhere.
+pub fn operator(actor: str) -> Permit ensures { p => p.rank == 4 && p.org.is_empty() } { Permit { actor: actor.clone(), rank: 4, org: "", repo: "" } }
+
+/// The permit of a token of `actor` on a route any token may call: it acts with no role.
+pub fn any(actor: str) -> Permit ensures { p => p.rank == 0 } { Permit { actor: actor.clone(), rank: 0, org: "", repo: "" } }
+
+/// The permit of a token of `actor` acting with rank `has` on `org/repo` (every repository of
+/// `org` when `repo` is ""), where the route needs rank `wanted`: none unless `has` meets it.
+pub fn grant(actor: str, has: u8, wanted: u8, org: str, repo: str) -> Option<Permit> requires wanted >= 1 && wanted <= 4 && !org.is_empty() ensures { p => p is .None || has >= wanted } {
+    if has < wanted { return .None }
+    .Some(Permit { actor: actor.clone(), rank: has, org: org.clone(), repo: repo.clone() })
+}
+
+pub fn Permit.actor(p: Permit) -> str { p.actor.clone() }
+
+/// The rank of the role the request acts with: 1 (`read`) to 4 (`admin`), 0 for none.
+pub fn Permit.rank(p: Permit) -> u8 { p.rank }
+
+pub fn Permit.org(p: Permit) -> str { p.org.clone() }
+
+pub fn Permit.repo(p: Permit) -> str { p.repo.clone() }
+
+/// Whether `p` lets its request do what needs rank `wanted` on repository `org/repo`: the
+/// operator's anywhere, any other only on that repository, or every repository of its org.
+pub fn Permit.covers(p: Permit, wanted: u8, org: str, repo: str) -> bool {
+    p.rank >= wanted && (p.org.is_empty() || (p.org == org && (p.repo.is_empty() || p.repo == repo)))
+}
