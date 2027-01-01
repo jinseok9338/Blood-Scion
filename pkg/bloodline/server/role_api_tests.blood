@@ -3,7 +3,7 @@ namespace bloodline.server
 test "roles are given on one repository or all of an org's or a user's, replaced and taken away over HTTP, naming the token that sent each" {
     let admin = "bl_admin-token"
     let t = Tokens.parse("${token_line(admin, bloodline.Role.Admin, "root", 2000)}\n")?
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Roles.Fixed(.Some(bloodline.Role.Admin)), Identity.FromTokens(t), Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
         provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
@@ -29,7 +29,7 @@ test "roles are given on one repository or all of an org's or a user's, replaced
 }
 
 test "a bad kind or role answers 400, a missing org, user, team or repository 404, and a disabled grantee 409" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
         provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {

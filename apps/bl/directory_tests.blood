@@ -1,7 +1,7 @@
 namespace bl
 
 test "bl user, org and team make, show, list, nest, add, remove and disable a server's users, orgs and teams, a line each" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
         provide { bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
@@ -34,7 +34,7 @@ test "bl user, org and team make, show, list, nest, add, remove and disable a se
 }
 
 test "bl role grants, lists and revokes roles on one repository or all of an org's, to users and teams, a line each" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
         provide { bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {

@@ -4,7 +4,7 @@ namespace bloodline.server
 /// Serves the [[Repos]] of the root `root` over [[bloodline.Host]]: the list, making and deleting
 /// them, and each one's [[bloodline.Api]] under `/r/{org}/{repo}` from a [[Live]] over its one open
 /// [[Served]]. With `one`, the stores hold one repository, so making another is refused (409).
-pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } {
+pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Clock } {
     fn repos() -> Vec<bloodline.RepoName> fails { http.Answered } { Repos.names() }
     fn make_repo(r: bloodline.RepoName, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { make_answer(r, one, authorization)? }
     fn delete_repo(org: str, repo: str, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { delete_answer(org, repo, Identity.who(authorization))? }
@@ -31,6 +31,12 @@ pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Sq
     fn revoke_org(org: str, kind: str, name: str, authorization: Option<str>) -> Vec<bloodline.Granted> fails { http.Answered } { role_change("revoke_org", RoleAt { org: org.clone(), repo: "", kind: kind.clone(), name: name.clone() }, .None, authorization)? }
     fn grant_repo(org: str, repo: str, kind: str, name: str, role: str, authorization: Option<str>) -> Vec<bloodline.Granted> fails { http.Answered } { role_change("grant_repo", RoleAt { org: org.clone(), repo: repo.clone(), kind: kind.clone(), name: name.clone() }, .Some(role.clone()), authorization)? }
     fn revoke_repo(org: str, repo: str, kind: str, name: str, authorization: Option<str>) -> Vec<bloodline.Granted> fails { http.Answered } { role_change("revoke_repo", RoleAt { org: org.clone(), repo: repo.clone(), kind: kind.clone(), name: name.clone() }, .None, authorization)? }
+    fn issue_token(name: str, t: bloodline.NewToken, authorization: Option<str>) -> bloodline.IssuedToken fails { http.Answered } { issue_answer(name, t, authorization)? }
+    fn tokens(name: str) -> Vec<bloodline.Issued> fails { http.Answered } {
+        let _ = user_of("tokens", name)?
+        Repos.directory().tokens_of(name)
+    }
+    fn withdraw_token(name: str, id: str, why: str, authorization: Option<str>) -> bloodline.Issued fails { http.Answered } { withdraw_answer(name, id, why, authorization)? }
     fn guide() -> http.Response { http.Response.text(200, llms_txt()) }
     fn repository(org: str, repo: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response { repo_answer(root, org, repo, mut r) }
 }

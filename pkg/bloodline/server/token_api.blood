@@ -1,0 +1,34 @@
+/// The token routes of [[Many]]: issuing, listing and withdrawing the tokens the server issues.
+namespace bloodline.server
+
+/// The most days a token is issued for.
+pub const MAX_TOKEN_DAYS: u64 = 366
+
+/// The scope `ask` names, or the 400 of a bad place or role.
+priv fn scope_of(op: str, ask: bloodline.ScopeAsk) -> bloodline.Scope needs { Audit } fails { http.Answered } {
+    let role = bloodline.Role.of(ask.role) ?? fail answer(op, 400, bloodline.Invalid { kind: .BadRole, paths: [ask.role.clone()] }.problem())
+    let parts = ask.at.split("/")
+    if parts.len() > 2 { fail answer(op, 400, bloodline.Invalid { kind: .BadToken, paths: [ask.at.clone()] }.problem()) }
+    bloodline.Scope { org: parts[0].clone(), repo: if parts.len() == 2 { parts[1].clone() } else { "" }, role }
+}
+
+/// Issues user `name` the token `t` asks for, sent with `authorization`, and answers its secret once.
+priv fn issue_answer(name: str, t: bloodline.NewToken, authorization: Option<str>) -> bloodline.IssuedToken needs { Repos, Identity, Audit, std.sys.Random, std.sys.Clock } fails { http.Answered } {
+    if t.days == 0 || t.days > MAX_TOKEN_DAYS { fail answer("issue_token", 400, bloodline.Invalid { kind: .BadToken, paths: ["${t.days} days"] }.problem()) }
+    let scopes: Vec<bloodline.Scope> = []
+    for ask in t.scopes { scopes.push(scope_of("issue_token", ask)?) }
+    let secret = new_token() catch { std.os.Errno { .. } => fail internal("issue_token", "no entropy for a token") }
+    let id = token_id(secret)
+    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    enroll_answer("issue_token", .Issue { id: id.clone(), hash: token_hash(secret), user: name.clone(), expires: now + t.days * 86_400, scopes }, authorization, "")?
+    let issued = Repos.directory().token(id) ?? fail internal("issue_token", "an issued token is not in the directory")
+    bloodline.IssuedToken { token: secret, issued }
+}
+
+/// Withdraws token `id` of user `name` for reason `why`, sent with `authorization`, and answers its record.
+priv fn withdraw_answer(name: str, id: str, why: str, authorization: Option<str>) -> bloodline.Issued needs { Repos, Identity, Audit } fails { http.Answered } {
+    let found = Repos.directory().token(id)
+    if !(found is .Some(t) && t.user == name) { fail answer("withdraw_token", 404, bloodline.Missing { kind: .Token, name: id.clone() }.problem()) }
+    enroll_answer("withdraw_token", .Withdraw { id: id.clone(), why: why.clone() }, authorization, "")?
+    Repos.directory().token(id) ?? fail answer("withdraw_token", 404, bloodline.Missing { kind: .Token, name: id.clone() }.problem())
+}

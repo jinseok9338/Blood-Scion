@@ -8,14 +8,14 @@ priv layer DownBlobs: bloodline.BlobStore {
 }
 
 test "health answers main while the stores answer, and 503 when one does not" {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.LogStore.Mem } {
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.Mem, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Random.Fixed, bloodline.LogStore.Mem } {
+        provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.Mem, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             let blob = api.put_blob(std.bytes.of_str("x"), .None)?
             let head = api.land(api.commit(bloodline.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [bloodline.Change { path: "x", blob }] }, .None)?, .None)?.head
             assert api.health()? == head
         }
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, DownBlobs, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, DownBlobs, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
             let status = try { let _ = bloodline.Api.Http.Client { base: "http://local" }.health()?; 200u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
             assert status == 503
         }
@@ -23,7 +23,7 @@ test "health answers main while the stores answer, and 503 when one does not" {
 }
 
 test "the server's health answers ok from memory with a store down, naming no repository, while a repository's health asks the stores and answers 503" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem } {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
         provide { DownBlobs } {
