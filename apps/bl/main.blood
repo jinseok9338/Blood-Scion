@@ -115,7 +115,7 @@ pub enum Command {
     /// Lists the repositories of `server` (list), makes an empty one (create, admin token) or deletes one and everything in it, for good (delete, admin token).
     Repo {
         @cli.Command(positional: true, help: "list, create or delete")
-        action: str,
+        action: RepoAction,
         @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
         server: str,
         @cli.Command(positional: true, help: "Repository to create or delete, such as acme/web", default: "")
@@ -124,7 +124,7 @@ pub enum Command {
     /// Lists the users of `server` (list), shows one (show), makes one (create, admin token) or disables one for good (disable --why, admin token).
     User {
         @cli.Command(positional: true, help: "list, show, create or disable")
-        action: str,
+        action: PrincipalAction,
         @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
         server: str,
         @cli.Command(positional: true, help: "User name, such as ada", default: "")
@@ -137,7 +137,7 @@ pub enum Command {
     /// Lists the orgs of `server` (list), shows one (show), makes one (create, admin token) or disables one for good (disable --why, admin token).
     Org {
         @cli.Command(positional: true, help: "list, show, create or disable")
-        action: str,
+        action: PrincipalAction,
         @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
         server: str,
         @cli.Command(positional: true, help: "Org name, such as acme", default: "")
@@ -150,7 +150,7 @@ pub enum Command {
     /// Lists an org's teams (list acme), shows one (show acme/eng), makes one (create acme/web --parent eng), disables one (disable --why) or adds or removes a member (add|remove acme/eng ada); changes need an admin token.
     Team {
         @cli.Command(positional: true, help: "list, show, create, disable, add or remove")
-        action: str,
+        action: TeamAction,
         @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
         server: str,
         @cli.Command(positional: true, help: "Team, such as acme/eng; for list, the org")

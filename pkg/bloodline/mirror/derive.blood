@@ -69,7 +69,7 @@ priv fn GitMirror.push_from(mut m: GitMirror, r: Repo, start: u64) needs { std.s
 /// Saves a checkpoint of everything derived so far: the log is synced through main as reads see
 /// it, then the position table, the objects and their table are ordered after it, and only then
 /// the checkpoint that names them, in the slot the last one did not use.
-priv fn GitMirror.save(mut m: GitMirror, r: Repo) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn GitMirror.save(mut m: GitMirror, r: Repo) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let main = r.shown().upto().main
     let log = bloodline.saved.sync_log(r.log, main)?
     let rows = m.rows.order() catch { e => { bloodline.saved.unused(bloodline.saved.tables_ordered(move log, [])); fail e } }

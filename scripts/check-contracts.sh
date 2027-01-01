@@ -27,6 +27,8 @@ report "a catch-all arm that turns any failure into a value: name the types, and
     "$(grep -nE 'catch \{ *_ *=> *[^?f ]' $src)"
 report "a sentence in IoError.path: the path holds a path. Give the case its own failure type." \
     "$(grep -nE 'IoError \{[^}]*path: "[^"$]* [^"]*"' $src)"
+report "an IoError made by hand: IoError is for a disk or network call that failed, passed on as it came. Give other cases their own failure type, or show one cannot happen with ensures." \
+    "$(grep -nE 'fail (std\.sys\.)?IoError *\{|std\.sys\.io\(' $src)"
 report "a repository file removed or renamed outside bloodline.held, or a repository directory outside bloodline.hosts: take a bloodline.held.Writable or a bloodline.hosts.Hosting, which only holding the lock builds, and do it there." \
     "$(grep -nE 'Fs\.(remove_tree|rename)\(' $(find pkg/bloodline -name '*.blood' -not -name '*_tests.blood' -not -path "pkg/bloodline/held/*" -not -path "pkg/bloodline/hosts/*"))"
 report "a repository file cut outside bloodline.held: take a bloodline.held.Writable and cut it with Writable.cut or cut_tail." \

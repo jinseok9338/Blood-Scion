@@ -1,13 +1,16 @@
 /// `bl repo`: the repositories of a server.
 namespace bl
 
+/// What `bl repo` does.
+@derive(cli.Value, Copy, Eq, Show)
+pub enum RepoAction { List, Create, Delete }
+
 /// What `bl repo <action> <server> [name]` prints, a line each: the repositories, or the one made
 /// or deleted. `name` is `org/repo`.
-pub fn repo_lines(host: bloodline.Host.Http.Client, server: str, action: str, name: str) -> Vec<str> needs { http.Call } fails { http.ClientError, bloodline.Invalid, Refused } {
-    if action == "list" { return [n.text() for n in host.repos()?] }
-    if action != "create" && action != "delete" { fail Refused { kind: .BadRepoAction, name: action.clone() } }
+pub fn repo_lines(host: bloodline.Host.Http.Client, server: str, action: RepoAction, name: str) -> Vec<str> needs { http.Call } fails { http.ClientError, bloodline.Invalid } {
+    if action == .List { return [n.text() for n in host.repos()?] }
     let n = bloodline.RepoName.parse(name)?
-    if action == "create" {
+    if action == .Create {
         let made = host.make_repo(n, .None)?
         let base = server.strip_suffix("/") ?? server
         return ["made ${made.text()}: bl clone $base/r/${made.text()} <dir>"]

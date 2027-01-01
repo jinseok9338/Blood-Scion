@@ -113,3 +113,28 @@ test "places_before, starts_within and rise_strictly hold only for places inside
     let rising: Vec<(Vec<u64>, bool)> = [([], true), ([5], true), ([1, 2, 9], true), ([1, 1], false), ([3, 2], false)]
     for (xs, want) in rising { assert rise_strictly(xs) == want }
 }
+
+test "is_reserved holds only for the server's own entries of a root, not a repository's files" {
+    for e in [bloodline.hosts.LOCK_FILE, bloodline.hosts.REPOS, bloodline.hosts.STAGING, bloodline.hosts.TRASH, bloodline.hosts.DELETING, bloodline.hosts.MIGRATING, bloodline.hosts.DIRECTORY] { assert bloodline.hosts.is_reserved(e) }
+    for e in ["log", "format", "blobs.pack", "uploads", "Repos", "repos/", ""] { assert !bloodline.hosts.is_reserved(e) }
+}
+
+test "is_upload_id holds only for 32 lowercase hex digits, and all_ids only when every id is a blob id" {
+    let hex32 = std.text.repeat("0a", 16)
+    for (s, want) in [(hex32.clone(), true), (std.text.repeat("0A", 16), false), (std.text.repeat("0", 31), false), (std.text.repeat("0", 33), false), ("${std.text.repeat("0", 31)}g", false), ("", false)] { assert is_upload_id(s) == want }
+    let id = hex_id([])
+    let cases: Vec<(Vec<str>, bool)> = [([], true), ([id.clone()], true), ([id.clone(), id.clone()], true), ([id.clone(), hex32.clone()], false), ([""], false)]
+    for (ids, want) in cases { assert all_ids(ids) == want }
+}
+
+test "fits_batch holds up to one frame of a request, and a batch is full at BATCH_IDS blobs or when the next would pass CHUNK" {
+    let most = CHUNK - 72
+    let none: Vec<u8> = []
+    assert fits_batch(none) && fits_batch(Vec.zeroed_u8(most)) && !fits_batch(Vec.zeroed_u8(most + 1))
+    let b = Batch.new()
+    assert !b.full(none) && !b.full(Vec.zeroed_u8(most)) && b.full(Vec.zeroed_u8(most + 1))
+    b.add([1u8], .None)
+    assert !b.full(Vec.zeroed_u8(most - 73)) && b.full(Vec.zeroed_u8(most - 72))
+    for _ in 1..BATCH_IDS { b.add(none, .None) }
+    assert b.full(none)
+}

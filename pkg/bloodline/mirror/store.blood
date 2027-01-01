@@ -54,11 +54,11 @@ priv fn git_head(gen: u64) -> std.bytes.Bytes {
     out
 }
 
-priv fn open_git_ids(held: bloodline.held.Writable, name: str, fresh: bool) -> bloodline.table.IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } ensures { t => t.width() == 16 } {
+priv fn open_git_ids(held: bloodline.held.Writable, name: str, fresh: bool) -> bloodline.table.IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } ensures { t => t.width() == 16 } {
     try { if fresh { bloodline.table.IdTable.make(held, name, 16)? } else { bloodline.table.IdTable.open(held, name, 16)? } } catch {
         bloodline.table.Corrupt { .. } => {
             try { bloodline.table.IdTable.make(held, name, 16)? } catch {
-                bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: name.clone() },
+                bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at, detail: name.clone() },
                 _ => ?,
             }
         },
@@ -69,7 +69,7 @@ priv fn open_git_ids(held: bloodline.held.Writable, name: str, fresh: bool) -> b
 /// Opens the objects of generation `gen` in the repository `held` is the lock of. Files of another
 /// version or generation start over empty; a table that does not read starts over empty, and
 /// [[GitMirror.open]] names the records again.
-pub fn GitStore.open(held: bloodline.held.Writable, gen: u64, lag: u64 = GIT_TABLE_LAG) -> GitStore needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } requires lag >= 1 ensures { g => g.end() >= GIT_HEAD && g.named().0 >= GIT_HEAD } {
+pub fn GitStore.open(held: bloodline.held.Writable, gen: u64, lag: u64 = GIT_TABLE_LAG) -> GitStore needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } requires lag >= 1 ensures { g => g.end() >= GIT_HEAD && g.named().0 >= GIT_HEAD } {
     let base = std.path.join(held.dir(), git_files(gen))
     let fd = std.sys.Fs.open("$base.objects", std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move fd)
@@ -82,7 +82,7 @@ pub fn GitStore.open(held: bloodline.held.Writable, gen: u64, lag: u64 = GIT_TAB
     let ids = open_git_ids(held, "${git_files(gen)}.ids", !whole)?
     errdefer bloodline.table.IdTable.close(move ids)
     let end = if whole { size } else { GIT_HEAD }
-    let mark = ids.get(git_mark_key()) catch { bloodline.table.Corrupt { name, .. } => fail std.sys.IoError { kind: .Invalid, path: name.clone() }, _ => ? }
+    let mark = ids.get(git_mark_key()) catch { bloodline.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name.clone() }, _ => ? }
     let (named, named_len): (u64, u64) = if mark is .Some(v) && std.bytes.load_u64_le(v, 0) >= GIT_HEAD { (std.bytes.load_u64_le(v, 0), std.bytes.load_u64_le(v, 8)) } else { (GIT_HEAD, 0) }
     GitStore { held: held.again(), fd: move fd, ids: move ids, gen, end, flushed: end, tail: [], named, named_len, lag }
 }
@@ -96,7 +96,7 @@ pub fn GitStore.close(move g: GitStore) needs { std.sys.Fs } {
 }
 
 /// Drops every object.
-pub fn GitStore.reset(mut g: GitStore) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } ensures { _ => g.end() == GIT_HEAD && g.settled() } {
+pub fn GitStore.reset(mut g: GitStore) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } ensures { _ => g.end() == GIT_HEAD && g.settled() } {
     g.tail = []
     g.flushed = GIT_HEAD
     g.named = GIT_HEAD
@@ -262,7 +262,7 @@ pub fn GitStore.name(mut g: GitStore, id: bloodline.git.Oid, at: u64, pos: u64) 
 /// records kept in memory first. Orders the id table too once the records are [[GIT_TABLE_LAG]]
 /// past what it names on disk, then marks that it names them, after it: a mark on disk never
 /// names more than the table holds. An open names again the records after the mark.
-pub fn GitStore.order(mut g: GitStore, len: u64, move log: bloodline.saved.LogSynced, move extra: Vec<bloodline.table.Ordered>) -> bloodline.saved.NodesOrdered needs { std.sys.Fs } fails { std.sys.IoError } ensures { _ => g.end() - g.named().0 < g.lag } {
+pub fn GitStore.order(mut g: GitStore, len: u64, move log: bloodline.saved.LogSynced, move extra: Vec<bloodline.table.Ordered>) -> bloodline.saved.NodesOrdered needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { _ => g.end() - g.named().0 < g.lag } {
     try {
         g.flush()?
         if g.end - g.named >= g.lag {
@@ -270,7 +270,7 @@ pub fn GitStore.order(mut g: GitStore, len: u64, move log: bloodline.saved.LogSy
             let mark = std.bytes.Bytes.with_capacity(16)
             mark.push_u64_le(g.end)
             mark.push_u64_le(len)
-            g.ids.put(git_mark_key(), mark.view_of()) catch { bloodline.table.Corrupt { name, .. } => fail std.sys.IoError { kind: .Invalid, path: name.clone() }, _ => ? }
+            g.ids.put(git_mark_key(), mark.view_of()) catch { bloodline.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name.clone() }, _ => ? }
             g.named = g.end
             g.named_len = len
         }

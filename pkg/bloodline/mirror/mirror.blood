@@ -64,14 +64,14 @@ priv fn newest_mirror_check(fd: std.os.Fd) -> MirrorCheck needs { std.sys.Fs } f
     best
 }
 
-priv fn open_mirror_rows(held: bloodline.held.Writable, name: str) -> bloodline.table.Rows needs { std.sys.Fs } fails { std.sys.IoError } ensures { r => r.width() == MIRROR_ROW } {
+priv fn open_mirror_rows(held: bloodline.held.Writable, name: str) -> bloodline.table.Rows needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => r.width() == MIRROR_ROW } {
     try { bloodline.table.Rows.open(held, name, MIRROR_ROW)? } catch {
         bloodline.table.Corrupt { .. } => {
             let fd = std.sys.Fs.open(std.path.join(held.dir(), name), std.sys.OpenHow.ReadWrite)?
             defer std.sys.Fs.close_quiet(move fd)
             held.cut(fd, 0)?
             try { bloodline.table.Rows.open(held, name, MIRROR_ROW)? } catch {
-                bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: name.clone() },
+                bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at, detail: name.clone() },
                 _ => ?,
             }
         },
@@ -83,7 +83,7 @@ priv fn open_mirror_rows(held: bloodline.held.Writable, name: str) -> bloodline.
 /// checkpoint the files or main no longer back starts the mirror over: it derives main again.
 /// The id table on disk may lag the objects by `lag` bytes of records ([[GIT_TABLE_LAG]]); what it
 /// lacks, or all of it when it is lost, is named again from the object file.
-pub fn GitMirror.open(r: Repo, every: u64 = MIRROR_EVERY, lag: u64 = GIT_TABLE_LAG) -> GitMirror needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } requires every >= 1 && lag >= 1 {
+pub fn GitMirror.open(r: Repo, every: u64 = MIRROR_EVERY, lag: u64 = GIT_TABLE_LAG) -> GitMirror needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } requires every >= 1 && lag >= 1 {
     let name = git_files(r.generation())
     let store = GitStore.open(r.held, r.generation(), lag)?
     let rows = open_mirror_rows(r.held, "$name.main") catch { e => { GitStore.close(move store); fail e } }
@@ -111,7 +111,7 @@ pub fn GitMirror.close(move m: GitMirror) needs { std.sys.Fs } {
 
 /// Keeps what the newest checkpoint names when the files hold it and main still has its last
 /// position there, and drops everything else.
-priv fn GitMirror.resume(mut m: GitMirror, r: Repo) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+priv fn GitMirror.resume(mut m: GitMirror, r: Repo) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } {
     let c = m.last
     let main = r.state.with { mut s => main_tag(s.index, std.num.min(c.len, s.index.main_ids.len()))? }
     let backed = c.len <= m.rows.len() && c.end >= GIT_HEAD && c.end <= m.store.end() && main == c.tag

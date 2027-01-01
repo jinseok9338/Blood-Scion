@@ -51,6 +51,7 @@ test "a refusal from the server is shown by its reason" {
     let body = std.bytes.of_str(std.json.encode(bloodline.Problem { error: "conflict", why: "main changed these paths", paths: ["f", "g"] }))
     assert server_said(409, body) == "main changed these paths: f, g (run bl rebase, fix them, then commit and land)"
     assert server_said(502, std.bytes.of_str("<html>")) == "the server answered 502"
+    for (e, want) in [("unknown", Refusal.Unknown), ("conflict", Refusal.Conflict), ("taken", Refusal.Other), ("", Refusal.Other), ("Unknown", Refusal.Other)] { assert Refusal.of(e) == want }
 }
 
 test "commands find the working copy from any folder inside it, and say how to make one" {

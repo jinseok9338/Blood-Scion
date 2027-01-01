@@ -88,13 +88,13 @@ pub fn run(cmd: Command)
             for l in repo_lines(bloodline.Host.Http.Client { base: server.clone() }, server, action, name)? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
         .User { action, server, name, display, why } => {
-            for l in user_lines(bloodline.Host.Http.Client { base: server.clone() }, Ask { action: action.clone(), name: name.clone(), display: display.clone(), why: why.clone() })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+            for l in user_lines(bloodline.Host.Http.Client { base: server.clone() }, action, Ask { name: name.clone(), display: display.clone(), why: why.clone() })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
         .Org { action, server, name, display, why } => {
-            for l in org_lines(bloodline.Host.Http.Client { base: server.clone() }, Ask { action: action.clone(), name: name.clone(), display: display.clone(), why: why.clone() })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+            for l in org_lines(bloodline.Host.Http.Client { base: server.clone() }, action, Ask { name: name.clone(), display: display.clone(), why: why.clone() })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
         .Team { action, server, name, user, parent, display, why } => {
-            for l in team_lines(bloodline.Host.Http.Client { base: server.clone() }, Ask { action: action.clone(), name: name.clone(), user: user.clone(), parent: parent.clone(), display: display.clone(), why: why.clone(), key: request_key()? })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+            for l in team_lines(bloodline.Host.Http.Client { base: server.clone() }, action, Ask { name: name.clone(), user: user.clone(), parent: parent.clone(), display: display.clone(), why: why.clone(), key: request_key()? })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
         .Role { action, server, at, who, role, team } => {
             for l in role_lines(bloodline.Host.Http.Client { base: server.clone() }, RoleAsk { action: action.clone(), at: at.clone(), who: who.clone(), role: role.clone(), team })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }

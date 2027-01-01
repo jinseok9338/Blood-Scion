@@ -225,6 +225,10 @@ priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler ne
     }
 }
 
+/// Binds the worker pool to reactor `rid`. Each server makes its own pool and binds it once, so
+/// a pool already bound is a bug.
+priv fn claimed(rid: u64, move wake: http.OffloadWake) -> bool needs { http.WorkerLane } ensures { ok => ok } { http.WorkerLane.claim_reactor(rid, move wake) }
+
 priv fn run_exchange(addr: u32, port: u16, files: u64)
     needs { http.Exchange, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict }
@@ -242,9 +246,7 @@ priv fn run_exchange(addr: u32, port: u16, files: u64)
     let (cycle, reactor, transport) = http.SignalCycle.open(listener, signals, options)?
     defer { cycle.close(mut reactor); reactor.close_sockets(transport) }
     let rid = reactor.id()
-    if !http.WorkerLane.claim_reactor(rid, http.OffloadWake.from_waker(reactor.waker()?)) {
-        fail std.sys.io(std.sys.IoKind.Invalid, "the worker pool is already bound to another reactor")
-    }
+    let _ = claimed(rid, http.OffloadWake.from_waker(reactor.waker()?))
     defer http.WorkerLane.release_reactor(rid)
     while !reactor.is_drained() && !std.tasks.scope_cancelled() {
         let now = cycle.begin(mut reactor, mut transport, signals)?
