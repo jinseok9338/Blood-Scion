@@ -134,7 +134,7 @@ pub fn run(cmd: Command)
     match cmd {
         .Serve { dir, port } => {
             std.sys.Fs.make_dir_all(dir)?
-            std.sys.Stdio.eprintln("bl ${bloodline.server.VERSION}: serving $dir on http://localhost:$port (clone it with bl clone http://localhost:$port <dir>)")
+            std.sys.Stdio.eprintln("bl ${bloodline.server.VERSION}: serving $dir on http://localhost:$port (clone a repository with bl clone http://localhost:$port/r/default/main <dir>)")
             let vars = bloodline.server.with_secret_files(std.sys.Env.vars())?
             bloodline.server.serve(dir, port, bloodline.server.s3_from_env(vars)?, bloodline.server.pg_from_env(vars)?, bloodline.server.access_from_env(vars)?)?
         },

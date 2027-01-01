@@ -27,8 +27,8 @@ Build with Blood 0.0.26, or take `bloodline-server-linux-x86_64` and `bl-linux-x
 ```sh
 blood build bl.main -o bl           # one binary: client and server
 
-bl serve myrepo -p 8080              # serve a repository (created if missing), on 127.0.0.1 without tokens
-bl clone http://localhost:8080 work  # in another terminal
+bl serve repos -p 8080               # serve a folder of repositories (made if missing), on 127.0.0.1 without tokens
+bl clone http://localhost:8080/r/default/main work  # in another terminal
 cd work
 echo hello > hello.txt
 bl status                            # A hello.txt
@@ -44,19 +44,21 @@ If a land is refused because main changed the same files: `bl rebase`, fix the f
 ```sh
 bl token alice                 # prints the token once; the file line goes to stderr
 bl token ci --read-only --days 30
-BLOODLINE_TOKENS_FILE=tokens bl serve myrepo -p 8080
-BL_TOKEN=bl_... bl clone http://server:8080 work
+BLOODLINE_TOKENS_FILE=tokens bl serve repos -p 8080
+BL_TOKEN=bl_... bl clone http://server:8080/r/default/main work
 ```
 
 The file holds only each token's SHA-256, its role (`read` or `write`), a name and an expiry. Remove a line and restart to revoke a token. Each token may make `BLOODLINE_RATE` requests a second (default 50, bursts of 500); more get 429. A commit's author is the token's name.
 
-**Request and audit log.** The server writes JSON lines to standard error: one `request` line per answered request (token name, method, route pattern such as `/land/{id}`, status, `took_us`), and for every refusal or failure a `refused` or `failed` line with its cause (401, 403, 429, store errors, disk errors). Tokens are never logged; clients get only generic reasons for 5xx answers. Ship standard error off the host. Put a TLS proxy in front: tokens must not cross a network in plain HTTP.
+**Repositories.** One server keeps many repositories, each named `org/repo` and served under `/r/{org}/{repo}` (`git clone http://server:8080/r/acme/web` works too). A new folder starts with `default/main`; a folder holding one repository of an older version becomes `default/main` in place at the first start. `GET /repos` lists them; with an `admin` token, `POST /repos` with `{"org": "acme", "name": "web"}` makes one and `DELETE /repos/acme/web` deletes one for good. With S3 or PostgreSQL configured (below), the server serves only `default/main`.
 
-A running server describes itself and its whole API at `GET /llms.txt`. `GET /list` answers at most 1,000 files at a time: ask for more in pages with `limit` and `after`, and a listing of more without `limit` is refused (400). `GET /health` answers main once the blob and log stores answer, and 503 while one does not. On SIGTERM or SIGINT the server stops accepting connections and gives requests in flight 30 s to finish. `GET /metrics` gives, in the Prometheus text format, how many requests each route answered with each status and how long they took (`bloodline_request_seconds`): lands are `route="/land/{id}"`, refused ones `status="409"`. It needs a token like any read, so a scraper gets its own: `bl token metrics --read-only`.
+**Request and audit log.** The server writes JSON lines to standard error: one `request` line per answered request (token name, method, route pattern such as `/r/{org}/{repo}/land/{id}`, status, `took_us`), and for every refusal or failure a `refused` or `failed` line with its cause (401, 403, 429, store errors, disk errors). Tokens are never logged; clients get only generic reasons for 5xx answers. Ship standard error off the host. Put a TLS proxy in front: tokens must not cross a network in plain HTTP.
+
+A running server describes itself and its whole API at `GET /llms.txt`. `GET /list` answers at most 1,000 files at a time: ask for more in pages with `limit` and `after`, and a listing of more without `limit` is refused (400). `GET /health` answers main once the blob and log stores answer, and 503 while one does not. On SIGTERM or SIGINT the server stops accepting connections and gives requests in flight 30 s to finish. `GET /metrics` gives, in the Prometheus text format, how many requests each route answered with each status and how long they took (`bloodline_request_seconds`): lands are `route="/r/{org}/{repo}/land/{id}"`, refused ones `status="409"`. It needs a token like any read, so a scraper gets its own: `bl token metrics --read-only`.
 
 To keep blobs in an S3-compatible bucket as well (S3, R2), so that a lost disk does not lose them, set all of `BLOODLINE_S3_ENDPOINT` (e.g. `https://<account>.r2.cloudflarestorage.com`), `BLOODLINE_S3_BUCKET`, `BLOODLINE_S3_ACCESS_KEY` and `BLOODLINE_S3_SECRET_KEY`, and optionally `BLOODLINE_S3_REGION` (default `us-east-1`). The endpoint must be `https://` unless it is on 127.0.0.1, ::1 or localhost.
 
-To keep the log in PostgreSQL as well, set `BLOODLINE_PG_URL` (e.g. `postgres://user:pass@host/db`) and optionally `BLOODLINE_PG_REPO` (default `main`; one database can hold several repositories). Off this machine the URL must set `sslmode=require` or `sslmode=verify-full` (both check the certificate and the host name); the server refuses to start otherwise. Any `BLOODLINE_<NAME>` setting can instead come from a file named by `BLOODLINE_<NAME>_FILE` (Docker and Kubernetes secrets). The database role needs only `SELECT` and `INSERT` on `scion_log` once the table exists. With both a bucket and a database, a server started on an empty folder serves the same main, history and files; several servers on one database land in one order, and each read of main (`/head`, `/log`, `/files`, `/list`) first asks the database what the others landed, so a read on one server sees a landing on another that answered before it. That costs one database round trip per read: measured on one MacBook Pro with PostgreSQL in Docker, about 3,400 `/head` a second per server instead of about 44,000 without a database.
+To keep the log in PostgreSQL as well, set `BLOODLINE_PG_URL` (e.g. `postgres://user:pass@host/db`) and optionally `BLOODLINE_PG_REPO` (default `main`; one database can hold several repositories). Off this machine the URL must set `sslmode=require` or `sslmode=verify-full` (both check the certificate and the host name); the server refuses to start otherwise. Any `BLOODLINE_<NAME>` setting can instead come from a file named by `BLOODLINE_<NAME>_FILE` (Docker and Kubernetes secrets). The database role needs only `SELECT` and `INSERT` on `scion_log` once the table exists. With both a bucket and a database, a server started on an empty folder serves the same main, history and files; several servers on one database land in one order, and each read of main (`/head`, `/log`, `/files`, `/list` of `default/main`) first asks the database what the others landed, so a read on one server sees a landing on another that answered before it. That costs one database round trip per read: measured on one MacBook Pro with PostgreSQL in Docker, about 3,400 `/head` a second per server instead of about 44,000 without a database.
 
 ## How it works
 
@@ -134,17 +136,17 @@ WantedBy=multi-user.target
 
 ## Backup and restore
 
-A repository directory holds `format`, `log` and `blobs.pack`. `spool/` and `uploads/` are scratch the server empties at start; `blobs/` holds files only in repositories from before the pack (copy it too if it does). The log and the pack only grow, and the server writes and syncs a blob to the pack before it accepts a commit that names it. So copy them in this order, while the server runs:
+Each repository of a server's folder is the directory `repos/<org>/<repo>/` (the first, `repos/default/main/`); back each up on its own. A repository directory holds `format`, `log` and `blobs.pack`. `spool/` and `uploads/` are scratch the server empties at start; `blobs/` holds files only in repositories from before the pack (copy it too if it does). The log and the pack only grow, and the server writes and syncs a blob to the pack before it accepts a commit that names it. So copy them in this order, while the server runs:
 
 ```sh
-cp repo/format backup/
-cp repo/log backup/
-cp repo/blobs.pack backup/
+cp repos/default/main/format backup/
+cp repos/default/main/log backup/
+cp repos/default/main/blobs.pack backup/
 ```
 
-Every blob the copied log names is then in the copied pack, and the copy serves main as it was when the log copy began or later. Copied the other way round, a commit landed between the two copies names blobs the pack copy lacks. A file copied in the middle of a write ends in part of a record: the server started on the copy moves that tail to `log.torn.<offset>` or `blobs.pack.torn.<offset>` and serves the whole records before it. `rsync` works the same as `cp`; an atomic snapshot of the volume (ZFS, LVM) needs no order. Do not copy while `bl repack` runs, since it replaces the pack. From a container, copy out of the volume the same way: `docker run --rm -v bloodline-data:/data:ro -v "$PWD/backup":/backup ubuntu:24.04 sh -c 'cp /data/format /data/log /data/blobs.pack /backup/'` (`cp` copies the files in the order given).
+Every blob the copied log names is then in the copied pack, and the copy serves main as it was when the log copy began or later. Copied the other way round, a commit landed between the two copies names blobs the pack copy lacks. A file copied in the middle of a write ends in part of a record: the server started on the copy moves that tail to `log.torn.<offset>` or `blobs.pack.torn.<offset>` and serves the whole records before it. `rsync` works the same as `cp`; an atomic snapshot of the volume (ZFS, LVM) needs no order. Do not copy while `bl repack` runs, since it replaces the pack. From a container, copy out of the volume the same way: `docker run --rm -v bloodline-data:/data:ro -v "$PWD/backup":/backup ubuntu:24.04 sh -c 'cd /data/repos/default/main && cp format log blobs.pack /backup/'` (`cp` copies the files in the order given).
 
-To restore, put the files in an empty directory and start the server on it. [`scripts/check-restore.sh`](scripts/check-restore.sh) rehearses this in CI: it lands a history through `bl`, copies the repository in this order while landings continue, starts a second server on the copy, and fails unless that server's main is one the first server had, no older than at the start of the copy, with the same history and every file reading back byte for byte. It also copies in the wrong order and fails unless that copy is caught.
+To restore, put the files in an empty directory and start the server on it: it serves them as `default/main`. For another repository, make it on a running server and stop the server, then put the files in its directory instead. [`scripts/check-restore.sh`](scripts/check-restore.sh) rehearses this in CI: it lands a history through `bl`, copies the repository in this order while landings continue, starts a second server on the copy, and fails unless that server's main is one the first server had, no older than at the start of the copy, with the same history and every file reading back byte for byte. It also copies in the wrong order and fails unless that copy is caught.
 
 With a bucket configured, a blob the pack lacks is read from the bucket, so a restored directory needs the same `BLOODLINE_S3_*` settings and a bucket that still holds what it held. The server never deletes an object; turn on versioning or replication in the bucket so an operator mistake can be undone. With a database configured, the database is the log of record: back it up with `pg_dump --table=scion_log` first and copy the bucket after it (a blob reaches the bucket before the record that names it reaches the database). Restore the table before starting a server: a server does not copy its local log into an empty table, and its writes fail until the records before them are there.
 

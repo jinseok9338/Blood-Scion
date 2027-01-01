@@ -1,11 +1,11 @@
 namespace bloodline_server
 
-/// `bloodline-server <repo dir> [port]`. Listens on every address so a container can expose it.
+/// `bloodline-server <root dir> [port]`: the repositories of the root. Listens on every address so a container can expose it.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.os.Errno, http.RouteConflict } {
     let args = std.os.args()
     let port = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 8080 }
     if args.is_empty() || port == 0 || port > 65535 {
-        std.sys.Stdio.eprintln("usage: bloodline-server <repo dir> [port]")
+        std.sys.Stdio.eprintln("usage: bloodline-server <root dir> [port]")
         return 2
     }
     provide { Malloc } { let _ = Malloc.cap_arenas(1) }
