@@ -70,10 +70,10 @@ priv fn open_to(dir: str, port: u16, access: Option<AccessConfig>, one: bool)
 {
     if access is .Some(a) {
         std.sys.Stdio.eprintln("auth: ${a.tokens.len()} token(s) accepted, ${a.rate} requests a second each; listening on every address")
-        provide { Identity.FromTokens(a.tokens), Many(dir, one), bloodline.Host.Http.App, GitRoutes.Of, Exporter.Every, Gate(a.tokens, a.rate) } { run(http.ANY_ADDR, port)? }
+        provide { Identity.FromTokens(a.tokens), Many(dir, one), bloodline.Host.Http.App, Bare, GitRoutes.Of, Exporter.Every, Gate(a.tokens, a.rate) } { run(http.ANY_ADDR, port)? }
     } else {
         std.sys.Stdio.eprintln("auth: off (no BLOODLINE_TOKENS_FILE), so only this machine may connect: listening on 127.0.0.1")
-        provide { Identity.Anyone, Many(dir, one), bloodline.Host.Http.App, GitRoutes.Of, Exporter.Every, Open } { run(http.LOOPBACK, port)? }
+        provide { Identity.Anyone, Many(dir, one), bloodline.Host.Http.App, Bare, GitRoutes.Of, Exporter.Every, Open } { run(http.LOOPBACK, port)? }
     }
 }
 
@@ -112,8 +112,8 @@ priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
-        if req.route_id() == GIT_UPLOAD_ROUTE { return counted(counts, req, start, GitRoutes.upload(meta, req)) }
-        let answer = if req.route_id() == METRICS_ROUTE { http.Response.text(200, std.sync.Shared.with_mutex(counts, { mut c => c.text() })) } else if req.route_id() == GIT_REFS_ROUTE { GitRoutes.refs(req) } else { http.App.handle(mut req) }
+        if is_git_upload(req.route_id()) { return counted(counts, req, start, GitRoutes.upload(meta, req)) }
+        let answer = if req.route_id() == METRICS_ROUTE { http.Response.text(200, std.sync.Shared.with_mutex(counts, { mut c => c.text() })) } else if is_git_refs(req.route_id()) { GitRoutes.refs(req) } else { http.App.handle(mut req) }
         tally(counts, req, answer.status, start)
         let _ = std.mem.trim_heap()
         http.Outcome.Reply(move answer)
@@ -214,8 +214,8 @@ priv fn run(addr: u32, port: u16)
 priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Host, GitRoutes, Identity, Audit, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
-        if req.route_id() == GIT_UPLOAD_ROUTE { return counted(counts, req, start, GitRoutes.upload(meta, req)) }
-        let answer = provide { bloodline.Host.Http.App } { http.App.handle(mut req) }
+        if is_git_upload(req.route_id()) { return counted(counts, req, start, GitRoutes.upload(meta, req)) }
+        let answer = provide { bloodline.Host.Http.App, Bare } { http.App.handle(mut req) }
         tally(counts, req, answer.status, start)
         let _ = std.mem.trim_heap()
         http.Outcome.Reply(move answer)

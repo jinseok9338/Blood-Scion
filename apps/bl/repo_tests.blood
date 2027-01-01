@@ -26,3 +26,23 @@ test "bl repo lists, creates and deletes a server's repositories, and a clone of
     assert cmd is .Repo { action, server, name } && action == "create" && server == "http://localhost:8080" && name == "acme/web"
     assert cli.parse<Command>(["repo", "list", "http://localhost:8080"])? is .Repo { name, .. } && name == ""
 }
+
+test "a working copy made before a server kept many repositories, naming its bare address, still lands on and pulls from default/main" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s", false), bloodline.Host.Http.App, bloodline.server.Bare, http.Call.Loopback } {
+            let first = bloodline.Api.Http.Client { base: "http://local/r/default/main" }
+            seed(first, "a.txt", "a0")?
+            State { server: "http://local", base: "", files: [] }.save("/old")?
+            assert pull("/old")? == Pulled { updated: ["a.txt"], deleted: [] }
+            write("/old/a.txt", "a1")?
+            let _ = commit("/old", "edit a", "ada", 1)?
+            let (landed, _) = land("/old")?
+            assert landed.head == first.head()? && load_state("/old")?.server == "http://local"
+            assert std.sys.Fs.read_text("/old/a.txt")? == "a1"
+            seed(first, "b.txt", "b0")?
+            assert pull("/old")? == Pulled { updated: ["b.txt"], deleted: [] }
+        }
+    }
+}

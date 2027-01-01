@@ -1,0 +1,40 @@
+namespace bloodline.server
+
+test "the stage-1 paths at the root answer as default/main, git included, and leave other repositories alone" {
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.None, Audit.Mem, std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, Bare, GitRoutes.Of, Exporter.Every, Open, Room.Plenty, Hardened(counts) } {
+            let _ = Repos.make(bloodline.RepoName { org: "acme", name: "web" })?
+            let bare = bloodline.Api.Http.Client { base: "http://local" }
+            let first = bloodline.Api.Http.Client { base: "http://local/r/default/main" }
+            let web = bloodline.Api.Http.Client { base: "http://local/r/acme/web" }
+            provide { http.Call.Loopback } {
+                let head = land_paths(bare, ["a", "b/c"])?
+                assert first.head()? == head && bare.head()? == head && web.head()? == ""
+                let up = bare.start_upload()?
+                assert bare.upload_part(up, std.bytes.of_str("xyz"), 0)? == 3 && bare.upload_size(up)? == 3
+                assert bare.finish_upload(up, .None)? == bloodline.hex_id(std.bytes.of_str("xyz"))
+                assert [l.id.clone() for l in bare.log(.Some("b/c"), .None)?] == [head.clone()]
+                assert [f.path.clone() for f in bare.list("main", .None, .None, .None)?] == ["a", "b/c"]
+                assert http.call(.Get, "/files/main/b/c").status == 200 && http.call(.Get, "/r/acme/web/files/main/b/c").status == 404
+                assert std.bytes.to_str(http.call(.Get, "/health").body.as_bytes())? == "2 repositories"
+                assert std.bytes.to_str(http.call(.Get, "/llms.txt").body.as_bytes())?.contains("Deprecated")
+                let sha = bare.git_sha(1)?
+                let v2 = http.call_exchange(http.TestReq.get("/info/refs?service=git-upload-pack").header("git-protocol", "version=2"))
+                assert v2.status == 200 && v2.body == bloodline.git_capabilities("bloodline/$VERSION")
+                assert body_text(post_git_at("", git_req(["command=ls-refs"]))) == "0032$sha HEAD\n003d$sha refs/heads/main\n0000"
+            }
+            assert std.sync.Shared.with_mutex(counts, { mut c => c.text() }).contains("route=\"/git-upload-pack\"")
+        }
+    }
+}
+
+test "a route id is an alias only inside the range the API lays out at the root" {
+    let n = bloodline.Api.Http.contract().endpoints.len().to_u32()
+    for (id, want) in [(BARE_BASE - 1, false), (BARE_BASE, true), (BARE_BASE + n - 1, true), (BARE_BASE + n, false), (GIT_UPLOAD_ROUTE, false)] { assert is_bare(id) == want }
+    for (id, up, refs) in [(GIT_UPLOAD_ROUTE, true, false), (BARE_UPLOAD_ROUTE, true, false), (GIT_REFS_ROUTE, false, true), (BARE_REFS_ROUTE, false, true), (METRICS_ROUTE, false, false)] { assert is_git_upload(id) == up && is_git_refs(id) == refs }
+    assert host_owns("/health") && host_owns("/llms.txt") && !host_owns("/head")
+}
