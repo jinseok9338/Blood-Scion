@@ -1,13 +1,15 @@
 namespace bloodline
 
-/// What a fresh start of `/s` finds, with every repository it lists whole before it is opened
-/// (its format file written) and opening, and `acme/web`, when
+/// What a fresh start of `/s` finds, with every repository it lists and its directory whole
+/// before they are opened (the format file written) and opening, and `acme/web`, when
 /// listed, holding `want` as `f` on main: `.None` when the start or a repository fails.
 priv fn found_after_reboot(want: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Random, BlobStore } fails { std.sys.IoError } {
     try {
         let names = names_at_start()?
-        for n in names {
-            let dir = std.path.join(std.path.join("/s", bloodline.hosts.REPOS), n)
+        let dirs = [std.path.join(std.path.join("/s", bloodline.hosts.REPOS), n) for n in names]
+        dirs.push(directory_dir("/s"))
+        for dir in dirs {
+            let n = dir.strip_prefix("/s/repos/") ?? ""
             if !std.sys.Fs.exists(std.path.join(dir, FORMAT_FILE))? { return .None }
             provide { LogStore.None } {
                 let r = Repo.open(dir)?
@@ -25,6 +27,19 @@ priv fn found_after_reboot(want: str) -> Option<Vec<str>> needs { std.sys.Fs, st
 /// Starts a new root `/s`, cut anywhere: the next start finds `default/main` alone.
 priv layer FirstSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random, BlobStore } {
     fn setup() fails { std.sys.IoError } {}
+    fn run() fails { std.sys.IoError } {
+        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+    }
+    fn verify() -> bool fails { std.sys.IoError } { found_after_reboot("")? == .Some(["default/main"]) }
+}
+
+/// Gives a stage-2 root with no `directory/` one, cut anywhere: the next start finds it whole.
+priv layer DirectorySweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random, BlobStore } {
+    fn setup() fails { std.sys.IoError } {
+        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+        std.sys.Fs.remove_tree(directory_dir("/s"))?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/s"))?
+    }
     fn run() fails { std.sys.IoError } {
         let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
     }
@@ -103,6 +118,15 @@ test "a new root cut at any disk operation starts next time with default/main" {
         let s = std.sim.sim_fs_cut_sweep()?
         dbg(s.edges)
         assert s.edges > 50
+        assert s.passed()
+    }
+}
+
+test "a root without a directory, cut at any disk operation while one is made, has it whole after the next start" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, DirectorySweep } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        dbg(s.edges)
+        assert s.edges > 20
         assert s.passed()
     }
 }

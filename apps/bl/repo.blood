@@ -8,7 +8,7 @@ pub fn repo_lines(host: bloodline.Host.Http.Client, server: str, action: str, na
     if action != "create" && action != "delete" { fail Refused { kind: .BadRepoAction, name: action.clone() } }
     let n = bloodline.RepoName.parse(name)?
     if action == "create" {
-        let made = host.make_repo(n)?
+        let made = host.make_repo(n, .None)?
         let base = server.strip_suffix("/") ?? server
         return ["made ${made.text()}: bl clone $base/r/${made.text()} <dir>"]
     }

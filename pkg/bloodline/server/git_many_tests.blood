@@ -10,7 +10,7 @@ test "git reads each repository of a server under its own prefix, and a reposito
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
         provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, GitRoutes.Of, Exporter.Every, Open, Room.Plenty, Hardened(counts) } {
-            let _ = Repos.make(bloodline.RepoName { org: "acme", name: "web" })?
+            let _ = Repos.make(bloodline.RepoName { org: "acme", name: "web" }, .None)?
             let web = bloodline.Api.Http.Client { base: "http://local/r/acme/web" }
             let first = bloodline.Api.Http.Client { base: "http://local/r/default/main" }
             provide { http.Call.Loopback } {

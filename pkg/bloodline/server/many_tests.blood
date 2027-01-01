@@ -17,7 +17,7 @@ test "two repositories on one server each keep their own main, under their own p
         defer bloodline.hosts.RootLock.release(move lock)
         provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
-            assert host.make_repo(bloodline.RepoName { org: "acme", name: "web" })?.text() == "acme/web"
+            assert host.make_repo(bloodline.RepoName { org: "acme", name: "web" }, .None)?.text() == "acme/web"
             assert [n.text() for n in host.repos()?] == ["acme/web", "default/main"]
             let web = land_over("http://local/r/acme/web", "1")?
             let first = land_over("http://local/r/default/main", "2")?
@@ -56,7 +56,7 @@ test "a deleted repository answers 404 at once, and its files go when the last r
         let dir = bloodline.repo_dir("/s", web)
         provide { Repos.On(lock.hosting(), names), Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
-            let _ = host.make_repo(web)?
+            let _ = host.make_repo(web, .None)?
             let _ = land_over("http://local/r/acme/web", "1")?
             {
                 let held = Repos.find(web) ?? fail std.sys.IoError { kind: .NotFound, path: dir.clone() }
@@ -68,7 +68,7 @@ test "a deleted repository answers 404 at once, and its files go when the last r
                 assert http.call(.Post, "/repos", "", std.json.encode(web)).status == 409
             }
             assert !std.sys.Fs.exists(dir)?
-            let _ = host.make_repo(web)?
+            let _ = host.make_repo(web, .None)?
             assert bloodline.Api.Http.Client { base: "http://local/r/acme/web" }.head()? == ""
         }
     }

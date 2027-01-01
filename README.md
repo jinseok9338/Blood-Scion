@@ -136,7 +136,7 @@ WantedBy=multi-user.target
 
 ## Backup and restore
 
-Each repository of a server's folder is the directory `repos/<org>/<repo>/` (the first, `repos/default/main/`); back each up on its own. A repository directory holds `format`, `log` and `blobs.pack`. `spool/` and `uploads/` are scratch the server empties at start; `blobs/` holds files only in repositories from before the pack (copy it too if it does). The log and the pack only grow, and the server writes and syncs a blob to the pack before it accepts a commit that names it. So copy them in this order, while the server runs:
+Each repository of a server's folder is the directory `repos/<org>/<repo>/` (the first, `repos/default/main/`); back each up on its own. The server's users, orgs and teams are in `directory/`, a repository of the same form: back it up the same way. A repository directory holds `format`, `log` and `blobs.pack`. `spool/` and `uploads/` are scratch the server empties at start; `blobs/` holds files only in repositories from before the pack (copy it too if it does). The log and the pack only grow, and the server writes and syncs a blob to the pack before it accepts a commit that names it. So copy them in this order, while the server runs:
 
 ```sh
 cp repos/default/main/format backup/
