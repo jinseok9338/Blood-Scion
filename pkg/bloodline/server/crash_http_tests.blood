@@ -102,3 +102,27 @@ test "a land cut short after its record answers 503 unknown with Retry-After, an
         }
     }
 }
+
+test "a pointer move cut short after its record answers 503 unknown with Retry-After, and the same move after a power cut answers it, made once" (seed: u64) {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/r")?
+        let deploy = bloodline.MoveRequest { at: "main@1", why: "deploy" }
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            let _ = land_over_http(api, "", "f", "1")?
+            let _ = std.sim.Disk.run(.Cut { at: 2, before: true })?
+            let (status, error, after) = try { let _ = api.move_pointer("prod", deploy, .None)?; (200u16, "", "") } catch {
+                http.ClientError.Response { status, body, headers, .. } => (status, (std.json.decode_bytes<bloodline.Problem>(body) ?? bloodline.Problem { error: "", why: "" }).error, headers.get("retry-after") ?? ""),
+                _ => ?,
+            }
+            let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+            assert status == 503 && error == "unknown" && after == "$UNKNOWN_RETRY_SECS"
+            std.sim.Disk.crash(seed)
+        }
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            assert api.move_pointer("prod", deploy, .None)? == bloodline.Pointer { name: "prod", pos: 1 }
+            assert api.pointer_moves("prod")?.len() == 1
+        }
+    }
+}

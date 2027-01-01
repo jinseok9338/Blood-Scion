@@ -42,3 +42,24 @@ test "bl tag makes, lists and deletes tags, and bl env moves a pointer and shows
         assert env_lines(api, "prod", "", "")? == ["main@1: first", "main@2 from main@1: deploy", "main@1 from main@2: rollback"]
     }
 }
+
+test "a tag the server answers unknown says to run it again, and bl tag after a power cut and restart answers the tag, made once" {
+    for cut in 0..8u64 {
+        provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
+            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+                let api = bloodline.Api.Http.Client { base: "http://local" }
+                seed(api, "a", "1")?
+                let _ = std.sim.Disk.run(.Cut { at: 2, before: true })?
+                let said = try { let _ = tag_lines(api, "v1", "main", "", false, "", "ann", 1)?; "" } catch { http.ClientError.Response { status, body, .. } => server_said(status, body), _ => ? }
+                let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+                assert said.ends_with("(nothing is lost: run the same bl command again)")
+                std.sim.Disk.crash(cut)
+            }
+            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+                let api = bloodline.Api.Http.Client { base: "http://local" }
+                assert tag_lines(api, "v1", "main", "", false, "", "ann", 1)? == ["tagged v1 main@1 git ${short(api.git_sha(1)?)}"]
+                assert tag_lines(api, "", "main", "", false, "", "ann", 1)?.len() == 1
+            }
+        }
+    }
+}

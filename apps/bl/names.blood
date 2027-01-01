@@ -3,7 +3,8 @@ namespace bl
 
 /// What `bl tag` prints. Without `name`, the standing tags. With `delete`, an admin's deletion of
 /// tag `name` for `why`. Otherwise it tags the revision `at` names as `name`; a `message` makes it
-/// an annotated git tag by `tagger` at `time`.
+/// an annotated git tag by `tagger` at `time`. `main` is sent as the id on top of main, so sending
+/// it again after an `unknown` answer names the same position.
 pub fn tag_lines(api: bloodline.Api.Http.Client, name: str, at: str, message: str, delete: bool, why: str, tagger: str, time: u64) -> Vec<str> needs { http.Call } fails { http.ClientError } {
     if name.is_empty() { return [tag_text(t) for t in api.tags()?] }
     if delete {
@@ -11,18 +12,25 @@ pub fn tag_lines(api: bloodline.Api.Http.Client, name: str, at: str, message: st
         return ["deleted ${t.name} (main@${t.pos}): $why"]
     }
     let note: Option<bloodline.TagNote> = if message.is_empty() { .None } else { .Some(bloodline.TagNote { tagger: bloodline.Committer { name: tagger.clone(), time }, message: message.clone() }) }
-    ["tagged ${tag_text(api.make_tag(bloodline.TagRequest { name: name.clone(), at: at.clone(), note }, .None)?)}"]
+    ["tagged ${tag_text(api.make_tag(bloodline.TagRequest { name: name.clone(), at: fixed(api, at)?, note }, .None)?)}"]
 }
 
 priv fn tag_text(t: bloodline.TagLine) -> str { "${t.name} main@${t.pos} git ${short(t.git)}" }
 
 /// What `bl env` prints. Without `name`, every pointer and where it points. With `name` and no
-/// `at`, its moves, oldest first. With both, it moves the pointer there for `why`.
+/// `at`, its moves, oldest first. With both, it moves the pointer there for `why`, `main` sent as
+/// the id on top of main.
 pub fn env_lines(api: bloodline.Api.Http.Client, name: str, at: str, why: str) -> Vec<str> needs { http.Call } fails { http.ClientError } {
     if name.is_empty() { return ["${p.name} main@${p.pos}" for p in api.pointers()?] }
     if at.is_empty() { return [move_text(m) for m in api.pointer_moves(name)?] }
-    let p = api.move_pointer(name, bloodline.MoveRequest { at: at.clone(), why: why.clone() }, .None)?
+    let p = api.move_pointer(name, bloodline.MoveRequest { at: fixed(api, at)?, why: why.clone() }, .None)?
     ["${p.name} now at main@${p.pos}"]
+}
+
+/// `at`, with `main` as the id on top of main as the server shows it now, once main has one.
+priv fn fixed(api: bloodline.Api.Http.Client, at: str) -> str needs { http.Call } fails { http.ClientError } {
+    let head = if at == "main" { api.head()? } else { "" }
+    if head.is_empty() { at.clone() } else { head }
 }
 
 priv fn move_text(m: bloodline.MoveLine) -> str {

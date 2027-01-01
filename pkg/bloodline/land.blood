@@ -120,6 +120,11 @@ pub fn Index.landings(x: Index, id: str, v: Shown) -> Vec<Landing> needs { std.s
     out
 }
 
+/// Stores a draft. Nothing on main moves.
+pub fn Repo.commit(r: Repo, move c: Changeset) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } ensures { r => is_id(r) } {
+    r.commit_by(move c, .None)?
+}
+
 /// Rebases the draft and its unlanded parents onto main and moves main, all or nothing.
 pub fn Repo.land(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Broken } ensures { r => is_id(r) } {
     r.land_by(id, .None)?
