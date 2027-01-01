@@ -126,22 +126,20 @@ priv fn GitMirror.resume(mut m: GitMirror, r: Repo) needs { std.sys.Fs, std.sys.
     m.last = MirrorCheck { saves: c.saves, len: 0, end: GIT_HEAD, tag: 0 }
 }
 
-/// Names in the id table every record after where the table on disk names them, up to `end`,
-/// where main had `len` positions: each commit with its position, which must be the commit the
-/// position table holds there. False when the records do not hold those commits in order.
+/// Names in the id table every commit after where the table on disk names them, up to `end`,
+/// where main had `len` positions, with its position, which must be the commit the position table
+/// holds there. False when the records do not hold those commits in order.
 priv fn GitMirror.name_again(mut m: GitMirror, end: u64, len: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires end <= m.store.end() && len <= m.len() {
     let (at, p) = m.store.named()
     if p > len { return false }
     while at < end {
         let (k, id, next) = m.store.head_at(at)?
         if next > end { return false }
-        let pos: u64 = 0
         if k == .Commit {
             p += 1
             if p > len || m.commit(p)? != id { return false }
-            pos = p
+            m.store.name(id, at, p)?
         }
-        m.store.name(id, at, pos)?
         at = next
     }
     p == len

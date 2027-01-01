@@ -31,7 +31,7 @@ priv fn record_size(g: GitStore, t: GitAt) -> u64 needs { std.sys.Fs } fails { s
     g.head_at(t.at)?.2 - t.at
 }
 
-test "a change writes only the trees on the way to its path, every other subtree keeps its id and place, and a put that changes nothing or returns to older bytes writes nothing" {
+test "a change writes only the trees on the way to its path, every other subtree keeps its id and place, a put that changes nothing writes nothing, and a return to older bytes is written again" {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
         let g = GitStore.open(writable("/r")?, 0)?
         defer GitStore.close(move g)
@@ -48,7 +48,8 @@ test "a change writes only the trees on the way to its path, every other subtree
         assert g.end() == end + record_size(g, next)? + record_size(g, b)? + record_size(g, deep)?
         let grown = g.end()
         assert g.grow(.Some(next), [git_put("b/deep/f", .File, "2")])? == next && g.end() == grown
-        assert g.grow(.Some(next), [git_put("b/deep/f", .File, "1")])? == first && g.end() == grown
+        let back = g.grow(.Some(next), [git_put("b/deep/f", .File, "1")])?
+        assert back.id == first.id && back.at > grown && g.tree(back)?.entries == g.tree(first)?.entries
     }
 }
 

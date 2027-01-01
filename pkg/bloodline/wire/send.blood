@@ -49,6 +49,7 @@ pub struct PackSend {
     priv stage: SendStage = .Head
     priv at: u64 = 0
     priv end: u64 = 0
+    priv skip: Vec<u64> = []
     priv i: u64 = 0
     priv packs: Vec<StoredPack> = []
     priv off: u64 = 0
@@ -102,7 +103,9 @@ pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8
     if !s.packs.is_empty() { r.drop_packed(m, first, p.to, mut s)? }
     let packed: u64 = 0
     for k in s.packs { packed += k.count }
-    s.count = packed + s.stored.len() + s.reused.len() + s.blobs.len() + s.tags.len() + if ranged { m.store.count_records(s.at, s.end)? } else { 0 }
+    let (records, again): (u64, Vec<u64>) = if ranged { m.store.count_records(s.at, s.end, s.packs)? } else { (0, []) }
+    s.skip = again
+    s.count = packed + s.stored.len() + s.reused.len() + s.blobs.len() + s.tags.len() + records - s.skip.len()
     s
 }
 
@@ -243,7 +246,7 @@ priv fn Repo.send_object(r: Repo, fd: std.os.Fd, mut s: PackSend, mut pack: std.
             s.off = 0
         },
         .Range => {
-            let (objects, next) = s.objects.records(fd, s.at, s.end, SEND_STEP)?
+            let (objects, next) = s.objects.records(fd, s.at, s.end, SEND_STEP, s.skip)?
             for (k, _, body) in objects { s.add(mut pack, k, body) }
             s.at = next
         },
