@@ -37,6 +37,17 @@ pub layer Many(root: str, one: bool): bloodline.Host needs { Repos, bloodline.Sq
         Repos.directory().tokens_of(name)
     }
     fn withdraw_token(name: str, id: str, why: str, authorization: Option<str>) -> bloodline.Issued fails { http.Answered } { withdraw_answer(name, id, why, authorization)? }
+    fn make_agent(a: bloodline.NewAgent, authorization: Option<str>) -> bloodline.User fails { http.Answered } {
+        let lands = if a.lands_per_hour == 0 { bloodline.AGENT_LANDS_PER_HOUR } else { a.lands_per_hour }
+        let bytes = if a.bytes_per_day == 0 { bloodline.AGENT_BYTES_PER_DAY } else { a.bytes_per_day }
+        enroll_answer("make_agent", .Agent { name: a.name.clone(), owner: a.owner.clone(), display: a.display.clone(), lands_per_hour: lands, bytes_per_day: bytes }, authorization, "", Need.Own { user: a.owner.clone() })?
+        user_of("make_agent", a.name)?
+    }
+    fn set_limits(name: str, l: bloodline.AgentLimits, authorization: Option<str>) -> bloodline.User fails { http.Answered } {
+        let owner = if user_of("set_limits", name)?.agency is .Some(g) { g.owner.clone() } else { "" }
+        enroll_answer("set_limits", .Limits { name: name.clone(), lands_per_hour: l.lands_per_hour, bytes_per_day: l.bytes_per_day }, authorization, "", Need.Own { user: owner })?
+        user_of("set_limits", name)?
+    }
     fn guide() -> http.Response { http.Response.text(200, llms_txt()) }
     fn repository(org: str, repo: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response { repo_answer(root, org, repo, mut r) }
 }

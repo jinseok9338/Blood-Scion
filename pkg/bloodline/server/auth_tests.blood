@@ -177,6 +177,7 @@ test "a record names a token by 16 hex that are not the tokens file's key for it
 
 /// The tokens `given` as issued: each secret's user, with the role it acts with everywhere, until far off.
 layer Roles.Given(given: Vec<(str, str, bloodline.Role)>): Roles {
+    fn owner_of(_name: str) -> str { "" }
     fn issued(hash: str) -> Option<bloodline.Issued> {
         for (secret, user, _) in given { if token_hash(secret) == hash { return .Some(bloodline.Issued { id: token_id(secret), user: user.clone(), expires: 9_999_999_999, scopes: [], made: bloodline.Made { at: 1 } }) } }
         .None

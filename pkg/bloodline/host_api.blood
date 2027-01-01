@@ -35,6 +35,23 @@ pub struct NewToken {
     pub key: str = ""
 }
 
+/// An agent to make for user `owner`: its limits, or the defaults (120 lands an hour, 2 GiB a day) where 0.
+@derive(std.Json, Eq, Show)
+pub struct NewAgent {
+    pub name: str
+    pub owner: str
+    pub display: str = ""
+    pub lands_per_hour: u64 = 0
+    pub bytes_per_day: u64 = 0
+}
+
+/// An agent's write limits.
+@derive(std.Json, Copy, Eq, Show)
+pub struct AgentLimits {
+    pub lands_per_hour: u64
+    pub bytes_per_day: u64
+}
+
 /// A token just issued: its secret, shown this once and never kept, and its record.
 @derive(std.Json, Eq, Show)
 pub struct IssuedToken {
@@ -163,6 +180,20 @@ pub shareable service Host {
     @http.query_params(why: "why")
     @http.headers(authorization: "Authorization")
     fn withdraw_token(name: str, id: str, why: str, authorization: Option<str>) -> Issued fails { http.Answered }
+
+    /// Makes agent `a`, a user that acts for user `a.owner`, who must be standing and no agent:
+    /// the operator or the owner's token may. It gets `submit` on every repository its owner may
+    /// submit to, and never more than its owner. 409 for a name taken or a disabled owner.
+    @http.post(path: "/agents", status: 201, max_body: 4096, body_plan: .Worker)
+    @http.body(a)
+    @http.headers(authorization: "Authorization")
+    fn make_agent(a: NewAgent, authorization: Option<str>) -> User fails { http.Answered }
+
+    /// Changes agent `name`'s write limits: the operator or its owner's token may.
+    @http.put(path: "/users/{name}/limits", max_body: 4096, body_plan: .Worker)
+    @http.body(l)
+    @http.headers(authorization: "Authorization")
+    fn set_limits(name: str, l: AgentLimits, authorization: Option<str>) -> User fails { http.Answered }
 
     /// The roles given on the repositories of org or user `org`: those on all of them first, then
     /// by repository and grantee. 404 when no org or user has the name.

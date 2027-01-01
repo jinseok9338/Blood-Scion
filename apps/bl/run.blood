@@ -102,6 +102,9 @@ pub fn run(cmd: Command)
         .Role { action, server, at, who, role, team } => {
             for l in role_lines(bloodline.Host.Http.Client { base: server.clone() }, action, RoleAsk { at: at.clone(), who: who.clone(), role: role.clone(), team, key: request_key()? })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
+        .Agent { action, server, name, owner, display, lands, bytes } => {
+            for l in agent_lines(bloodline.Host.Http.Client { base: server.clone() }, action, AgentAsk { name: name.clone(), owner: owner.clone(), display: display.clone(), lands, bytes })? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
+        },
         .Log { path, limit, dir } => {
             let api = bloodline.Api.Http.Client { base: load_state(find_root(dir)?)?.server.clone() }
             for l in api.log(if path.is_empty() { .None } else { .Some(path.clone()) }, .Some(limit))? {

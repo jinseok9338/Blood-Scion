@@ -185,6 +185,23 @@ pub enum Command {
         @cli.Command(help: "who is a team of the org, not a user")
         team: bool,
     },
+    /// Makes an agent that acts for a user (create <server> bot --owner ada [--lands 120] [--bytes 2147483648]), or changes its limits (limits <server> bot --lands 60 --bytes 1000000).
+    Agent {
+        @cli.Command(positional: true, help: "create or limits")
+        action: AgentAction,
+        @cli.Command(positional: true, help: "Server address, such as http://localhost:8080")
+        server: str,
+        @cli.Command(positional: true, help: "The agent's name")
+        name: str,
+        @cli.Command(help: "The user it acts for", default: "")
+        owner: str,
+        @cli.Command(help: "Display name to create it with", default: "")
+        display: str,
+        @cli.Command(help: "Lands an hour; 0 for the default, 120", default: "0")
+        lands: u64,
+        @cli.Command(help: "Bytes uploaded a day; 0 for the default, 2 GiB", default: "0")
+        bytes: u64,
+    },
     /// Lists main's changesets, newest first, optionally only those touching one path.
     Log {
         @cli.Command(positional: true, help: "Only changes to this path", default: "")

@@ -15,14 +15,15 @@ pub enum Need {
 
 /// Whether route `pattern` is the server's own rather than a repository's.
 priv fn host_route(path: str) -> bool {
-    path == "/llms.txt" || path == "/metrics" || path.starts_with("/repos") || path.starts_with("/users") || path.starts_with("/orgs")
+    path == "/llms.txt" || path == "/metrics" || path.starts_with("/repos") || path.starts_with("/users") || path.starts_with("/orgs") || path == "/agents"
 }
 
 /// What a request `method` on route `pattern` needs, given its first two path parameters `p0` and
 /// `p1`. A repository's routes, under `/r/{org}/{repo}` or at the root as `default/main`: reads,
 /// git fetches and blob batches (`POST /blobs/batch`) need `read`, deleting a tag `admin`, landing, tagging and moving a pointer
 /// `land`, and the other writes (blobs, uploads, drafts) `submit`. Reading the server's own
-/// routes, and making a repository (which [[make_answer]] then decides), need a token, but a
+/// routes, making a repository (which [[make_answer]] then decides) and making an agent or
+/// changing its limits (which their owner may), need a token, but a
 /// user's tokens, read or changed, the operator or a token of that user; giving or
 /// taking roles needs `admin` where they are given; every other write of them the operator.
 pub fn need_of(method: http.Method, pattern: str, p0: str, p1: str) -> Need {
@@ -31,7 +32,7 @@ pub fn need_of(method: http.Method, pattern: str, p0: str, p1: str) -> Need {
     let reads = method == http.Method.Get || method == http.Method.Head || path == "/git-upload-pack" || path == "/blobs/batch"
     if host_route(path) {
         if path.starts_with("/users/{name}/tokens") { return Need.Own { user: p0.clone() } }
-        if reads || path == "/repos" { return Need.Token }
+        if reads || path == "/repos" || path == "/agents" || path == "/users/{name}/limits" { return Need.Token }
         if path.starts_with("/orgs/{org}/repos/{repo}/roles/") { return Need.Role { role: .Admin, org: p0.clone(), repo: p1.clone() } }
         if path.starts_with("/orgs/{org}/roles/") { return Need.Role { role: .Admin, org: p0.clone(), repo: "" } }
         return Need.Operator
@@ -74,12 +75,15 @@ pub shareable service Roles {
     fn issued(hash: str) -> Option<bloodline.Issued>
     /// What that token may do on `org/repo`, or every repository of `org` when `repo` is "", at `now`.
     fn token_role(hash: str, org: str, repo: str, now: u64) -> Option<bloodline.Role>
+    /// The user agent `name` acts for, or "" for no agent.
+    fn owner_of(name: str) -> str
 }
 
 /// The tokens of the directory the [[Repos]] keep.
 pub layer Roles.Kept: Roles needs { Repos } {
     fn issued(hash: str) -> Option<bloodline.Issued> { Repos.issued(hash) }
     fn token_role(hash: str, org: str, repo: str, now: u64) -> Option<bloodline.Role> { Repos.token_role(hash, org, repo, now) }
+    fn owner_of(name: str) -> str { Repos.owner_of(name) }
 }
 
 /// What `need` asks for, in words.
