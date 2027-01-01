@@ -1,0 +1,84 @@
+/// The audit trail a repository's log already is: its records from an offset on, and what each
+/// says was done, by whom, when.
+namespace bloodline
+
+/// The most records one read of the trail answers.
+pub const AUDIT_PAGE: u64 = 1000
+
+/// One record of a log: its offset, and what it holds.
+pub struct Logged {
+    pub at: u64
+    pub entry: Entry
+}
+
+/// A cursor into a log that is not where a record starts.
+@derive(Copy)
+pub struct BadCursor {
+    pub at: u64
+}
+
+/// Up to `limit` records of the log from offset `from` on, oldest first, no further than reads
+/// see. `from` must be where a record starts (0, or an offset this answered): one that is not
+/// fails `BadCursor`; a record after it that does not read back is `Broken.CorruptLog`.
+pub fn Repo.records_from(r: Repo, from: u64, limit: u64) -> Vec<Logged> needs { std.sys.Fs } fails { std.sys.IoError, Broken, BadCursor } requires limit >= 1 {
+    let end = r.state.with { mut s => s.shown.upto().end }
+    let out: Vec<Logged> = []
+    let at = from
+    while at < end && out.len() < limit {
+        let head = std.sys.Fs.read_exact_at(r.log, at, HEADER)?
+        let len = std.bytes.load_u32_le(head, 0).to_u64()
+        if at + HEADER + len > end {
+            if at == from { fail BadCursor { at } }
+            fail Broken { kind: .CorruptLog, at }
+        }
+        let entry = read_entry(r.log, at) catch {
+            Broken { kind, at: bad, detail } => if at == from { fail BadCursor { at } } else { fail Broken { kind, at: bad, detail } },
+            _ => ?,
+        }
+        out.push(Logged { at, entry })
+        at += HEADER + len
+    }
+    out
+}
+
+/// What a trail line says was done.
+@derive(std.Json, Copy, Eq, Show)
+pub enum AuditKind { Draft, Land, Tag, Untag, Move, Directory }
+
+/// One change the trail records: where (`repo`, `org/repo` or `directory`, at log offset `at`),
+/// when (`time`, unix seconds, 0 for records written before the server kept time), what (`kind`
+/// and `what`, the ids, name or change), and who: the actor, whom an agent acted for, the role
+/// and the token.
+@derive(std.Json, Eq, Show)
+pub struct AuditLine {
+    pub repo: str
+    pub at: u64
+    pub time: u64 = 0
+    pub kind: AuditKind
+    pub what: str
+    pub actor: str = ""
+    @std.Json(omit_empty) pub on_behalf_of: str = ""
+    @std.Json(omit_empty) pub role: str = ""
+    @std.Json(omit_empty) pub token_id: str = ""
+}
+
+/// The trail line record `l` of repository `repo` makes.
+pub fn audit_line(repo: str, l: Logged) -> AuditLine {
+    let e = l.entry
+    let (kind, what): (AuditKind, str) = if e.naming is .Some(n) {
+        match n {
+            Naming.Tag { name, .. } => (.Tag, name.clone()),
+            Naming.Untag { name, .. } => (.Untag, name.clone()),
+            Naming.Move { name, pos, .. } => (.Move, "$name main@$pos"),
+        }
+    } else if e.enrollment is .Some(c) {
+        (.Directory, std.text.show(c))
+    } else if e.main {
+        (.Land, std.text.join(if e.lands.is_empty() { [s.id() for s in e.sets] } else { e.lands.clone() }, " "))
+    } else {
+        (.Draft, std.text.join([s.id() for s in e.sets], " "))
+    }
+    let line = AuditLine { repo: repo.clone(), at: l.at, kind, what }
+    if e.by is .Some(b) { return AuditLine { time: b.time ?? 0, actor: b.actor.clone(), on_behalf_of: b.on_behalf_of.clone(), role: b.role.clone(), token_id: b.token_id.clone(), ..line } }
+    line
+}

@@ -1,0 +1,24 @@
+namespace bloodline
+
+test "the trail reads a log's records from an offset in pages, each once, and says what each did, by whom and when" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let ada = Provenance { actor: "ada", token_id: "t1", role: "land", time: .Some(100) }
+        let bot = Provenance { actor: "bot", on_behalf_of: "ada", token_id: "t2", role: "submit", time: .Some(200) }
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let blob = r.put_blob(std.bytes.of_str("1"), "")?
+        let draft = r.commit_by(Changeset { parent: "", author: "bot", message: "m", time: 1, changes: [Change { path: "f", blob }] }, .Some(bot))?
+        let head = r.land_by(draft, .Some(ada.clone()))?
+        let _ = r.tag("v1", "main", .None, .Some(ada.clone()))?
+        let _ = r.move_pointer("prod", "main", "ship", .None, "")?
+        let all = r.records_from(0, AUDIT_PAGE)?
+        let lines = [audit_line("acme/web", l) for l in all]
+        assert std.text.join(["${l.kind} ${l.what} ${l.actor} ${l.on_behalf_of} ${l.time}" for l in lines], "|") == std.text.join(["AuditKind.Draft $draft bot ada 200", "AuditKind.Land $draft ada  100", "AuditKind.Tag v1 ada  100", "AuditKind.Move prod main@1   0"], "|")
+        assert lines[0].repo == "acme/web" && lines[0].role == "submit" && lines[0].token_id == "t2" && head.len() == 64
+        let first = r.records_from(0, 2)?
+        let rest = r.records_from(all[2].at, 10)?
+        assert [l.at for l in first] == [all[0].at, all[1].at] && [l.at for l in rest] == [all[2].at, all[3].at]
+        assert r.records_from(all[3].at + 100000, 10)?.is_empty()
+        assert try { let _ = r.records_from(all[1].at + 3, 10)?; false } catch { BadCursor { .. } => true, _ => ? }
+    }
+}

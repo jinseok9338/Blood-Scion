@@ -95,10 +95,10 @@ priv fn records_by(authorization: Option<str>) -> Vec<Option<bloodline.Provenanc
     [e.by.clone() for e in bloodline.LogStore.read_from(0)?]
 }
 
-test "with tokens the draft and landing records name the token, its name and the role it wrote with, and without tokens they name no one" {
+test "with tokens the draft and landing records name the token, its name and when they were written, and without tokens they name no one" {
     let t = Tokens.parse("")?
-    let alice = bloodline.Provenance { actor: "alice", token_id: token_id("bl_alice") }
     provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Given([("bl_alice", "alice", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem } {
+        let alice = bloodline.Provenance { actor: "alice", token_id: token_id("bl_alice"), time: .Some(wall_secs()) }
         assert records_by(.Some("Bearer bl_alice"))? == [.Some(alice.clone()), .Some(alice.clone())]
     }
     provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Given([("bl_alice", "alice", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem } {
