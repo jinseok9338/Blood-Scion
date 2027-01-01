@@ -39,18 +39,22 @@ bl log
 
 If a land is refused because main changed the same files: `bl rebase`, fix the files marked `C` (main's version is under `.bl/theirs/`), then `bl commit` and `bl land` again.
 
-**Access.** Without `BLOODLINE_TOKENS_FILE` the server listens on 127.0.0.1 only. To serve others, make a token per user or CI job and put the printed line in that file:
+**Access.** Without `BLOODLINE_TOKENS_FILE` the server listens on 127.0.0.1 only. To serve others, make an operator's token and put the printed line in that file; then make users, give them roles, and have the server issue each a token:
 
 ```sh
-bl token alice                 # prints the token once; the file line goes to stderr
-bl token ci --read-only --days 30
+bl token operator root         # prints the token once; the file line goes to stderr
 BLOODLINE_TOKENS_FILE=tokens bl serve repos -p 8080
-BL_TOKEN=bl_... bl clone http://server:8080/r/default/main work
+export BL_TOKEN=bl_...          # the operator's
+bl user create http://server:8080 ada
+bl role grant http://server:8080 acme ada --role land
+bl token create http://server:8080 ada --scope acme:land --days 30   # prints ada's token once
+bl token list http://server:8080 ada
+bl token revoke http://server:8080 ada <id> --why lost
 ```
 
-The file holds only each token's SHA-256, its role (`read`, `write` or `admin`), a name and an expiry. Remove a line and restart to revoke a token. Each token may make `BLOODLINE_RATE` requests a second (default 50, bursts of 500); more get 429. A commit's author is the token's name.
+The file holds only operator lines: each token's SHA-256, `operator`, a name and an expiry. Issued tokens are kept as SHA-256 hashes in the server's `directory/` log; each must expire (at most 366 days), carries scopes (`org` or `org/repo` with a role cap) and acts with the lower of its scope and its user's role; a revoked one is refused on its next request. Each token may make `BLOODLINE_RATE` requests a second (default 50, bursts of 500); more get 429. A commit's author is the token's user.
 
-**Repositories.** One server keeps many repositories, each named `org/repo` and served under `/r/{org}/{repo}` (`git clone http://server:8080/r/acme/web` works too). A new folder starts with `default/main`; a folder holding one repository of an older version becomes `default/main` in place at the first start. `bl repo list http://server:8080` lists them (`GET /repos`); with an `admin` token, `bl repo create http://server:8080 acme/web` makes one (`POST /repos`) and `bl repo delete http://server:8080 acme/web` deletes one for good (`DELETE /repos/acme/web`). The server also keeps users, orgs and nested teams (in `directory/` of its folder): `bl user create http://server:8080 ada`, `bl org create http://server:8080 acme`, `bl team create http://server:8080 acme/web --parent eng`, `bl team add http://server:8080 acme/web ada`, and `disable <name> --why <reason>` for each; reads need any token, changes an `admin` one. With S3 or PostgreSQL configured (below), the server serves only `default/main`.
+**Repositories.** One server keeps many repositories, each named `org/repo` and served under `/r/{org}/{repo}` (`git clone http://server:8080/r/acme/web` works too). A new folder starts with `default/main`; a folder holding one repository of an older version becomes `default/main` in place at the first start. `bl repo list http://server:8080` lists them (`GET /repos`); with the operator's token, or `admin` on the org, `bl repo create http://server:8080 acme/web` makes one (`POST /repos`) and `bl repo delete http://server:8080 acme/web` deletes one for good (`DELETE /repos/acme/web`). The server also keeps users, orgs and nested teams (in `directory/` of its folder): `bl user create http://server:8080 ada`, `bl org create http://server:8080 acme`, `bl team create http://server:8080 acme/web --parent eng`, `bl team add http://server:8080 acme/web ada`, and `disable <name> --why <reason>` for each; reads need any token, changes the operator's. With S3 or PostgreSQL configured (below), the server serves only `default/main`.
 
 **Request and audit log.** The server writes JSON lines to standard error: one `request` line per answered request (token name, method, route pattern such as `/r/{org}/{repo}/land/{id}`, status, `took_us`), and for every refusal or failure a `refused` or `failed` line with its cause (401, 403, 429, store errors, disk errors). Tokens are never logged; clients get only generic reasons for 5xx answers. Ship standard error off the host. Put a TLS proxy in front: tokens must not cross a network in plain HTTP.
 

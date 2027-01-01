@@ -1,0 +1,48 @@
+/// `bl token create|list|revoke`: the tokens a server issues its users.
+namespace bl
+
+/// What `bl token` does.
+@derive(cli.Value, Copy, Eq, Show)
+pub enum TokenAction { Operator, Create, List, Revoke }
+
+/// One `bl token` command against a server: for whom, which token, and the flags.
+pub struct TokenAsk {
+    pub user: str
+    pub id: str = ""
+    pub scope: str = ""
+    pub days: u64 = 90
+    pub why: str = ""
+}
+
+/// The scopes `text` names, `acme/web:land,acme:read`, or the refusal of one that is not `place:role`.
+pub fn scopes_of(text: str) -> Vec<bloodline.ScopeAsk> fails { Refused } {
+    let out: Vec<bloodline.ScopeAsk> = []
+    for part in text.split(",") {
+        let bits = part.trim().split(":")
+        if bits.len() != 2 || bits[0].is_empty() || bits[1].is_empty() { fail Refused { kind: .BadTokenScope, name: part.clone() } }
+        out.push(bloodline.ScopeAsk { at: bits[0].clone(), role: bits[1].clone() })
+    }
+    out
+}
+
+/// What `bl token <action> <server> <user> [id]` prints, a line each: a new token's secret and its
+/// record, the user's tokens, or the one revoked. An operator's token asks no server: nothing.
+pub fn token_lines(host: bloodline.Host.Http.Client, action: TokenAction, a: TokenAsk) -> Vec<str> needs { http.Call } fails { http.ClientError, Refused } {
+    match action {
+        .Operator => [],
+        .List => [token_line(t) for t in host.tokens(a.user)?],
+        .Create => {
+            let made = host.issue_token(a.user, bloodline.NewToken { days: a.days, scopes: scopes_of(a.scope)? }, .None)?
+            [made.token.clone(), token_line(made.issued)]
+        },
+        .Revoke => [token_line(host.withdraw_token(a.user, a.id, a.why, .None)?)],
+    }
+}
+
+/// `id user until <expires> at:role ...`, and `, withdrawn: <why>` once withdrawn.
+priv fn token_line(t: bloodline.Issued) -> str {
+    let scopes = std.text.join(["${s.org}${if s.repo.is_empty() { "" } else { "/${s.repo}" }}:${s.role.word()}" for s in t.scopes], " ")
+    let out = "${t.id} ${printable(t.user)} until ${t.expires} $scopes"
+    if t.withdrawn is .Some(w) { out.push(", withdrawn: ${printable(w.why)}") }
+    out
+}

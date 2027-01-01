@@ -17,7 +17,9 @@ test "bl tag, bl env and bl token take their names, positions, messages and flag
         }
         assert got == want
     }
-    assert cli.parse<Command>(["token", "root", "--days", "7"])? is .Token { name, days } && name == "root" && days == 7
+    assert cli.parse<Command>(["token", "operator", "root", "--days", "7"])? is .Token { action, at, days, .. } && action == .Operator && at == "root" && days == 7
+    assert cli.parse<Command>(["token", "create", "http://h", "ada", "--scope", "acme/web:land,acme:read"])? is .Token { action, user, scope, days, .. } && action == .Create && user == "ada" && scope == "acme/web:land,acme:read" && days == 90
+    assert try { let _ = cli.parse<Command>(["token", "give", "http://h", "ada"])?; false } catch { cli.Usage { .. } => true }
 }
 
 test "bl tag makes, lists and deletes tags, and bl env moves a pointer and shows who moved it where and why" {

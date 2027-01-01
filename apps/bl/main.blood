@@ -64,12 +64,22 @@ pub enum Command {
         @cli.Command(positional: true, help: "Working copy", default: ".")
         dir: str,
     },
-    /// Makes an operator's token for the server's BLOODLINE_TOKENS_FILE: it may do anything. Prints the token once; the server keeps only its hash.
+    /// Tokens. `operator root` makes an operator's token for the server's BLOODLINE_TOKENS_FILE (it may do anything); `create <server> ada --scope acme/web:land,acme:read --days 30` has the server issue one to a user; `list <server> ada` lists a user's; `revoke <server> ada <id> --why lost` withdraws one. A token is printed once; the server keeps only its hash.
     Token {
-        @cli.Command(positional: true, help: "The operator's name, such as root")
-        name: str,
+        @cli.Command(positional: true, help: "operator, create, list or revoke")
+        action: TokenAction,
+        @cli.Command(positional: true, help: "The server address, such as http://localhost:8080, or for operator the operator's name")
+        at: str,
+        @cli.Command(positional: true, help: "The user the token is for", default: "")
+        user: str,
+        @cli.Command(positional: true, help: "The token's id, to revoke", default: "")
+        id: str,
+        @cli.Command(help: "Where it may act and the most it may do there, comma separated: org or org/repo, a colon, and read, submit, land or admin", default: "")
+        scope: str,
         @cli.Command(help: "Days until it stops working", default: "90")
         days: u64,
+        @cli.Command(help: "Why it is revoked", default: "")
+        why: str,
     },
     /// Lists the tags, or tags a main position for good: `bl tag v1.2.0 main@42 -m "release"`.
     /// With --delete and --why, an admin token deletes one; its name is never given again.

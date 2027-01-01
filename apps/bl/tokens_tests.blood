@@ -1,0 +1,21 @@
+namespace bl
+
+test "bl token creates, lists and revokes a user's tokens on a server, printing the secret once" {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s", false), bloodline.Host.Http.App, http.Call.Loopback } {
+            let host = bloodline.Host.Http.Client { base: "http://local" }
+            let _ = user_lines(host, .Create, Ask { name: "ada" })?
+            let made = token_lines(host, .Create, TokenAsk { user: "ada", scope: "default/main:land, acme:read", days: 30 })?
+            let id = bloodline.server.token_id(made[0])
+            let until = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + 30 * 86_400
+            assert made.len() == 2 && made[0].starts_with("bl_") && made[1] == "$id ada until $until default/main:land acme:read"
+            assert token_lines(host, .List, TokenAsk { user: "ada" })? == [made[1].clone()]
+            assert token_lines(host, .Revoke, TokenAsk { user: "ada", id: id.clone(), why: "lost" })? == ["${made[1]}, withdrawn: lost"]
+            assert token_lines(host, .Operator, TokenAsk { user: "ada" })?.is_empty()
+            let bad = try { let _ = token_lines(host, .Create, TokenAsk { user: "ada", scope: "acme" })?; "" } catch { Refused { kind, name } => Refused { kind, name }.why(), _ => ? }
+            assert bad.contains("org or org/repo, a colon")
+        }
+    }
+}
