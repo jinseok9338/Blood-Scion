@@ -18,28 +18,56 @@ priv enum NameAct {
     Move { pos: u64 },
     Restart,
     Replay,
+    /// A tag, deletion or move answered as failed after its record was written, then a power cut
+    /// that keeps the record or drops it.
+    TagCut { t: u8, pos: u64, kept: bool },
+    UntagCut { t: u8, kept: bool },
+    MoveCut { pos: u64, kept: bool },
+}
+
+/// The tag, deletion or move a cut act `a` sends, and whether the cut keeps its record.
+priv fn uncut(a: NameAct) -> Option<(NameAct, bool)> {
+    match a {
+        NameAct.TagCut { t, pos, kept } => .Some((NameAct.Tag { t, pos }, kept)),
+        NameAct.UntagCut { t, kept } => .Some((NameAct.Untag { t }, kept)),
+        NameAct.MoveCut { pos, kept } => .Some((NameAct.Move { pos }, kept)),
+        _ => .None,
+    }
 }
 
 /// Tags never move: a tag goes only on a position main has, under a name never taken before, and
 /// an admin's deletion keeps the name taken. The pointer moves first anywhere on main, then only
 /// forward or back to a position it held, up to three moves. A restart, from the checkpoint or
-/// from the whole log (`Replay`), changes nothing.
+/// from the whole log (`Replay`), changes nothing. With `cuts`, once main has both positions, a
+/// tag, deletion or move whose answer failed is in effect after the cut that follows exactly when
+/// the cut kept its record; only tag `v0` is used and only cuts restart, as the rest is covered without.
 @derive(Copy)
-priv struct NameModel {}
+priv struct NameModel {
+    cuts: bool = false
+}
 
 impl verify.Model<NameState, NameAct> for NameModel {
     fn init(_m: Self, mut out: Vec<NameState>) { out.push(NameState { len: 0, tags: [0, 0] }) }
-    fn actions(_m: Self, s: NameState, mut out: Vec<NameAct>) {
+    fn actions(m: Self, s: NameState, mut out: Vec<NameAct>) {
         if s.len < 2 { out.push(NameAct.Land) }
-        for t in 0u8..2 {
+        for t in 0u8..(if m.cuts { 1 } else { 2 }) {
             for pos in 0..3u64 { out.push(NameAct.Tag { t, pos }) }
             out.push(NameAct.Untag { t })
         }
         if s.ptr.len() < 3 { for pos in 0..3u64 { out.push(NameAct.Move { pos }) } }
-        out.push(NameAct.Restart)
-        out.push(NameAct.Replay)
+        if !m.cuts {
+            out.push(NameAct.Restart)
+            out.push(NameAct.Replay)
+        }
+        if !m.cuts || s.len < 2 { return }
+        for kept in [true, false] {
+            for pos in 1..3u64 { out.push(NameAct.TagCut { t: 0, pos, kept }) }
+            out.push(NameAct.UntagCut { t: 0, kept })
+            if s.ptr.len() < 3 { for pos in 1..3u64 { out.push(NameAct.MoveCut { pos, kept }) } }
+        }
     }
-    fn step(_m: Self, s: NameState, a: NameAct) -> Option<NameState> {
+    fn step(m: Self, s: NameState, a: NameAct) -> Option<NameState> {
+        if uncut(a) is .Some((b, kept)) { return if kept { verify.Model.step(m, s, b) } else { .Some(s.clone()) } }
         let next = s.clone()
         match a {
             NameAct.Land => { next.len += 1 },
@@ -49,7 +77,7 @@ impl verify.Model<NameState, NameAct> for NameModel {
                 let last = if s.ptr.is_empty() { 0 } else { s.ptr[s.ptr.len() - 1] }
                 if pos >= 1 && pos <= s.len && pos != last && (pos > last || s.ptr.contains(pos)) { next.ptr.push(pos) }
             },
-            NameAct.Restart | NameAct.Replay => {},
+            _ => {},
         }
         .Some(next)
     }
@@ -72,8 +100,27 @@ priv fn name_step(r: Repo, a: NameAct) needs { Squeeze, std.sys.Fs, BlobStore, L
         NameAct.Move { pos } => {
             let _: Option<Pointer> = try { .Some(r.move_pointer("prod", "main@$pos", "model", .None)?) } catch { Missing { .. } | NameConflict { .. } => .None, _ => ? }
         },
-        NameAct.Restart | NameAct.Replay => {},
+        _ => {},
     }
+}
+
+/// Sends the tag, deletion or move of cut act `a` on a disk that fails every write after its record,
+/// cuts the power with `seed`, and leaves the log with the record when the cut keeps it and without
+/// it when not. Whether the answer was `NameUnknown`, a refusal before anything was written, or
+/// success with nothing changed.
+priv fn name_cut(r: Repo, a: NameAct, seed: u64) -> bool needs { Squeeze, std.sys.Fs, std.sim.Disk, BlobStore, LogStore } fails { std.sys.IoError, Invalid } {
+    let .Some((b, kept)) = uncut(a) else { return false }
+    let (before, was) = (r.state.with { mut s => s.end }, names_seen(r)?)
+    let _ = std.sim.Disk.run(.Cut { at: 2, before: true })?
+    let answer = try { name_step(r, b)?; names_seen(r)? == was } catch {
+        Broken { kind, .. } => kind == .NameUnknown,
+        std.sys.IoError { .. } | Invalid { .. } | Missing { .. } | Damaged { .. } | Conflict { .. } => false,
+    }
+    let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+    let log = std.sys.Fs.read("/r/log")?
+    std.sim.Disk.crash(seed)
+    std.sys.Fs.write("/r/log", log[0..if kept { log.len() } else { before }].to_vec())?
+    answer
 }
 
 /// What a client reads of main's length, the tags and the pointer's moves; a state no model reaches
@@ -100,7 +147,7 @@ priv fn names_seen(r: Repo) -> NameState fails { Invalid } {
 /// at the end, which reopening from the checkpoint and from the whole log must read too; a state
 /// no model reaches when they differ or the repository fails.
 priv fn names_after(acts: [NameAct]) -> NameState {
-    provide { std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Squeeze.Inline } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Squeeze.Inline } {
         let got: Option<NameState> = try {
             let live = name_sessions(acts)?
             let from_check = names_reopened(false)?
@@ -119,18 +166,19 @@ priv fn names_reopened(whole: bool) -> NameState needs { std.sys.Fs, std.sys.Ran
 }
 
 priv fn name_sessions(acts: [NameAct]) -> NameState
-    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore }
+    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore, std.sim.Disk }
     fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Conflict, Broken, AlreadyOpen, Unsupported }
 {
     let at: u64 = 0
     loop {
         let r = Repo.open_with("/r", 1)?
         defer Repo.close(move r)
-        while at < acts.len() && !(acts[at] is NameAct.Restart) && !(acts[at] is NameAct.Replay) {
+        while at < acts.len() && !(acts[at] is NameAct.Restart) && !(acts[at] is NameAct.Replay) && uncut(acts[at]) is .None {
             name_step(r, acts[at])?
             at += 1
         }
         if at >= acts.len() { return names_seen(r)? }
+        if uncut(acts[at]) is .Some(_) && !name_cut(r, acts[at], at)? { return NameState { len: 995, tags: [] } }
         if acts[at] is NameAct.Replay && std.sys.Fs.exists("/r/$CHECK_FILE")? { std.sys.Fs.remove("/r/$CHECK_FILE")? }
         at += 1
     }
@@ -151,6 +199,14 @@ test "tags and a pointer on a repository are made, refused, deleted, moved and r
     let space = sp.explore(.{ name: "names" })
     let sut = NameSut { acts: [] }
     sp.conform(space, mut sut, .{ name: "names" })
+    assert space.states_len() > 30
+}
+
+test "tags and a pointer are made, deleted and moved, and kept or dropped by a power cut after a failed answer, as the model does, every reachable step" {
+    let sp = verify.spec<NameModel, NameState, NameAct>(NameModel { cuts: true })
+    let space = sp.explore(.{ name: "names-cuts" })
+    let sut = NameSut { acts: [] }
+    sp.conform(space, mut sut, .{ name: "names-cuts" })
     assert space.states_len() > 30
 }
 

@@ -86,7 +86,7 @@ test "a land the server answers unknown keeps the drafts, and land after a power
                     let _ = std.sim.Disk.run(.Cut { at: 2, before: true })?
                     let said = try { let _ = land("/w")?; "" } catch { http.ClientError.Response { status, body, .. } => server_said(status, body), _ => ? }
                     let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
-                    assert said.ends_with("(your drafts are kept: run bl land again)")
+                    assert said.ends_with("(nothing is lost: run the same bl command again)")
                     assert [d.sent.clone() for d in load_state("/w")?.drafts] == [sent.clone()]
                     std.sim.Disk.crash(cut)
                     sent

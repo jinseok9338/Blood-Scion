@@ -82,6 +82,18 @@ pub fn Names.holds(x: Names, n: Naming) -> bool {
     }
 }
 
+/// The log offset of the record that put `n` in effect, when [[Names.holds]] says it is.
+pub fn Names.held_since(x: Names, n: Naming) -> u64 {
+    match n {
+        Naming.Tag { name, .. } => (x.tags.get_cloned(name) ?? return 0).at,
+        Naming.Untag { name, .. } => ((x.tags.get_cloned(name) ?? return 0).gone ?? return 0).at,
+        Naming.Move { name, .. } => {
+            let .Some(moves) = x.pointers.get_view(name) else { return 0 }
+            moves[moves.len() - 1].at
+        },
+    }
+}
+
 /// Whether `n` is well formed while main holds `main` positions: a valid name, a tag or move to a
 /// position main has, a deletion of a tag that stands, a deletion or move for a reason.
 pub fn Names.check(x: Names, n: Naming, main: u64) fails { Invalid, Missing } {

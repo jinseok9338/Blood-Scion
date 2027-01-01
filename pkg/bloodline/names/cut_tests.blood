@@ -1,0 +1,62 @@
+namespace bloodline
+
+/// Sends naming step `i` of three to `r`: tag main@1 `v1`, move `prod` to main@1, delete `v1`.
+priv fn name_op(r: Repo, i: u64) needs { std.sys.Fs, LogStore } fails { std.sys.IoError, Invalid, Missing, NameConflict, Broken } {
+    if i == 1 { let _ = r.tag("v1", "main@1", .None, .None)? }
+    else if i == 2 { let _ = r.move_pointer("prod", "main@1", "deploy", .None)? }
+    else { r.untag("v1", "bad build", .None)? }
+}
+
+/// Whether reads see naming step `i` in effect.
+priv fn name_op_seen(r: Repo, i: u64) -> bool fails { Invalid } {
+    if i == 2 { return r.pointers() == [Pointer { name: "prod", pos: 1 }] }
+    let t: Option<Tagged> = try { .Some(r.tag_named("v1")?) } catch { Missing { .. } => .None, _ => ? }
+    t is .Some(g) && g.pos == 1 && (g.gone is .Some(_)) == (i == 3)
+}
+
+/// Opens a repository whose `k`th disk write or sync fails, lands an edit, then sends the three
+/// naming steps until one fails. That step, `unknown` or `failed` as it was answered; step 0 when
+/// nothing failed or the landing failed first.
+priv fn first_failed_name(k: u64) -> (u64, str) needs { Squeeze, std.sim.Disk, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/r")?
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 1 << 40 })
+    let opened: Option<Repo> = try Repo.open_with("/r", 1)
+    let .Some(r) = move opened else { return (0, "") }
+    defer Repo.close(move r)
+    let landed: Option<str> = try { r.land(edit(r, "", "f", "1")?)? }
+    if landed.is_none() { return (0, "") }
+    for i in 1..4u64 {
+        let answer = try { name_op(r, i)?; "done" } catch {
+            Broken { kind, .. } => if kind == .NameUnknown { "unknown" } else { "failed" },
+            std.sys.IoError { .. } | Invalid { .. } | Missing { .. } | NameConflict { .. } => "failed",
+        }
+        if answer != "done" { return (i, answer) }
+    }
+    (0, "")
+}
+
+test "after a power cut that keeps or drops its record, a tag, pointer move or deletion answered as failed is not in effect, and one answered unknown is written once when sent again" {
+    let unknown: u64 = 0
+    for k in 1..160 {
+        for kept in [true, false] {
+            provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+                let (i, answer) = first_failed_name(k)?
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
+                let log = std.sys.Fs.read("/r/log")?
+                std.sim.Disk.crash(k)
+                if kept { std.sys.Fs.write("/r/log", log)? }
+                if i > 0 {
+                    let r = Repo.open_with("/r", 1)?
+                    defer Repo.close(move r)
+                    assert answer == "unknown" || !name_op_seen(r, i)?
+                    if answer == "unknown" {
+                        unknown += 1
+                        name_op(r, i)?
+                        assert name_op_seen(r, i)? && r.state.with { mut s => s.index.names.records().len() } == i
+                    }
+                }
+            }
+        }
+    }
+    assert unknown > 0
+}
