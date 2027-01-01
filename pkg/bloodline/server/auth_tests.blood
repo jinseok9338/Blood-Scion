@@ -9,7 +9,7 @@ priv fn ok(name: str, role: Option<bloodline.Role>) -> Access { Access.Allowed {
 test "each route needs what its reach asks: a role on its repository, or on an org's, a token, the operator, or nothing" {
     for (method, pattern, p0, p1, want) in [
         (http.Method.Get, "/health", "", "", Need.Public),
-        (.Get, "/r/{org}/{repo}/health", "a", "b", Need.Public),
+        (.Get, "/r/{org}/{repo}/health", "a", "b", needs_on(.Read, "a", "b")),
         (.Get, "/head", "", "", needs_on(.Read, "default", "main")),
         (.Get, "/r/{org}/{repo}/files/{rev}/*path", "acme", "web", needs_on(.Read, "acme", "web")),
         (.Post, "/r/{org}/{repo}/git-upload-pack", "acme", "web", needs_on(.Read, "acme", "web")),

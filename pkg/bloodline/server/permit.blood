@@ -36,7 +36,7 @@ priv fn host_route(path: str) -> bool {
 /// taking roles needs `admin` where they are given; every other write of them the operator.
 pub fn need_of(method: http.Method, pattern: str, p0: str, p1: str) -> Need {
     let path = repo_route(pattern)
-    if path == "/health" { return Need.Public }
+    if pattern == "/health" { return Need.Public }
     let reads = method == http.Method.Get || method == http.Method.Head || path == "/git-upload-pack" || path == "/blobs/batch"
     if host_route(path) {
         if reads || path == "/repos" { return Need.Token }
