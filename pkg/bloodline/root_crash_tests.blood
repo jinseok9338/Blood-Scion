@@ -67,7 +67,7 @@ priv layer CreateSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Rando
 }
 
 /// Deletes `acme/web`, which holds a landing, cut anywhere: the next start finds it whole or not at all.
-priv layer DeleteSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore } {
+priv layer DeleteSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStores } {
     fn setup() fails { std.sys.IoError } {
         try {
             let (lock, _) = open_root("/s")?
@@ -151,7 +151,7 @@ test "a repository being made, cut at any disk operation, is there whole or not 
 @tag("slow")
 @tag("slow-3")
 test "a repository being deleted, cut at any disk operation, is there whole or not at all" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, DeleteSweep } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStores.None, DeleteSweep } {
         let s = std.sim.sim_fs_cut_sweep()?
         dbg(s.edges)
         assert s.edges > 10
@@ -171,7 +171,7 @@ test "a stage-1 repository moving into default/main, cut at any disk operation, 
 }
 
 test "a repository whose deletion was answered stays deleted after a power cut" (seed: u64) {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None } {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStores.None } {
         let web = RepoName.of("acme", "web")?
         {
             let (lock, _) = open_root("/s")?

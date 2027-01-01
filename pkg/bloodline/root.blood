@@ -130,13 +130,34 @@ pub fn is_store_key(k: str) -> bool {
     slashes == 1 || (k.len() - second == 33 && is_lower_hex(k[second + 1..k.len()]))
 }
 
-/// Marks repository `n` deleted: once this returns, no start of the server serves it again.
-pub fn doom_repo(h: bloodline.hosts.Hosting, n: RepoName) needs { std.sys.Fs } fails { std.sys.IoError } requires n.valid() {
+/// Marks repository `n` deleted: once this returns, no start of the server serves it again. For
+/// one whose records are under "", the mark [[FIRST_DELETED]] is in the stores before the one on
+/// disk, so neither does a server started on an empty folder over them ([[forget_first]]).
+pub fn doom_repo(h: bloodline.hosts.Hosting, n: RepoName) needs { std.sys.Fs, LogStores } fails { std.sys.IoError, Broken } requires n.valid() {
+    if store_key(h.root(), n)?.is_empty() { let _ = LogStores.append(FIRST_DELETED, 0, Entry { main: false })? }
     let mark = tombstone(h.root(), n)
     let dir = std.path.parent(mark) ?? h.root()
     std.sys.Fs.make_dir_all(dir)?
     std.sys.Fs.write_durable(mark, [], std.os.SyncMode.Stable)?
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+}
+
+/// The key of the stores' mark that the records under "" belong to a deleted repository: no
+/// [[is_store_key]], so no repository reads or writes it.
+pub const FIRST_DELETED: str = "deleted"
+
+/// Whether the stores hold the mark [[FIRST_DELETED]].
+pub fn first_deleted() -> bool needs { LogStores } fails { Broken } { !LogStores.read_from(FIRST_DELETED, 0)?.is_empty() }
+
+/// `names`, repositories of the root `h` holds, without `default/main` when its records are under
+/// "" and the stores mark those deleted: it is buried, so a server started on an empty folder over
+/// the stores serves no deleted history, and a `default/main` made again gets a key of its own.
+pub fn forget_first(h: bloodline.hosts.Hosting, names: Vec<RepoName>) -> Vec<RepoName> needs { std.sys.Fs, LogStores } fails { std.sys.IoError, Broken } {
+    let first = RepoName.first()
+    if !names.contains(first) || !store_key(h.root(), first)?.is_empty() || !first_deleted()? { return names.clone() }
+    doom_repo(h, first)?
+    bury_repo(h, first)?
+    [n.clone() for n in names if n != first]
 }
 
 /// Moves repository `n`, marked deleted and closed, away and drops its mark.

@@ -54,7 +54,7 @@ priv fn life_on_disk(name: str) -> Life needs { std.sys.Fs } fails { std.sys.IoE
 
 /// Applies `a`, one of the acts within a run, to the root `h` holds: whether making a name was
 /// refused exactly when it was not absent.
-priv fn root_act(h: bloodline.hosts.Hosting, a: RootAct, s: RootState) -> bool needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Invalid, Broken, AlreadyOpen, Unsupported } {
+priv fn root_act(h: bloodline.hosts.Hosting, a: RootAct, s: RootState) -> bool needs { std.sys.Fs, std.sys.Random, LogStores } fails { std.sys.IoError, std.os.Errno, Invalid, Broken, AlreadyOpen, Unsupported } {
     let name = if a == .MakeA || a == .DeleteA || a == .BuryA { "a" } else { "b" }
     let life = if name == "a" { s.a } else { s.b }
     let n = RepoName.of("acme", name)?
@@ -68,7 +68,7 @@ priv fn root_act(h: bloodline.hosts.Hosting, a: RootAct, s: RootState) -> bool n
 
 /// Drives the root `/s` through `acts` on a fresh disk, starting it again after a restart or a
 /// power cut, and asserts after every act and every start that the disk shows the model's state.
-priv fn root_follows(acts: [RootAct]) needs { std.sys.Fs, std.sys.Random, std.sim.Disk, std.test.Asserts } fails { std.sys.IoError, std.os.Errno, Invalid, Broken, AlreadyOpen, Unsupported } {
+priv fn root_follows(acts: [RootAct]) needs { std.sys.Fs, std.sys.Random, LogStores, std.sim.Disk, std.test.Asserts } fails { std.sys.IoError, std.os.Errno, Invalid, Broken, AlreadyOpen, Unsupported } {
     let s = RootState { a: .Absent, b: .Absent }
     let at: u64 = 0
     while at <= acts.len() {
@@ -103,7 +103,7 @@ test "repositories are made, marked deleted and buried as the model says, after 
         for a in options {
             let acts = trace.clone()
             acts.push(a)
-            provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } { root_follows(acts)? }
+            provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, LogStores.None } { root_follows(acts)? }
         }
     }
 }
@@ -120,5 +120,5 @@ test "long random runs of making, deleting, burying, restarts and power cuts kee
         acts.push(a)
         s = verify.Model.step(RootModel {}, s, a) ?? s
     }
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } { root_follows(acts)? }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, LogStores.None } { root_follows(acts)? }
 }

@@ -48,3 +48,46 @@ test "after a power cut at any disk operation of a repository's deletion, a dele
     }
     assert gone > 0 && kept > 0 && failed > 0
 }
+
+/// Gives bo `land` on `default/main` of the root `/s`, whose records are under "", so its deletion
+/// writes its roles record before its marks, then deletes it with the `k`th disk write or sync
+/// since the disk was made failing, when the deletion gets that far. Whether it answered.
+priv fn delete_first_with_fault(k: u64) -> bool needs { std.sim.Disk, std.sys.Fs, std.sys.Random, bloodline.LogStores } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.Invalid, bloodline.Missing, bloodline.NameConflict, bloodline.Forbidden } {
+    let (lock, names) = bloodline.open_root("/s")?
+    defer bloodline.hosts.RootLock.release(move lock)
+    provide { bloodline.BlobStores.None, Repos.On(lock.hosting(), names) } {
+        Repos.enroll(.User { name: "bo", display: "" }, .None, "", bloodline.permit.operator("test"))?
+        Repos.enroll(.Grant { to: .User { name: "bo" }, org: "default", repo: "main", role: .Land }, .None, "", bloodline.permit.operator("test"))?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 1 << 40 })
+        let done = try { Repos.delete(bloodline.RepoName.first(), .None, bloodline.permit.operator("test"))?; true } catch { std.sys.IoError { .. } | bloodline.Broken { .. } | bloodline.Missing { .. } | bloodline.Forbidden { .. } => false }
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
+        done
+    }
+}
+
+test "after a power cut at any disk operation of deleting default/main, it is whole until the stores mark it deleted, and no start after that serves it, on its folder or an empty one" {
+    let (marked, whole, failed) = (0u64, 0u64, 0u64)
+    let k: u64 = 0
+    let past = false
+    while !past {
+        k += 1
+        provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.LogStores.Mem } {
+            let done = delete_first_with_fault(k)?
+            if !done { failed += 1 }
+            past = done && failed > 0
+            std.sim.Disk.crash(k)
+            let gone = bloodline.first_deleted()?
+            assert gone || !done
+            if gone { marked += 1 } else { whole += 1 }
+            for root in ["/s", "/t"] {
+                let (lock, names) = bloodline.open_root(root)?
+                defer bloodline.hosts.RootLock.release(move lock)
+                provide { bloodline.BlobStores.None, Repos.On(lock.hosting(), names) } {
+                    assert Repos.names().contains(bloodline.RepoName.first()) == !gone
+                    assert gone || bloodline.store_key(root, bloodline.RepoName.first())? == ""
+                }
+            }
+        }
+    }
+    assert marked > 0 && whole > 0 && failed > 0
+}
