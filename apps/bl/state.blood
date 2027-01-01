@@ -52,7 +52,7 @@ pub struct Refused {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToAmend, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadTokenScope, BadListing, BadTeamName, BadRolePlace }
+pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToAmend, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadTokenScope, BadListing, BadTeamName, BadRolePlace, LoginRefused }
 
 pub fn Refused.why(e: Refused) -> str {
     match e.kind {
@@ -70,6 +70,7 @@ pub fn Refused.why(e: Refused) -> str {
         .BadTokenScope => "a scope is org or org/repo, a colon and read, submit, land or admin, such as acme/web:land, comma separated: not `${e.name}`",
         .BadTokenName => "a token needs a name without spaces and at least one day: `${e.name}`",
         .BadTeamName => "a team is named org/team, such as acme/eng, not `${e.name}`",
+        .LoginRefused => "the server refused the login: ${e.name}",
         .BadRolePlace => "bl role takes an org or a user, such as acme, or one repository, such as acme/web, not `${e.name}`",
     }
 }

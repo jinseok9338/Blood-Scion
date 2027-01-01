@@ -5,7 +5,12 @@ namespace bloodline.server
 /// that needs `need`, with the permit the auth layer mints for it, and answers its refusal or failure.
 priv fn enroll_answer(op: str, e: bloodline.Enrollment, authorization: Option<str>, key: str, need: Need) needs { Repos, Identity, Audit } fails { http.Answered } {
     let p = Identity.permit(authorization, need) ?? fail answer(op, 403, bloodline.Forbidden { name: op.clone() }.problem())
-    Repos.enroll(e, Identity.who(authorization), key, p) catch {
+    enroll_as(op, e, p, Identity.who(authorization), key)?
+}
+
+/// Makes change `e` with permit `p`, written by `who`, and answers its refusal or failure.
+priv fn enroll_as(op: str, e: bloodline.Enrollment, p: bloodline.permit.Permit, who: Option<bloodline.Provenance>, key: str) needs { Repos, Audit } fails { http.Answered } {
+    Repos.enroll(e, who, key, p) catch {
         bloodline.Forbidden { name } => fail answer(op, 403, bloodline.Forbidden { name }.problem()),
         bloodline.Invalid { kind, paths } => fail answer(op, 400, bloodline.Invalid { kind, paths }.problem()),
         bloodline.Missing { kind, name } => fail answer(op, 404, bloodline.Missing { kind, name }.problem()),

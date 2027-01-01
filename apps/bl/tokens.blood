@@ -48,3 +48,13 @@ priv fn token_line(t: bloodline.Issued) -> str {
     if t.withdrawn is .Some(w) { out.push(", withdrawn: ${printable(w.why)}") }
     out
 }
+
+/// The token the server at `server` issues for the sign-in of ID token `id_token`, within `scope`
+/// for `days`, sent with request key `key`: the token, then its line.
+pub fn login_lines(server: str, id_token: str, scope: str, days: u64, key: str) -> Vec<str> needs { http.Call } fails { http.ClientError, Refused, std.json.Bad } {
+    let asked = bloodline.OidcLogin { id_token: id_token.trim().clone(), days, scopes: scopes_of(scope)?, key: key.clone() }
+    let r = http.Call.execute(http.ClientRequest.post("$server/login/oidc").with_json(asked))?
+    if r.status != 201 { fail Refused { kind: .LoginRefused, name: "${r.status} ${std.bytes.to_str(r.body) ?? ""}" } }
+    let made = std.json.decode<bloodline.IssuedToken>(std.bytes.to_str(r.body) ?? "")?
+    [made.token.clone(), token_line(made.issued)]
+}

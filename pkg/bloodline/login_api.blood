@@ -1,0 +1,11 @@
+/// What `POST /login/oidc` takes: the server answers it outside [[Host]], around its routes.
+namespace bloodline
+
+/// A login with an ID token from the server's OpenID provider: the token to issue, as [[NewToken]].
+@derive(std.Json, Eq, Show)
+pub struct OidcLogin {
+    pub id_token: str
+    pub days: u64
+    pub scopes: Vec<ScopeAsk>
+    pub key: str = ""
+}

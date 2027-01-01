@@ -1,0 +1,98 @@
+/// The OpenID provider sign-ins are checked against: its keys, fetched from its discovery
+/// document and kept in memory.
+namespace bloodline.server
+
+/// Seconds a key set is kept before a token naming a key it lacks may fetch it again.
+pub const KEYS_REFETCH_SECS: u64 = 60
+
+/// The most bytes of a discovery document or key set read.
+pub const KEYS_MAX_BODY: u64 = 262_144
+
+/// The provider a server takes ID tokens from: its issuer (`iss`) and the audience (`aud`) tokens
+/// for this server carry.
+@derive(Eq, Show)
+pub struct OidcConfig {
+    pub issuer: str
+    pub audience: str
+}
+
+/// The provider could not be asked for its keys: 503.
+pub struct IssuerFailed {
+    pub detail: str
+}
+
+/// The provider in `BLOODLINE_OIDC_ISSUER` and `BLOODLINE_OIDC_AUDIENCE`, `.None` when neither is
+/// set. One without the other, or an issuer that is not an http or https URL, is refused at start.
+pub fn oidc_from_env(vars: Vec<(str, str)>) -> Option<OidcConfig> fails { BadConfig } {
+    let (issuer, audience) = ("", "")
+    for (k, v) in vars {
+        if k == "BLOODLINE_OIDC_ISSUER" { issuer = (v.strip_suffix("/") ?? v).clone() }
+        if k == "BLOODLINE_OIDC_AUDIENCE" { audience = v.clone() }
+    }
+    if issuer.is_empty() && audience.is_empty() { return .None }
+    if !bloodline.is_identity(issuer, audience) { fail BadConfig { missing: ["an issuer URL in BLOODLINE_OIDC_ISSUER and an audience in BLOODLINE_OIDC_AUDIENCE"] } }
+    .Some(OidcConfig { issuer, audience })
+}
+
+/// Checks the ID tokens sign-ins send.
+pub service SignIns {
+    /// The issuer and subject ID token `token` signs in as at `now` (unix seconds).
+    fn check(token: str, now: u64) -> IdentityClaim fails { BadIdToken, IssuerFailed }
+}
+
+/// No provider: every ID token is refused.
+pub layer SignIns.None: SignIns {
+    fn check(_token: str, _now: u64) -> IdentityClaim fails { BadIdToken, IssuerFailed } { fail BadIdToken { kind: .Issuer } }
+}
+
+/// The key set of the provider and when it was fetched, 0 for never.
+priv struct Keys {
+    priv jwks: Jwks
+    priv at: u64
+}
+
+priv struct KeyCache {
+    priv held: Mutex<Keys>
+}
+
+priv fn KeyCache.close(move c: KeyCache) {
+    let KeyCache { held } = move c
+    let _ = Mutex.into_inner(move held)
+}
+
+/// Checks ID tokens against provider `c`: its key set is fetched when first needed, and again when
+/// a token names a key it lacks, at most once every [[KEYS_REFETCH_SECS]].
+pub layer SignIns.Oidc(c: OidcConfig): SignIns needs { http.Call } {
+    let keys: KeyCache = KeyCache { held: Mutex.new(Keys { jwks: Jwks { keys: [] }, at: 0 }) }
+    defer KeyCache.close(move keys)
+    fn check(token: str, now: u64) -> IdentityClaim fails { BadIdToken, IssuerFailed } {
+        let kid = (jwt.peek_raw_header_with(token) catch { _ => fail BadIdToken { kind: .Malformed } }).kid ?? ""
+        let held = keys.held.with { k => Keys { jwks: k.jwks.clone(), at: k.at } }
+        let jwks = if key_for(held.jwks, kid) is .None && (held.at == 0 || now >= held.at + KEYS_REFETCH_SECS) {
+            let fresh = fetch_jwks(c.issuer)?
+            keys.held.with { mut k => { k.jwks = fresh.clone(); k.at = now } }
+            fresh
+        } else { held.jwks }
+        verify_id_token(token, jwks, c.issuer, c.audience, now)?
+    }
+}
+
+/// The key set of `issuer`: its discovery document's `jwks_uri`, fetched.
+pub fn fetch_jwks(issuer: str) -> Jwks needs { http.Call } fails { IssuerFailed } {
+    let doc = json_at<Discovery>("$issuer/.well-known/openid-configuration")?
+    if doc.issuer != issuer { fail IssuerFailed { detail: "the discovery document names issuer ${doc.issuer}" } }
+    json_at<Jwks>(doc.jwks_uri)?
+}
+
+@derive(std.Json)
+priv struct Discovery {
+    priv issuer: str
+    priv jwks_uri: str
+}
+
+priv fn json_at<T: std.Json>(url: str) -> T needs { http.Call } fails { IssuerFailed } {
+    let r = http.Call.execute(http.ClientRequest.get(url)) catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => fail IssuerFailed { detail: "no answer from $url" } }
+    if r.status != 200 || r.body.len() > KEYS_MAX_BODY { fail IssuerFailed { detail: "$url answered ${r.status}" } }
+    let text = std.bytes.to_str(r.body) ?? fail IssuerFailed { detail: "$url answered bytes that are not text" }
+    std.json.decode<T>(text) catch { _ => fail IssuerFailed { detail: "$url answered JSON it should not" } }
+}
