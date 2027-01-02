@@ -19,3 +19,32 @@ test "bl token creates, lists and revokes a user's tokens on a server, printing 
         }
     }
 }
+
+test "bl token operator takes 1 to 366 days and a name without spaces, and refuses the rest before making a token" {
+    for (name, days, want) in [
+        ("root", 1u64, "100086500"), ("root", 90, "107776100"), ("root", 366, "131622500"),
+        ("root", 0, "a token lasts 1 to 366 days, not 0"), ("root", 367, "a token lasts 1 to 366 days, not 367"),
+        ("root", 18_446_744_073_709_551_615, "a token lasts 1 to 366 days, not 18446744073709551615"),
+        ("", 30, "a token needs a name without spaces: ``"), ("ro ot", 30, "a token needs a name without spaces: `ro ot`"),
+    ] {
+        let got = try { "${operator_expiry(name, days, 100_000_100)?}" } catch { Refused { kind, name } => Refused { kind, name }.why() }
+        assert got == want
+    }
+}
+
+test "an operator's token made for 366 days issues a user a 365-day token, where one made for the default 90 days is refused" {
+    provide { std.sys.Clock.Test, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Audit.Mem } {
+        let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+        let file = "${bloodline.server.token_line("bl_long", "long", operator_expiry("long", 366, now)?)}\n${bloodline.server.token_line("bl_short", "short", operator_expiry("short", 90, now)?)}"
+        let t = bloodline.server.Tokens.parse(file)?
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), found), bloodline.server.Roles.Kept, bloodline.server.Identity.FromTokens(t), bloodline.server.Many("/s"), bloodline.Host.Http.App, bloodline.server.Bare, bloodline.server.Gate(t, 1000) } {
+            bloodline.server.Repos.enroll(.User { name: "bo", display: "" }, .None, "", bloodline.permit.operator("test"))?
+            let ask = http.TestReq.post("/users/bo/tokens").json(bloodline.NewToken { days: 365, scopes: [bloodline.ScopeAsk { at: "default", role: "read" }] })
+            for (secret, want) in [("bl_long", 201u16), ("bl_short", 403)] {
+                assert http.call_gated(ask.clone().header("authorization", "Bearer $secret"), http.Config {}).status == want
+            }
+        }
+    }
+}

@@ -42,7 +42,7 @@ If a land is refused because main changed the same files: `bl rebase`, fix the f
 **Access.** Without `BLOODLINE_TOKENS_FILE` the server listens on 127.0.0.1 only. To serve others, make an operator's token and put the printed line in that file; then make users, give them roles, and have the server issue each a token:
 
 ```sh
-bl token operator root         # prints the token once; the file line goes to stderr
+bl token operator root --days 366   # prints the token once; the file line goes to stderr
 BLOODLINE_TOKENS_FILE=tokens bl serve repos -p 8080
 export BL_TOKEN=bl_...          # the operator's
 bl user create http://server:8080 ada
@@ -52,7 +52,7 @@ bl token list http://server:8080 ada
 bl token revoke http://server:8080 ada <id> --why lost
 ```
 
-The file holds only operator lines: each token's SHA-256, `operator`, a name and an expiry. Issued tokens are kept as SHA-256 hashes in the server's `directory/` log; each must expire (at most 366 days), carries scopes (`org` or `org/repo` with a role cap) and acts with the lower of its scope and its user's role; a revoked one is refused on its next request. Each user may make `BLOODLINE_RATE` requests a second with all its tokens together, and each operator's token under its name (default 50, bursts of 500); more get 429. A commit's author is the token's user.
+The file holds only operator lines: each token's SHA-256, `operator`, a name and an expiry. Issued tokens are kept as SHA-256 hashes in the server's `directory/` log; each must expire (at most 366 days, and no later than the token that issued it: `bl token operator` makes one for `--days` 1 to 366, default 90, so make it for longer than the tokens it should issue), carries scopes (`org` or `org/repo` with a role cap) and acts with the lower of its scope and its user's role; a revoked one is refused on its next request. Each user may make `BLOODLINE_RATE` requests a second with all its tokens together, and each operator's token under its name (default 50, bursts of 500); more get 429. A commit's author is the token's user.
 
 **Repositories.** One server keeps many repositories, each named `org/repo` and served under `/r/{org}/{repo}` (`git clone http://server:8080/r/acme/web` works too). A new folder starts with `default/main`; a folder holding one repository of an older version becomes `default/main` in place at the first start. `bl repo list http://server:8080` lists them (`GET /repos`); with the operator's token, or `admin` on the org, `bl repo create http://server:8080 acme/web` makes one (`POST /repos`) and `bl repo delete http://server:8080 acme/web` deletes one for good (`DELETE /repos/acme/web`). The server also keeps users, orgs and nested teams (in `directory/` of its folder): `bl user create http://server:8080 ada`, `bl org create http://server:8080 acme`, `bl team create http://server:8080 acme/web --parent eng`, `bl team add http://server:8080 acme/web ada`, and `disable <name> --why <reason>` for each; reads need any token, changes the operator's. With S3 or PostgreSQL configured (below), each repository keeps its records there under a key of its own.
 

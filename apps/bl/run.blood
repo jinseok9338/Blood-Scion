@@ -17,11 +17,9 @@ pub fn run(cmd: Command)
             bloodline.server.serve(dir, port, bloodline.server.s3_from_env(vars)?, bloodline.server.pg_from_env(vars)?, bloodline.server.access_from_env(vars)?)?
         },
         .Token { action: .Operator, at, days, .. } => {
-            let name = at.clone()
-            if name.is_empty() || name.contains(" ") || days == 0 { fail Refused { kind: .BadTokenName, name: name.clone() } }
+            let expires = operator_expiry(at, days, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64())?
             let token = bloodline.server.new_token()?
-            let expires = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + days * 86_400
-            let line = bloodline.server.token_line(token, name, expires)
+            let line = bloodline.server.token_line(token, at, expires)
             std.sys.Stdio.write_out(std.bytes.of_str("$token\n"))?
             std.sys.Stdio.eprintln("Give the token above to the operator as BL_TOKEN; it is not shown again. Add this line to the server's BLOODLINE_TOKENS_FILE and restart it:\n$line")
         },

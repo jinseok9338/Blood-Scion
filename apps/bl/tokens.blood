@@ -27,6 +27,14 @@ pub fn scopes_of(text: str) -> Vec<bloodline.ScopeAsk> fails { Refused } {
     out
 }
 
+/// When an operator's token made at `now` (unix seconds) for `days` days stops working, or the
+/// refusal of a name with spaces or a count outside 1 to [[bloodline.server.MAX_TOKEN_DAYS]].
+pub fn operator_expiry(name: str, days: u64, now: u64) -> u64 fails { Refused } {
+    if name.is_empty() || name.contains(" ") { fail Refused { kind: .BadTokenName, name: name.clone() } }
+    if days == 0 || days > bloodline.server.MAX_TOKEN_DAYS { fail Refused { kind: .BadTokenDays, name: "$days" } }
+    now + days * 86_400
+}
+
 /// What `bl token <action> <server> <user> [id]` prints, a line each: a new token's secret and its
 /// record, the user's tokens, or the one revoked. An operator's token asks no server: nothing.
 pub fn token_lines(host: bloodline.Host.Http.Client, action: TokenAction, a: TokenAsk) -> Vec<str> needs { http.Call } fails { http.ClientError, Refused } {
