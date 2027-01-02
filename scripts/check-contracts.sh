@@ -13,10 +13,7 @@ set -u
 cd "$(dirname "$0")/.."
 fixtures=scripts/fixtures/contracts
 allow=scripts/defaults.txt
-tmp=$(mktemp -d)
-placed=""
-cleanup() { for f in $placed; do rm -f "$f"; done; rm -rf "$tmp"; }
-trap cleanup EXIT
+. scripts/lib/fixtures.sh
 bad=0
 
 lint=$(blood lint 2>&1)
@@ -158,19 +155,8 @@ if [ -n "$stale" ]; then
   bad=1
 fi
 
-for fx in $(cd "$fixtures" && find . -name '*.blood' | sed 's#^\./##'); do
-  [ -e "$fx" ] && { echo "$fx: a fixture would overwrite a real file"; exit 1; }
-  cp "$fixtures/$fx" "$fx"
-  placed="$placed $fx"
-done
-checked=$(blood check 2>&1) || { echo "$checked"; echo "-> a fixture in $fixtures does not compile, so it proves nothing"; exit 1; }
-caught=$(rules)
-for fx in $placed; do
-  if ! printf '%s\n' "$caught" | grep -q "^$fx:"; then
-    echo "$fx: this failure turned into a value was not reported"
-    bad=1
-  fi
-done
+place_fixtures "$fixtures"
+expect_caught "$(rules)" "this failure turned into a value"
 
 [ $bad -eq 0 ] && exit 0
 echo "Signatures must say what the code does: see AGENTS.md (실패와 의존)."
