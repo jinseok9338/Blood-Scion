@@ -1,0 +1,21 @@
+namespace bloodline
+
+test "a repository whose disk filled up refuses writes, saying to free space and restart, and keeps answering reads" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        std.sys.Fs.make_dir_all("/r")?
+        let r = Repo.open_with("/r", 1)?
+        defer Repo.close(move r)
+        let v1 = r.land(edit(r, "", "f", "1")?)?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 20 })
+        let failed = false
+        for i in 0..64u64 {
+            let bytes = noise(65_536, i)
+            let stored = try { let _ = r.put_blob(bytes, "")?; true } catch { std.sys.IoError { .. } | Broken { .. } => false, Invalid { .. } | Damaged { .. } => true }
+            if !stored { failed = true; break }
+        }
+        assert failed
+        let why = try { let _ = r.put_blob(std.bytes.of_str("after"), "")?; "stored" } catch { Broken { kind, at, .. } => Broken { kind, at }.problem().why, std.sys.IoError { path, .. } => "disk: $path", Invalid { .. } => "invalid", Damaged { .. } => "damaged" }
+        assert why.contains("free space") && why.contains("restart")
+        assert r.head() == v1
+    }
+}

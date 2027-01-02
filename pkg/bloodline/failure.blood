@@ -146,7 +146,7 @@ pub fn Broken.problem(e: Broken) -> Problem {
         .CorruptLog => "log is corrupt at byte ${e.at}",
         .CorruptRecord => "log store record ${e.at} is corrupt",
         .WrongParent => "log moves main from the wrong parent at byte ${e.at}",
-        .WriteFailed => "a log write failed, restart the server",
+        .WriteFailed => "a write to the disk failed, so this repository takes no more writes: free space on a full disk or fix the disk, then restart the server",
         .StoreFailed => "a store did not answer, try again",
         .CorruptDerived => "derived data is damaged at byte ${e.at}, restart the server to rebuild it",
         .LandUnknown => "the landing may or may not be on main: land the same draft again, which lands it at most once and answers where",
