@@ -41,8 +41,8 @@ pub fn Repo.move_pointer(r: Repo, name: str, rev: str, why: str, by: Option<Prov
 
 /// Where pointer `name` points as reads see the log.
 pub fn Repo.pointer(r: Repo, name: str) -> Pointer fails { Invalid, Missing } {
-    let moves = r.pointer_moves(name)?
-    Pointer { name: name.clone(), pos: moves[moves.len() - 1].pos }
+    check_name(name)?
+    r.state.with { mut s => s.index.names.pointer(name, s.shown.upto().end) } ?? fail Missing { kind: .Pointer, name: name.clone() }
 }
 
 /// Every move of pointer `name` as reads see the log, oldest first: where to, from where, who and why.
