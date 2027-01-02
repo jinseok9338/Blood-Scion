@@ -1,0 +1,108 @@
+namespace bloodline.server
+
+test "blob reads, which read the pack and hold their answer, run on a worker, never on the thread that answers reads" {
+    let workers = [ep.operation.clone() for ep in bloodline.Api.Http.contract().endpoints if ep.body_plan is http.BodyPlan.Worker { .. }]
+    assert workers.contains("get_blobs") && workers.contains("get_blob")
+}
+
+test "the longest blob answer fits the bound alone" {
+    assert MOST_ANSWER <= ANSWER_BYTES
+}
+
+test "answers are held only while they fit under the bound, and given back by request" {
+    let l = Lent.empty()
+    for (request, bytes, fits, total) in [(1u64, 6u64, true, 6u64), (2, 5, false, 6), (3, 4, true, 10), (4, 0, true, 10), (5, 1, false, 10)] {
+        assert l.take(request, [0u8 for _ in 0..bytes], 10) == fits && l.total() == total
+    }
+    l.give(1)
+    assert l.total() == 4 && l.take(2, [0u8 for _ in 0..5u64], 10) && l.total() == 9
+    l.give(7)
+    assert l.total() == 9
+}
+
+test "an answer goes out in steps of at most ANSWER_STEP bytes, whole and in order" {
+    let bytes = [(i % 251).to_u8() for i in 0..ANSWER_STEP * 2 + 5]
+    let l = Lent.empty()
+    assert l.take(9, bytes.clone(), ANSWER_BYTES)
+    let out = std.bytes.Bytes.new()
+    let steps: Vec<Option<bool>> = []
+    for _ in 0..3u64 {
+        let before = out.len()
+        steps.push(l.step(9, mut out))
+        assert out.len() - before <= ANSWER_STEP
+    }
+    assert steps == [.Some(false), .Some(false), .Some(true)] && out.view_of() == bytes.view_of()
+    assert l.step(8, mut out) is .None
+}
+
+test "a blob answer past one step that does not fit the bound is answered 503 with Retry-After until an earlier one is given back, and other answers go whole" {
+    let bytes = [1u8 for _ in 0..ANSWER_STEP + 1]
+    provide { Answers.Bounded(ANSWER_STEP * 2) } {
+        assert held_answer(1, "/r/{org}/{repo}/blobs/batch", http.Response.bytes(200, bytes.clone())) is http.Outcome.Pull { .. }
+        let refused = held_answer(2, "/blobs/{id}", http.Response.bytes(200, bytes.clone()))
+        assert refused is http.Outcome.Reply(r) && r.status == 503 && r.headers.contains("retry-after: 1")
+        for (pattern, status, body) in [("/blobs/{id}", 200u16, [1u8; 8].to_vec()), ("/r/{org}/{repo}/head", 200, bytes.clone()), ("/r/{org}/{repo}/blobs/{id}", 404, bytes.clone())] {
+            assert held_answer(3, pattern, http.Response.bytes(status, body.clone())) is http.Outcome.Reply(r) && r.status == status
+        }
+        let out = std.bytes.Bytes.new()
+        assert Answers.pull(1, mut out) is .Some(http.PullStep.More) && Answers.pull(1, mut out) is .Some(http.PullStep.Done)
+        assert out.view_of() == bytes.view_of()
+        Answers.give(1)
+        assert held_answer(2, "/blobs/{id}", http.Response.bytes(200, bytes.clone())) is http.Outcome.Pull { .. }
+    }
+}
+
+test "a batch answer stops once it passes BATCH_BYTES, holding at most that and one blob" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        let r = bloodline.Repo.open("/r")?
+        defer bloodline.Repo.close(move r)
+        let ids: Vec<str> = []
+        for i in 0..5u64 {
+            let bytes = [i.to_u8() for _ in 0..bloodline.BATCH_BYTES / 3]
+            ids.push(r.put_blob(bytes, "")?)
+        }
+        let out = r.get_blobs(ids)?
+        assert out.len() >= bloodline.BATCH_BYTES && out.len() < bloodline.BATCH_BYTES + bloodline.BATCH_BYTES / 3 + 72
+        assert bloodline.read_frames(out.view_of())?.len() == 3
+    }
+}
+
+/// The status and body length `POST /blobs/batch` answers for `ids` at `base`, once it answers its health.
+priv fn batch_over_socket(base: str, ids: Vec<str>) -> (u16, u64) needs { http.Call, std.sys.Clock } {
+    for _ in 0..200u64 {
+        if try { http.Call.execute(http.ClientRequest.get("$base/health"))?.status == 200 } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => false } { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    let req = http.ClientRequest.post("$base/blobs/batch").with_json(ids).with_max_response_bytes(MOST_ANSWER)
+    try { let r = http.Call.execute(req)?; (r.status, r.body.len()) } catch { http.ClientError.Request { .. } => (0u16, 0u64), http.ClientError.Response { status, .. } => (status, 0u64) }
+}
+
+test "a served batch answer, sent in steps from a worker, arrives whole, past the 16 MiB a worker hands back in one reply" {
+    let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch), http.Call.FromClient } {
+        let r = std.sys.Random.bytes(2)?
+        let port = (20_000 + (r[0].to_u64() * 256 + r[1].to_u64()) % 20_000).to_u16()
+        let base = "http://127.0.0.1:$port"
+        provide { std.sys.MemFs, std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStores.None, bloodline.LogStores.None, Audit.Mem, SignIns.None } {
+            let (lock, found) = bloodline.open_root("/s")?
+            defer bloodline.hosts.RootLock.release(move lock)
+            provide { Repos.On(lock.hosting(), found) } {
+                scope {
+                    let server = fork { try { open_to("/s", port, WANT_FILES, .None)?; true } catch {
+                        std.sys.IoError { .. } | http.WorkerLimitExceeded { .. } | http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
+                            | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => false,
+                    } }
+                    defer std.tasks.Task.cancel(move server)
+                    assert batch_over_socket(base, []).0 == 200
+                    let ids: Vec<str> = []
+                    for i in 0..3u64 {
+                        let bytes = [i.to_u8() for _ in 0..7_000_000u64]
+                        ids.push(std.bytes.to_str(http.Call.execute(http.ClientRequest.put("$base/blobs").with_bytes_body(bytes))?.body)?.clone())
+                    }
+                    let got = batch_over_socket(base, ids)
+                    assert "${got.0} ${got.1}" == "200 ${3 * (7_000_000u64 + 72)}"
+                }
+            }
+        }
+    }
+}

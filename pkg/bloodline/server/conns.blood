@@ -165,3 +165,13 @@ test "a connection counts as new the first time it is seen in its slot" {
     let steps: [(u64, bool); 6] = [(slot1, true), (slot1, false), ((1u64 << 32) | 2, true), (again, true), (again, false), (slot1, true)]
     for (conn, first) in steps { assert s.first(conn) == first }
 }
+
+/// How many writes and uploads may run or wait for a worker at once. One more is answered 503
+/// with `Retry-After`, so a flood of writes is refused instead of queued without end.
+pub const WRITE_QUEUE: u64 = 64
+
+/// How many worker threads answer writes and git reads. Writers mostly wait on disk syncs, and blob
+/// uploads waiting together share one (`bloodline.Repo.wait_blob`), so the more wait at once the
+/// fewer syncs: 32 clients putting 2 KB blobs stored 590 to 880 a second with 8, 155 to 250 with 2,
+/// for 1 MB more server memory. Each worker hands its freed heap back after every request ([[Writes]]).
+pub const WORKERS: u64 = 8

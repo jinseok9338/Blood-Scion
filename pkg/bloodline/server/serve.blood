@@ -101,7 +101,7 @@ priv layer Open: http.HeadGate {
 /// itself, and written to the [[Audit]] log as one `request` line. While the [[Room]] is full, a
 /// request that does not continue an upload is answered [[busy]] before anything else looks at it,
 /// and an allowed `POST /repos` is answered [[no_room]] when another repository's files do not fit.
-priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRoutes, Trails, Room, Bodies, Identity, Audit, std.sys.Clock } {
+priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRoutes, Trails, Room, Bodies, Answers, Identity, Audit, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         b.add(http.Method.Get, "/metrics", METRICS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
@@ -145,6 +145,7 @@ priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs
     }
 
     fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if Answers.pull(flight.raw(), mut out) is .Some(step) { return step }
         if Trails.pull(flight.raw(), mut out) is .Some(step) { return step }
         GitRoutes.pull(flight, mut out)
     }
@@ -153,6 +154,7 @@ priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs
         GitRoutes.forget(meta.request_id)
         Trails.forget(meta.request_id)
         Bodies.give(meta.request_id)
+        Answers.give(meta.request_id)
     }
 
     fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
@@ -206,16 +208,6 @@ pub const SECURITY_HEADERS: [(str, str); 4] = [
     ("referrer-policy", "no-referrer"),
 ]
 
-/// How many writes and uploads may run or wait for a worker at once. One more is answered 503
-/// with `Retry-After`, so a flood of writes is refused instead of queued without end.
-pub const WRITE_QUEUE: u64 = 64
-
-/// How many worker threads answer writes and git reads. Writers mostly wait on disk syncs, and blob
-/// uploads waiting together share one (`bloodline.Repo.wait_blob`), so the more wait at once the
-/// fewer syncs: 32 clients putting 2 KB blobs stored 590 to 880 a second with 8, 155 to 250 with 2,
-/// for 1 MB more server memory. Each worker hands its freed heap back after every request ([[Writes]]).
-pub const WORKERS: u64 = 8
-
 /// Serves until SIGTERM or SIGINT, then gives requests in flight [[DRAIN_MS]] to finish. Reads are
 /// answered on this thread; writes, uploads and the routes that answer from the git mirror on a
 /// pool of worker threads, so no read waits behind a large blob or for the mirror's lock. A task
@@ -227,7 +219,7 @@ priv fn run(addr: u32, port: u16, files: u64)
 {
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
-    provide { Writes(counts), http.SseHub.None, Room.Descriptors(busy_at(files)), Bodies.Bounded(HELD_BYTES, SHARE_BYTES) } {
+    provide { Writes(counts), http.SseHub.None, Room.Descriptors(busy_at(files)), Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES) } {
         let pool = http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: WRITE_QUEUE, retry_after_secs: .Some(1) } })?
         defer pool.release()
         scope {
@@ -246,14 +238,16 @@ priv fn run(addr: u32, port: u16, files: u64)
 /// request. Then it hands the process's freed heap back to the system: glibc keeps each thread's
 /// arena at the most it ever held, so without this every worker and the compression lane keep
 /// their peak.
-priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Host, GitRoutes, Identity, Audit, SignIns, Repos, std.sys.Random, std.sys.Clock } {
+priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Host, GitRoutes, Answers, Identity, Audit, SignIns, Repos, std.sys.Random, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
         if is_git_upload(req.route_id()) { return counted(counts, req, start, GitRoutes.upload(meta, req)) }
+        let pattern: str = (req.route_pattern() ?? "").to_owned()
         let answer = provide { bloodline.Host.Http.App, Bare, Login } { http.App.handle(mut req) }
         tally(counts, req, answer.status, start)
+        let sent = held_answer(meta.request_id, pattern, move answer)
         let _ = std.mem.trim_heap()
-        http.Outcome.Reply(move answer)
+        sent
     }
 }
 
