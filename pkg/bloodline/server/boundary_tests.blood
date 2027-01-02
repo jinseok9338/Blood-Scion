@@ -1,0 +1,227 @@
+namespace bloodline.server
+
+/// The routes the server adds by hand, around the ones `@derive(http.Api)` makes: every such route
+/// is listed here, so the request fuzz below reaches it. A new `b.add` route adds itself here.
+priv fn hand_routes() -> Vec<(http.Method, str)> {
+    [(.Get, "/metrics"), (.Get, "/audit.jsonl"), (.Post, "/login/oidc"), (.Get, "/info/refs"), (.Post, "/git-upload-pack"), (.Get, "/r/{org}/{repo}/info/refs"), (.Post, "/r/{org}/{repo}/git-upload-pack")]
+}
+
+/// A JSON body for each type a route reads from its body, by the name the API contract gives it.
+/// `$S` is a string, `$N` a number, `$B` a bool, `$K` a change kind, `$J` any JSON value. A new
+/// body type adds a template here.
+priv fn bodies() -> Vec<(str, str)> {
+    let set = r#"{"parent":$S,"author":$S,"message":$S,"time":$N,"changes":[{"path":$S,"blob":$S,"exec":$B,"kind":$K},{"path":$S,"blob":$S}]}"#
+    let full = r#"{"parent":$S,"author":$S,"message":$S,"time":$N,"changes":[{"path":$S,"blob":$S,"git_mode":$S}],"origin":$S,"author_tz":$S,"committer":{"name":$S,"time":$N,"tz":$S,"signed_time":$N},"git":{"sha":$S,"dropped":[$S],"headers":[{"name":$S,"value":$S}],"raw_message":$S,"raw_headers":$S},"signed_time":$N}"#
+    [
+        ("RepoName", r#"{"org":$S,"name":$S}"#), ("NewPrincipal", r#"{"name":$S,"display":$S}"#),
+        ("NewTeam", r#"{"name":$S,"parent":$S,"display":$S}"#), ("NewToken", r#"{"days":$N,"scopes":[{"at":$S,"role":$S},{"at":$S,"role":$S}],"key":$S}"#),
+        ("NewAgent", r#"{"name":$S,"owner":$S,"display":$S,"lands_per_hour":$N,"bytes_per_day":$N}"#), ("AgentLimits", r#"{"lands_per_hour":$N,"bytes_per_day":$N}"#),
+        ("SignIn", r#"{"issuer":$S,"subject":$S}"#), ("Vec<str>", r#"[$S,$S,$S]"#), ("Vec<Changeset>", "[$set,$set]"), ("Changeset", set), ("Changeset", full),
+        ("TagRequest", r#"{"name":$S,"at":$S}"#), ("TagRequest", r#"{"name":$S,"at":$S,"note":{"tagger":{"name":$S,"time":$N,"tz":$S},"message":$S}}"#),
+        ("MoveRequest", r#"{"at":$S,"why":$S,"key":$S}"#), ("OidcLogin", r#"{"id_token":$S,"days":$N,"scopes":[{"at":$S,"role":$S}],"key":$S}"#),
+    ]
+}
+
+/// One route: its method, its pattern, and where its body and query come from.
+priv struct Target {
+    method: http.Method
+    path: str
+    body: str
+    raw: bool
+    query: Vec<str>
+}
+
+priv fn target_of(ep: http.EndpointContract) -> Target {
+    let body = ""
+    let raw = false
+    let query: Vec<str> = []
+    for p in ep.params {
+        if p.location is http.ParamIn.Body { body = p.type_name.clone() }
+        if p.location is http.ParamIn.RawBody { raw = true }
+        if p.location is http.ParamIn.Query { query.push(p.wire_name.clone()) }
+    }
+    Target { method: ep.method, path: ep.path.clone(), body, raw, query }
+}
+
+/// Every route the server answers: the derived API's, its aliases at the root, and [[hand_routes]].
+priv fn targets() -> Vec<Target> {
+    let out: Vec<Target> = []
+    for ep in bloodline.Host.Http.contract().endpoints { out.push(target_of(ep)) }
+    for ep in bloodline.Api.Http.contract().endpoints { if !host_owns(ep.path) { out.push(target_of(ep)) } }
+    for (m, p) in hand_routes() {
+        let raw = p.ends_with("upload-pack")
+        let query: Vec<str> = if p.ends_with("info/refs") { ["service"] } else if p == "/audit.jsonl" { ["after", "repo", "limit"] } else { [] }
+        out.push(Target { method: m, path: p.clone(), body: if p == "/login/oidc" { "OidcLogin" } else { "" }, raw, query })
+    }
+    out
+}
+
+priv fn hostile() -> Vec<str> {
+    ["", ".", "..", "a/../b", "/x", "x/", "a//b", "a\u{0}b", "\u{7f}", "é", "🙂🙂", "%", "%zz", "%2F", "%00", "-", "_a", "A", "a b", "\r\n", "null", std.text.repeat("a", 65), std.text.repeat("é", 200), std.text.repeat("z", 70000), std.text.repeat("0", 63), std.text.repeat("0", 64), std.text.repeat("f", 40), std.text.repeat("0", 65)]
+}
+
+priv fn numbers() -> Vec<str> {
+    ["0", "1", "2", "7", "100", "4096", "4097", "-1", "-0", "1.5", "1e3", "1e400", "4294967296", "9223372036854775807", "9223372036854775808", "18446744073709551615", "18446744073709551616", "99999999999999999999999"]
+}
+
+/// A string for a field, query or path part: one the server knows half the time, so requests
+/// get past the first check, or a hostile one, or random text.
+priv fn text(mut t: std.Tape, known: [str]) -> str {
+    match t.pick(4) {
+        0 | 1 => known[t.pick(known.len())].clone(),
+        2 => { let h = hostile(); h[t.pick(h.len())].clone() },
+        _ => t.utf8(40),
+    }
+}
+
+priv fn any_json(mut t: std.Tape, known: [str], depth: u64) -> str {
+    match t.pick(if depth == 0 { 4 } else { 6 }) {
+        0 => "null",
+        1 => if t.bool() { "true" } else { "false" },
+        2 => { let n = numbers(); n[t.pick(n.len())].clone() },
+        3 => std.json.encode(text(mut t, known)),
+        4 => "[${std.text.join([any_json(mut t, known, depth - 1) for _ in 0..t.pick(4)], ",")}]",
+        _ => "{${std.text.join(["${std.json.encode(text(mut t, known))}:${any_json(mut t, known, depth - 1)}" for _ in 0..t.pick(4)], ",")}}",
+    }
+}
+
+/// `template` with each placeholder drawn; one in eight becomes any JSON value instead.
+priv fn fill(mut t: std.Tape, template: str, known: [str]) -> str {
+    let out = ""
+    let parts = template.split("$")
+    out.push(parts[0])
+    for part in parts[1..] {
+        let kind = if part.is_empty() { 0u8 } else { part.byte(0) }
+        let value = if t.pick(8) == 0 { any_json(mut t, known, 2) } else if kind == 'S' { std.json.encode(text(mut t, known)) } else if kind == 'N' { let n = numbers(); n[t.pick(n.len())].clone() } else if kind == 'B' { if t.bool() { "true" } else { "false" } } else if kind == 'K' { ["null", "\"Symlink\"", "\"Gitlink\"", "{\"Gitlink\":{\"commit\":${std.json.encode(text(mut t, known))}}}"][t.pick(4)].clone() } else { any_json(mut t, known, 2) }
+        out.push(value)
+        if !part.is_empty() { out.push(part[1..]) }
+    }
+    out
+}
+
+/// `s` with every byte outside the unreserved set percent-encoded, so it travels as one path part
+/// or query value; sometimes a slash or a bad escape is left in on purpose.
+priv fn escaped(mut t: std.Tape, s: str) -> str {
+    if t.pick(10) == 0 { return s.replace(" ", "+").replace("\r", "").replace("\n", "") }
+    let out = ""
+    std.enc.push_percent(mut out, s, .Component)
+    out
+}
+
+/// Blobs framed as `PUT /blobs/many` reads them, with drawn bases and lengths that may lie about
+/// the bytes that follow, up to the largest a u64 holds.
+priv fn frames(mut t: std.Tape, known: [str]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..t.pick(4) {
+        let pool: Vec<str> = [bloodline.NO_BASE, known[t.pick(known.len())].clone(), std.text.repeat("g", 64)]
+        let base = pool[t.pick(3)].clone()
+        out.push_str(if base.len() == 64 || t.bool() { base } else { bloodline.NO_BASE })
+        out.push_u64_le([0u64, 1, 5, 8, 1u64 << 63, std.u64.MAX, t.pick_any()][t.pick(7)])
+        out.push_bytes(t.bytes(12))
+    }
+    out
+}
+
+/// A random request for `x`: its `{param}` and `*rest` parts filled, its query drawn, its body
+/// from the route's template, random bytes, or random JSON.
+priv fn request(mut t: std.Tape, x: Target, known: [str]) -> http.TestReq {
+    let target = ""
+    for seg in x.path.split("/")[1..] {
+        target.push("/")
+        if seg.starts_with("{") || seg.starts_with("*") {
+            target.push(escaped(mut t, text(mut t, known)))
+            if seg.starts_with("*") { for _ in 0..t.pick(3) { target.push("/${escaped(mut t, text(mut t, known))}") } }
+        } else { target.push(seg) }
+    }
+    let q = [k.clone() for k in x.query if t.pick(4) != 0]
+    if t.pick(6) == 0 { q.push(escaped(mut t, text(mut t, known))) }
+    if !q.is_empty() { target.push("?${std.text.join(["$k=${escaped(mut t, text(mut t, known))}" for k in q], "&")}") }
+    let req = http.TestReq.new(x.method, target)
+    if t.pick(5) == 0 { req = req.header("authorization", text(mut t, known).replace("\r", "").replace("\n", "")) }
+    let templates = [b.1.clone() for b in bodies() if b.0 == x.body]
+    let pick = t.pick(8)
+    if x.raw && t.pick(3) == 0 { req.body_bytes(frames(mut t, known).view_of()) }
+    else if x.raw || (pick == 0 && t.pick(4) == 0) { req.body_bytes(t.bytes(if t.pick(4) == 0 { 4096 } else { 160 })) }
+    else if !templates.is_empty() && pick > 1 { req.body_json(fill(mut t, templates[t.pick(templates.len())], known)) }
+    else if pick == 1 && (!x.body.is_empty() || t.pick(4) == 0) { req.body_json(any_json(mut t, known, 3)) }
+    else { req }
+}
+
+/// Sends 150 random requests, each with `auth` as its `Authorization` header three times in four
+/// and a drawn one otherwise, and asserts each is answered, never with a 500: with nothing damaged
+/// on disk, a 500 is a bug, and a broken contract stops the test like it stops the server.
+priv fn drive(mut t: std.Tape, known: [str], auth: str) needs { http.Exchange } {
+    let xs = targets()
+    for _ in 0..150 {
+        let x = xs[t.pick(xs.len())]
+        let req = request(mut t, x, known)
+        if !auth.is_empty() && t.pick(4) == 0 { req = req.header("authorization", "Bearer ${escaped(mut t, text(mut t, known))}") }
+        else if !auth.is_empty() { req = req.header("authorization", auth) }
+        let answer = http.call_exchange(req)
+        t.show("request", "${http.method_name(req.req_method())} ${req.req_target()} ${std.bytes.to_str(req.body_view()) ?? "(bytes)"}")
+        assert answer.status >= 200 && answer.status != 500
+    }
+}
+
+priv fn known_names() -> Vec<str> { ["default", "main", "acme", "ada", "root", "read", "write", "land", "admin", "user", "team", "org", "x", "a", "b/c", "http://issuer.test", bloodline.NO_BASE] }
+
+test "any request to any route, with hostile paths, queries and JSON bodies, is answered, never a crash or a 500" (seed: u64, mut t: std.Tape) {
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem, std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, SignIns.None } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.Mem, bloodline.BlobStores.Mem, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, Bare, Login, GitRoutes.Of, Trails.Of, Exporter.Every, Open, Room.Plenty, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            let known = known_names()
+            provide { http.Call.Loopback } {
+                known.push(land_paths(api, ["a", "b/c"])?)
+                known.push(api.put_blob(std.bytes.of_str("x"), .None)?)
+                known.push(api.start_upload()?)
+                known.push(api.git_sha(1)?)
+            }
+            drive(mut t, known, "")
+        }
+    }
+}
+
+test "with tokens on, any request with any Authorization header is answered, never a crash or a 500" (seed: u64, mut t: std.Tape) {
+    let tokens = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem, std.sys.Threads.Live, bloodline.Squeeze.Lane, SignIns.None } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.Mem, bloodline.BlobStores.Mem, Repos.On(lock.hosting(), names), Roles.Kept, Identity.FromTokens(tokens), Many("/s"), bloodline.Host.Http.App, Bare, Login, Gate(tokens, 100_000), GitRoutes.Of, Trails.Of, Exporter.Every, Room.Plenty, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
+            drive(mut t, known_names(), "Bearer bl_root")
+        }
+    }
+}
+
+test "the request fuzz reaches every route the server answers: each target resolves to its own route, and there are as many targets as routes" {
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.None, Audit.Mem, std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, SignIns.None } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, Bare, Login, GitRoutes.Of, Trails.Of, Exporter.Every, Open, Room.Plenty, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
+            let router = http.compile_exchange()?
+            let seen: Set<u64> = Set.new()
+            for x in targets() {
+                let path = std.text.join([if s.starts_with("{") || s.starts_with("*") { "x" } else { s.clone() } for s in x.path.split("/")], "/")
+                let hit = http.Hit { index: 0, params: [], query: "" }
+                let found = router.resolve(x.method, path, "", mut hit)
+                let .Some { index } = found else { fail std.NotFound {} }
+                assert seen.insert(index)
+            }
+            assert seen.len() == router.len()
+        }
+    }
+}
+
+test "every JSON body a route reads has a template the request fuzz fills" {
+    let have: Vec<str> = [b.0.clone() for b in bodies()]
+    let read: Vec<str> = [x.body.clone() for x in targets() if !x.body.is_empty()]
+    assert read.len() >= 10
+    for body in read { assert have.contains(body) }
+}
