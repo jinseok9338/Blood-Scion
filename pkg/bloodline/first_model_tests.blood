@@ -94,7 +94,7 @@ impl verify.Sut<FirstState, FirstAct> for FirstSut {
 test "a deleted default/main never reads the records under \"\" again, on its folder or an empty one over the same stores, every reachable step" {
     let sp = verify.spec<FirstModel, FirstState, FirstAct>(FirstModel {})
     let space = sp.explore(.{ name: "first repository" })
-    assert space.states_len() == 3
+    assert space.states_len() == 3 && space.generated_edges() == 12
     let sut = FirstSut { acts: [] }
     sp.conform(space, mut sut, .{ name: "first repository" })
 }
