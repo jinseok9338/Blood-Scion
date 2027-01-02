@@ -16,19 +16,36 @@ priv fn scope_of(op: str, ask: bloodline.ScopeAsk) -> bloodline.Scope needs { Au
 /// once. The sender's token may issue none that reaches further than it does: no scope above what
 /// it may do there, no expiry after its own (403).
 priv fn issue_answer(name: str, t: bloodline.NewToken, authorization: Option<str>) -> bloodline.IssuedToken needs { Repos, Identity, Audit, std.sys.Random, std.sys.Clock } fails { http.Answered } {
-    if t.days == 0 || t.days > MAX_TOKEN_DAYS { fail answer("issue_token", 400, bloodline.Invalid { kind: .BadToken, paths: ["${t.days} days"] }.problem()) }
+    token_days("issue_token", t.days)?
     let scopes: Vec<bloodline.Scope> = []
     for ask in t.scopes { scopes.push(scope_of("issue_token", ask)?) }
-    let secret = new_token() catch { std.os.Errno { .. } => fail internal("issue_token", "no entropy for a token") }
-    let id = token_id(secret)
     let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
     for s in scopes {
         if !bloodline.at_least(Identity.role_on(authorization, s.org, s.repo), .Some(s.role)) { fail answer("issue_token", 403, bloodline.Problem { error: "forbidden", why: "a token may not issue one that does more than it may", paths: ["${s.org}/${s.repo}"] }) }
     }
     if Identity.until(authorization) is .Some(u) && now + t.days * 86_400 > u { fail answer("issue_token", 403, bloodline.Problem { error: "forbidden", why: "a token may not issue one that outlives it" }) }
-    let e = Repos.issue_for(t.key, .Issue { id: id.clone(), hash: token_hash(secret), user: name.clone(), expires: now + t.days * 86_400, scopes })
+    let (secret, e) = fresh_issue("issue_token", name, t.days, scopes, t.key, now)?
     enroll_answer("issue_token", e, authorization, t.key, Need.Own { user: name.clone() })?
-    let issued = Repos.token(id) ?? fail internal("issue_token", "an issued token is not in the directory")
+    issued_answer("issue_token", secret, name)?
+}
+
+/// 400 unless a token of `days` days may be issued: 1 to [[MAX_TOKEN_DAYS]].
+priv fn token_days(op: str, days: u64) needs { Audit } fails { http.Answered } {
+    if days == 0 || days > MAX_TOKEN_DAYS { fail answer(op, 400, bloodline.Invalid { kind: .BadToken, paths: ["$days days"] }.problem()) }
+}
+
+/// A new secret and the directory record that issues it to `user` for `days` days from `now`
+/// (seconds) with `scopes`, sent with request key `key` ([[bloodline.Repo.issue_for]]): what
+/// [[issue_answer]] and [[login_answer]] write.
+priv fn fresh_issue(op: str, user: str, days: u64, move scopes: Vec<bloodline.Scope>, key: str, now: u64) -> (str, bloodline.Enrollment) needs { Repos, Audit, std.sys.Random } fails { http.Answered } {
+    let secret = new_token() catch { std.os.Errno { .. } => fail internal(op, "no entropy for a token") }
+    let e = Repos.issue_for(key, .Issue { id: token_id(secret), hash: token_hash(secret), user: user.clone(), expires: now + days * 86_400, scopes })
+    (secret, e)
+}
+
+/// The token `secret` names, once its record is written, with the secret: the one answer that shows it.
+priv fn issued_answer(op: str, move secret: str, user: str) -> bloodline.IssuedToken needs { Repos, Audit } fails { http.Answered } ensures { t => t.issued.user == user } {
+    let issued = Repos.token(token_id(secret)) ?? fail internal(op, "an issued token is not in the directory")
     bloodline.IssuedToken { token: secret, issued }
 }
 
