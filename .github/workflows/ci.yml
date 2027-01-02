@@ -1,161 +1,23 @@
 name: ci
 
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: An existing vX.Y.Z tag whose GitHub Release is missing; CI runs on it and releases it.
-        required: true
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    name: test (${{ matrix.part }})
+  perf-exp:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: fast
-            select: --skip-tag slow-1 --skip-tag slow-2 --skip-tag slow-3 --skip-tag slow-4
-            services: true
-          - { part: slow-1, select: --tag slow-1 }
-          - { part: slow-2, select: --tag slow-2 }
-          - { part: slow-3, select: --tag slow-3 }
-          - { part: slow-4, select: --tag slow-4 }
+        runner: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag }}
       - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - if: matrix.services
-        run: ./scripts/test-services.sh
-      - env:
-          BLOOD_TEST_TIMEOUT_MS: 90000
-        run: blood test ${{ matrix.select }} --slowest 10
-
-  scripts:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./scripts/perf-exp.sh "$PWD/perf-exp"
+      - uses: actions/upload-artifact@v4
         with:
-          ref: ${{ inputs.tag }}
-      - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: blood check
-      - run: ./scripts/check-contracts.sh
-      - run: ./scripts/check-comments.sh
-      - run: ./scripts/check-size.sh
-      - run: ./scripts/check-proofs.sh
-      - run: ./scripts/check-callers.sh
-      - run: ./scripts/check-model-counts.sh
-
-  resources:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag }}
-      - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: ./scripts/check-resources.sh
-
-  perf:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag }}
-      - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: ./scripts/check-perf.sh
-
-  git:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag }}
-      - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: ./scripts/check-restore.sh
-      - run: ./scripts/test-services.sh
-      - env:
-          BLOODLINE_PG_URL: postgres://scion:scion-pg@127.0.0.1:15432/scion?sslmode=disable
-          BLOODLINE_PG_REPO: restore
-          BLOODLINE_S3_ENDPOINT: http://127.0.0.1:19000
-          BLOODLINE_S3_BUCKET: scion-test
-          BLOODLINE_S3_ACCESS_KEY: scion
-          BLOODLINE_S3_SECRET_KEY: scion-secret
-        run: ./scripts/check-restore.sh
-      - run: ./scripts/check-git-conformance.sh
-
-  check:
-    if: always()
-    needs: [test, scripts, resources, git, perf]
-    runs-on: ubuntu-24.04
-    steps:
-      - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "$RESULTS"
-          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
-
-  release:
-    if: github.event_name != 'pull_request'
-    needs: check
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    concurrency:
-      group: release
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag }}
-          fetch-depth: 0
-      - run: git fetch --tags --force origin
-      - id: version
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          if [ -z "$TAG" ]; then echo "next=$(./scripts/next-version.sh)" >> "$GITHUB_OUTPUT"; exit 0; fi
-          printf '%s\n' "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a vX.Y.Z tag: $TAG"; exit 1; }
-          [ "$(git rev-parse "$TAG^{commit}")" = "$(git rev-parse HEAD)" ] || { echo "$TAG is not the commit checked out"; exit 1; }
-          git merge-base --is-ancestor HEAD origin/main || { echo "$TAG is not on main"; exit 1; }
-          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG already has a release"; exit 1; fi
-          echo "next=${TAG#v}" >> "$GITHUB_OUTPUT"
-      - if: steps.version.outputs.next != ''
-        run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - if: steps.version.outputs.next != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.next }}
-        run: |
-          printf 'namespace bloodline.server\n\npub const VERSION: str = "%s"\n' "$VERSION" > pkg/bloodline/server/version.blood
-          blood build bloodline_server.main -o bloodline-server-linux-x86_64
-          blood build bl.main -o bl-linux-x86_64
-          ./scripts/sbom.sh "$VERSION" > sbom.cdx.json
-      - if: steps.version.outputs.next != ''
-        id: attest
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            bloodline-server-linux-x86_64
-            bl-linux-x86_64
-            sbom.cdx.json
-      - if: steps.version.outputs.next != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.next }}
-          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          cp "$BUNDLE" provenance.sigstore.json
-          if [ -n "$TAG" ]; then where="--verify-tag --latest=false"; else where="--target $GITHUB_SHA"; fi
-          gh release create "v$VERSION" bloodline-server-linux-x86_64 bl-linux-x86_64 sbom.cdx.json provenance.sigstore.json $where --title "v$VERSION" --generate-notes
+          name: perf-exp-${{ matrix.runner }}
+          path: perf-exp

@@ -50,10 +50,19 @@ def report(name, xs):
     print(f"{name} {pct(xs, 0.5):.3f} {pct(xs, 0.9):.3f} {len(xs)}", flush=True)
 
 
+DUMP = open(os.environ["PERF_DUMP"], "a") if os.environ.get("PERF_DUMP") else None
+T0 = time.perf_counter()
+
+
 def timed(name, step, n=N):
     for i in range(WARM):
         step(i)
-    report(name, [step(WARM + i) for i in range(n)])
+    xs = []
+    for i in range(n):
+        t = time.perf_counter() - T0
+        xs.append(step(WARM + i))
+        if DUMP: DUMP.write(f"{name} {i} {t:.4f} {xs[-1]:.4f}\n")
+    report(name, xs)
 
 
 ok("POST", "/orgs", {"name": "acme"})
@@ -73,7 +82,7 @@ timed("dir.users.user", lambda i: ok("GET", "/users", tok=reader)[1])
 
 r = "/r/default/main"
 for size, name in ((4096, "upload.4k"), (262144, "upload.256k")):
-    timed(name, lambda i: ok("PUT", f"{r}/blobs", tok=lander, raw=os.urandom(size))[1])
+    timed(name, lambda i: ok("PUT", f"{r}/blobs", tok=lander, raw=os.urandom(size))[1], int(os.environ.get("PERF_UPLOAD_N", N)))
 
 blob = text(ok("PUT", f"{r}/blobs", tok=lander, raw=b"perf")[0])
 heads = []
