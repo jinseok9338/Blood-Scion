@@ -32,10 +32,8 @@ priv fn read_entry(log: std.os.Fd, at: u64) -> Entry needs { std.sys.Fs } fails 
     let head = std.sys.Fs.read_exact_at(log, at, HEADER)?
     let len = std.bytes.load_u32_le(head, 0).to_u64()
     let body = std.sys.Fs.read_exact_at(log, at + HEADER, len)?
-    if !std.hash.blake3(body).eq(head[4..HEADER]) { fail Broken { kind: .CorruptLog, at } }
-    std.json.decode_bytes<Entry>(body) catch {
-        std.json.Bad { .. } => fail Broken { kind: .CorruptLog, at },
-    }
+    if !record_sums(head, body) { fail Broken { kind: .CorruptLog, at } }
+    decode_entry(body, at)?
 }
 
 /// The changes each draft of `c` makes, oldest first, reading landed ones from the log.
