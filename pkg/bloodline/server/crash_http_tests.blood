@@ -1,11 +1,8 @@
 namespace bloodline.server
 
+/// Lands `text` as file `path` on `parent` over HTTP ([[draft_over_http]]), and answers the new head.
 priv fn land_over_http(api: bloodline.Api.Http.Client, parent: str, path: str, text: str) -> str needs { http.Call } fails { http.ClientError } {
-    let blob = api.put_blob(std.bytes.of_str(text), .None)?
-    let draft = api.commit(bloodline.Changeset {
-        parent: parent.clone(), author: "t", message: "m", time: 1, changes: [bloodline.Change { path: path.clone(), blob }],
-    }, .None)?
-    api.land(draft, .None)?.head
+    api.land(draft_over_http(api, parent, path, text)?, .None)?.head
 }
 
 test "a land answered 200 over HTTP survives a power cut" (seed: u64) {

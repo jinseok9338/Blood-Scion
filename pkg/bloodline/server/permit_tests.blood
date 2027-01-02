@@ -55,11 +55,11 @@ test "over HTTP a token reaches only what its user's roles allow on each reposit
                 ("bo", .Get, "/head", true),
                 ("root", .Get, "/r/other/api/head", false),
             ] {
-                let got = http.call_gated(http.TestReq.new(method, path).header("authorization", "Bearer bl_$who"), http.Config {}).status
+                let got = as_token(http.TestReq.new(method, path), "bl_$who").status
                 assert "$who $path ${got == 403} $got" == "$who $path $refused $got"
             }
             for who in ["ghost", "eve"] {
-                for path in ["/r/acme/web/head", "/users"] { assert http.call_gated(http.TestReq.get(path).header("authorization", "Bearer bl_$who"), http.Config {}).status == 401 }
+                for path in ["/r/acme/web/head", "/users"] { assert as_token(http.TestReq.get(path), "bl_$who").status == 401 }
             }
         }
     }
@@ -98,14 +98,14 @@ test "a repository is made by the operator, an org-wide admin in the org, or a u
             Repos.enroll(hand("bl_bo", "bo", [bloodline.Scope { org: "acme", role: .Land }, bloodline.Scope { org: "fay", role: .Read }, bloodline.Scope { org: "bo", role: .Admin }]), .None, "", bloodline.permit.operator("test"))?
             Repos.enroll(.Grant { to: .User { name: "ada" }, org: "acme", repo: "", role: .Admin }, .None, "", bloodline.permit.operator("test"))?
             for (who, org, name, want) in [("fay", "fay", "notes", 201u16), ("bo", "fay", "x", 403), ("bo", "bo", "x", 201), ("ada", "acme", "api", 201), ("bo", "acme", "y", 403), ("ada", "neworg", "z", 403), ("root", "neworg", "z", 201)] {
-                let got = http.call_gated(http.TestReq.post("/repos").header("authorization", "Bearer bl_$who").json(bloodline.RepoName { org: org.clone(), name: name.clone() }), http.Config {}).status
+                let got = as_token(http.TestReq.post("/repos").json(bloodline.RepoName { org: org.clone(), name: name.clone() }), "bl_$who").status
                 assert "$who $org/$name $got" == "$who $org/$name $want"
             }
             assert [n.text() for n in Repos.names()] == ["acme/api", "acme/web", "bo/x", "default/main", "fay/notes", "neworg/z"]
             assert Repos.directory().org("fay") is .None && Repos.directory().org("neworg") is .Some(o) && o.made.by is .Some(p) && p.role == "admin"
-            assert http.call_gated(http.TestReq.put("/orgs/fay/repos/notes/roles/users/bo?role=read").header("authorization", "Bearer bl_fay"), http.Config {}).status == 200
+            assert as_token(http.TestReq.put("/orgs/fay/repos/notes/roles/users/bo?role=read"), "bl_fay").status == 200
             assert Repos.directory().granted(.User { name: "bo" }, "fay", "notes") is .Some(g) && g.made.by is .Some(p) && p.actor == "fay" && p.role == "admin"
-            assert http.call_gated(http.TestReq.get("/r/fay/notes/head").header("authorization", "Bearer bl_bo"), http.Config {}).status == 200
+            assert as_token(http.TestReq.get("/r/fay/notes/head"), "bl_bo").status == 200
         }
     }
 }
@@ -117,14 +117,14 @@ test "over HTTP a role given on a repository does not come back when the reposit
         defer bloodline.hosts.RootLock.release(move lock)
         provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
             let bo = http.TestReq.post("/r/acme/web/land/x").header("authorization", "Bearer bl_bo")
-            assert http.call_gated(http.TestReq.post("/repos").header("authorization", "Bearer bl_root").json(bloodline.RepoName { org: "acme", name: "web" }), http.Config {}).status == 201
-            assert http.call_gated(http.TestReq.post("/users").header("authorization", "Bearer bl_root").json(bloodline.NewPrincipal { name: "bo" }), http.Config {}).status == 201
-            assert http.call_gated(http.TestReq.put("/orgs/acme/repos/web/roles/users/bo?role=land").header("authorization", "Bearer bl_root"), http.Config {}).status == 200
+            assert as_token(http.TestReq.post("/repos").json(bloodline.RepoName { org: "acme", name: "web" }), "bl_root").status == 201
+            assert as_token(http.TestReq.post("/users").json(bloodline.NewPrincipal { name: "bo" }), "bl_root").status == 201
+            assert as_token(http.TestReq.put("/orgs/acme/repos/web/roles/users/bo?role=land"), "bl_root").status == 200
             Repos.enroll(hand("bl_bo", "bo", [bloodline.Scope { org: "acme", role: .Land }]), .None, "", bloodline.permit.operator("test"))?
             assert http.call_gated(bo, http.Config {}).status != 403
-            assert http.call_gated(http.TestReq.delete("/repos/acme/web").header("authorization", "Bearer bl_root"), http.Config {}).status == 200
+            assert as_token(http.TestReq.delete("/repos/acme/web"), "bl_root").status == 200
             assert Repos.directory().given_on("acme", "web").is_empty()
-            assert http.call_gated(http.TestReq.post("/repos").header("authorization", "Bearer bl_root").json(bloodline.RepoName { org: "acme", name: "web" }), http.Config {}).status == 201
+            assert as_token(http.TestReq.post("/repos").json(bloodline.RepoName { org: "acme", name: "web" }), "bl_root").status == 201
             assert http.call_gated(bo, http.Config {}).status == 403
         }
     }
@@ -143,9 +143,6 @@ test "a permit is granted only when the role meets the need, covers only its own
     assert rank_of(.None) == 0 && rank_of(.Some(bloodline.Role.Land)) == 3
 }
 
-/// The answer to `GET path` sent with token `secret`, as `status body`.
-priv fn seen_as(path: str, secret: str) -> http.TestRes needs { http.App, http.HeadGate } { http.call_gated(http.TestReq.get(path).header("authorization", "Bearer $secret"), http.Config {}) }
-
 test "over HTTP a token lists only the repositories, orgs, teams, roles and users it may read, a token scoped to one repository only that one and its org, and the operator everything" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
@@ -160,18 +157,18 @@ test "over HTTP a token lists only the repositories, orgs, teams, roles and user
                 ("cyapi", "acme/api", "acme", "cy"),
                 ("dee", "", "", "dee"),
             ] {
-                let r = std.json.decode<Vec<bloodline.RepoName>>(std.bytes.to_str(seen_as("/repos", "bl_$who").body)?)?
-                let o = std.json.decode<Vec<bloodline.Org>>(std.bytes.to_str(seen_as("/orgs", "bl_$who").body)?)?
-                let u = std.json.decode<Vec<bloodline.User>>(std.bytes.to_str(seen_as("/users", "bl_$who").body)?)?
+                let r = std.json.decode<Vec<bloodline.RepoName>>(std.bytes.to_str(as_token(http.TestReq.get("/repos"), "bl_$who").body)?)?
+                let o = std.json.decode<Vec<bloodline.Org>>(std.bytes.to_str(as_token(http.TestReq.get("/orgs"), "bl_$who").body)?)?
+                let u = std.json.decode<Vec<bloodline.User>>(std.bytes.to_str(as_token(http.TestReq.get("/users"), "bl_$who").body)?)?
                 assert "$who ${std.text.join([n.text() for n in r], " ")} | ${std.text.join([x.name.clone() for x in o], " ")} | ${std.text.join([x.name.clone() for x in u], " ")}" == "$who $repos | $orgs | $users"
             }
             for (who, path, want) in [
                 ("bo", "/orgs/other", 404u16), ("bo", "/orgs/other/roles", 404), ("bo", "/orgs/acme/teams", 200), ("bo", "/orgs/acme/teams/eng", 200),
                 ("bo", "/users/cy", 404), ("bo", "/users/bo", 200), ("cyapi", "/orgs/acme", 200), ("cyapi", "/orgs/acme/teams", 404), ("cyapi", "/orgs/acme/teams/eng", 404),
                 ("dee", "/orgs/other", 404), ("root", "/orgs/other/roles", 200), ("root", "/users/cy", 200), ("bo", "/orgs/nosuch", 404),
-            ] { assert "$who $path ${seen_as(path, "bl_$who").status}" == "$who $path $want" }
+            ] { assert "$who $path ${as_token(http.TestReq.get(path), "bl_$who").status}" == "$who $path $want" }
             for (who, want) in [("root", "  api web"), ("bo", "  api web"), ("cyapi", "  api")] {
-                let g = std.json.decode<Vec<bloodline.Granted>>(std.bytes.to_str(seen_as("/orgs/acme/roles", "bl_$who").body)?)?
+                let g = std.json.decode<Vec<bloodline.Granted>>(std.bytes.to_str(as_token(http.TestReq.get("/orgs/acme/roles"), "bl_$who").body)?)?
                 let on = [x.repo.clone() for x in g]
                 on.sort_by { a, b => a.cmp(b) }
                 assert "$who ${std.text.join(on, " ")}" == "$who $want"

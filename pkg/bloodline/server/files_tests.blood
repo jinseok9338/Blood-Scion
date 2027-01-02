@@ -69,7 +69,7 @@ test "making a repository without a token is answered 401 before the open-file r
         provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, Bare, SignIns.None, Login, GitRoutes.Of, Trails.Of, Exporter.Every, Gate(t, 1000), NoRepoRoom, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
             assert made(1).status == 401
             let body = std.json.encode(bloodline.RepoName { org: "acme", name: "r1" })
-            let signed = http.call_exchange(http.TestReq.post("/repos").header("authorization", "Bearer $admin").header("content-type", "application/json").body_bytes(std.bytes.of_str(body)))
+            let signed = exchange_as(http.TestReq.post("/repos").header("content-type", "application/json").body_bytes(std.bytes.of_str(body)), "$admin")
             assert signed.status == 507
             assert Repos.names().len() == 1
         }

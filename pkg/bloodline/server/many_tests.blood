@@ -3,9 +3,7 @@ namespace bloodline.server
 /// Lands `text` as file `f` on main of the repository the API at `base` serves, and answers the new head.
 priv fn land_over(base: str, text: str) -> str needs { http.Call } fails { http.ClientError } {
     let api = bloodline.Api.Http.Client { base: base.clone() }
-    let blob = api.put_blob(std.bytes.of_str(text), .None)?
-    let draft = api.commit(bloodline.Changeset { parent: api.head()?, author: "t", message: "f", time: 1, changes: [bloodline.Change { path: "f", blob }] }, .None)?
-    api.land(draft, .None)?.head
+    land_over_http(api, api.head()?, "f", text)?
 }
 
 /// Runs `body` against a server of the root `/s`, started afresh.

@@ -7,10 +7,10 @@ test "each request is one line with who, route and status; refusals add why; the
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem, std.sys.Clock.Fixed } {
         provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Given([(token.clone(), "ci", bloodline.Role.Read)]), Identity.FromTokens(t), Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Trails.None, Gate(t, 50), Room.Plenty, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), bloodline.LogStores.None, Hardened(counts) } {
-            assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer $token")).status == 200
+            assert exchange_as(http.TestReq.get("/head"), "$token").status == 200
             assert http.call_exchange(http.TestReq.get("/head")).status == 401
-            assert http.call_exchange(http.TestReq.get("/head").header("authorization", "Bearer bl_nope")).status == 401
-            assert http.call_exchange(http.TestReq.post("/land/x").header("authorization", "Bearer $token")).status == 403
+            assert exchange_as(http.TestReq.get("/head"), "bl_nope").status == 401
+            assert exchange_as(http.TestReq.post("/land/x"), "$token").status == 403
         }
         let got = Audit.recorded()
         let seen: Vec<str> = ["${e.event} ${e.who} ${e.method} ${e.route} ${e.status} ${e.detail}" for e in got]

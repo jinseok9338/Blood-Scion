@@ -9,7 +9,7 @@ test "over HTTP only the operator links a sign-in to a user and unlinks it, and 
             let op = bloodline.permit.operator("root")
             for u in ["bo", "ada"] {
                 Repos.enroll(.User { name: u.clone(), display: "" }, .None, "", op)?
-                Repos.enroll(.Issue { id: token_id("bl_$u"), hash: token_hash("bl_$u"), user: u.clone(), expires: 9_999_999_999, scopes: [bloodline.Scope { org: "default", role: .Admin }] }, .None, "", op)?
+                Repos.enroll(hand("bl_$u", u, [bloodline.Scope { org: "default", role: .Admin }]), .None, "", op)?
             }
             let link = http.TestReq.put("/users/bo/identities").json(bloodline.SignIn { issuer: "https://issuer.test", subject: "s-1" })
             assert as_token(link, "bl_bo").status == 403
