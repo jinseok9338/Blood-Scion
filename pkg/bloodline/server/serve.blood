@@ -20,7 +20,7 @@ pub fn serve(dir: str, port: u16, store: Option<bloodline.S3Config>, log: Option
 {
     if access is .Some(a) && a.oidc is .Some(c) {
         std.sys.Stdio.eprintln("sign-in: ID tokens of ${c.issuer} for ${c.audience}, at POST /login/oidc")
-        provide { http.Call.FromClient, SignIns.Oidc(c) } { stored(dir, port, store, log, access)? }
+        provide { SignIns.Oidc(c) } { stored(dir, port, store, log, access)? }
     } else {
         provide { SignIns.None } { stored(dir, port, store, log, access)? }
     }
@@ -214,7 +214,7 @@ pub const WORKERS: u64 = 8
 /// of its own keeps the git export within [[EXPORT_EVERY]] positions of main and stops, after the
 /// step it is taking, when the server does.
 priv fn run(addr: u32, port: u16)
-    needs { std.sys.Fs, bloodline.Host, GitRoutes, Trails, Exporter, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Fs, bloodline.Host, GitRoutes, Trails, Exporter, http.App, http.HeadGate, Identity, Audit, SignIns, Repos, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
     let counts = std.sync.Shared.new_mutex(Counts.empty())
@@ -234,15 +234,16 @@ priv fn run(addr: u32, port: u16)
     }
 }
 
-/// Answers the routes the API marks `body_plan: .Worker` on a worker thread, counted and logged
-/// like the rest; the time counted starts when a worker takes the request. Then it hands the
-/// process's freed heap back to the system: glibc keeps each thread's arena at the most it ever
-/// held, so without this every worker and the compression lane keep their peak.
-priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Host, GitRoutes, Identity, Audit, std.sys.Clock } {
+/// Answers the routes the API marks `body_plan: .Worker` on a worker thread, `POST /login/oidc`
+/// included, counted and logged like the rest; the time counted starts when a worker takes the
+/// request. Then it hands the process's freed heap back to the system: glibc keeps each thread's
+/// arena at the most it ever held, so without this every worker and the compression lane keep
+/// their peak.
+priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Host, GitRoutes, Identity, Audit, SignIns, Repos, std.sys.Random, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
         if is_git_upload(req.route_id()) { return counted(counts, req, start, GitRoutes.upload(meta, req)) }
-        let answer = provide { bloodline.Host.Http.App, Bare } { http.App.handle(mut req) }
+        let answer = provide { bloodline.Host.Http.App, Bare, Login } { http.App.handle(mut req) }
         tally(counts, req, answer.status, start)
         let _ = std.mem.trim_heap()
         http.Outcome.Reply(move answer)
