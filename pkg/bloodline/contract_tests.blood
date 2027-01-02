@@ -148,3 +148,11 @@ test "is_store_key holds for the first repository's key, an org/name, and an org
     ]
     for (k, want) in cases { assert is_store_key(k) == want }
 }
+
+test "is_unknown holds for the three kinds a write may be on disk or not, and for no other kind of Broken" {
+    let cases: Vec<(Broken.Kind, bool)> = [
+        (.LandUnknown, true), (.NameUnknown, true), (.EnrollUnknown, true),
+        (.CorruptLog, false), (.CorruptRecord, false), (.WrongParent, false), (.WriteFailed, false), (.StoreFailed, false), (.CorruptDerived, false),
+    ]
+    for (k, want) in cases { assert is_unknown(k) == want }
+}
