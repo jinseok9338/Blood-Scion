@@ -1,0 +1,57 @@
+namespace bloodline
+
+test "each name git's t1014 and t0060 read as .git on Windows or macOS is refused in any part, and names close to it are not" {
+    let dotgit: Vec<str> = [
+        ".git", ".GIT", "\u{200c}.Git", ".gI\u{200c}T", ".GiT\u{200c}", "git~1", "GIT~1", ".git. ", ".git.", ".git ", ".git...:alternate-stream", r#".git::$INDEX_ALLOCATION"#,
+        ".g\u{200d}it", ".git\u{feff}", "\u{202e}.git", ".g\u{206f}i\u{200f}t", ".gi\u{202a}t", "Git~1 .",
+    ]
+    for name in dotgit {
+        for p in [name.clone(), "a/$name", "$name/x", "a/$name/x"] { assert is_safe_path(p) == (name.lower() != ".git") && !is_git_safe_path(p, false) && !is_git_safe_path(p, true) }
+    }
+    let close: Vec<str> = [".gitx", "git~2", "git~10", ".git~1", " .git", "..git", "git", ".gi", ".gitignore", ".git\u{200b}", "\u{200b}.git", ".g\u{e9}it", ".gitmodules", "gitmod~1", "x.git", "a.git."]
+    for name in close {
+        for p in [name.clone(), "a/$name", "$name/x"] { assert is_safe_path(p) && is_git_safe_path(p, false) }
+    }
+}
+
+test "a symlink named as git's t0060 reads .gitmodules is refused as any part git reads so, and the same names are not as files or not quite matching" {
+    let modules: Vec<str> = [
+        ".gitmodules", ".git\u{200c}modules", ".Gitmodules", ".gitmoduleS", ".gitmodules ", ".gitmodules.", ".gitmodules  ", ".gitmodules. ", ".gitmodules .", ".gitmodules..",
+        ".gitmodules   ", ".gitmodules.  ", ".gitmodules . ", ".gitmodules  .", ".Gitmodules ", ".Gitmodules.", ".Gitmodules . ", "GITMOD~1", "gitmod~1", "GITMOD~2", "gitmod~3", "GITMOD~4",
+        "GITMOD~1 ", "gitmod~2.", "GITMOD~3  ", "gitmod~4. ", "GITMOD~1 .", "gitmod~2   ", "GITMOD~3.  ", "gitmod~4 . ", "GI7EBA~1", "gi7eba~9", "GI7EB~10", "GI7EB~11", "GI7EB~99",
+        "GI7E~100", "GI7E~101", "GI7E~999", "~1000000", "~9999999", r#".gitmodules:$DATA"#, r#"gitmod~4 . :$DATA"#, "\u{feff}.gitmodules\u{206a}",
+    ]
+    for name in modules {
+        assert !is_git_safe_path(name, true) && !is_git_safe_path("a/b/$name", true)
+        assert is_git_safe_path(name, false) && is_git_safe_path("$name/x", false)
+    }
+    let under: Vec<(str, bool)> = [(".gitmodules/x", false), (".Gitmodules/x", false), (".git\u{200c}modules/x", false), ("a/.gitmodules/x", false), ("gitmod~1/x", true), (".gitmodules./x", true), (r#"gitmod~4 . :$DATA/x"#, false)]
+    for (p, fits) in under { assert is_git_safe_path(p, true) == fits && is_git_safe_path(p, false) }
+    let near: Vec<str> = [
+        ".gitmodules x", ".gitmodules .x", " .gitmodules", "..gitmodules", "gitmodules", ".gitmodule", ".gitmodules x ", "GI7EBA~", "GI7EBA~0", "GI7EBA~~1", "GI7EBA~X",
+        "Gx7EBA~1", "GI7EBX~1", "GI7EB~1", "GI7EB~01", "GI7EB~1X", r#".gitmodules,:$DATA"#, "gitmod~5", "gitmod~0", ".gitattributes", ".gitignore",
+    ]
+    for name in near { assert is_git_safe_path(name, true) && is_git_safe_path("a/$name", true) }
+}
+
+test "a part of a path holds at most 255 bytes as git keeps them, a byte that is not UTF-8 counting once" {
+    let cases: Vec<(str, bool)> = [
+        (std.text.repeat("z", 255), true), (std.text.repeat("z", 256), false), ("a/${std.text.repeat("z", 256)}/b", false), ("${std.text.repeat("z", 255)}/${std.text.repeat("y", 255)}", true),
+        (std.text.repeat("\u{e9}", 127), true), (std.text.repeat("\u{e9}", 128), false), (std.text.repeat("\u{f7e9}", 255), true), (std.text.repeat("\u{f7e9}", 256), false),
+    ]
+    for (p, fits) in cases { assert is_safe_path(p) && is_git_safe_path(p, false) == fits }
+}
+
+test "a changeset with a path git refuses is invalid naming the path, while a record read back that holds one still passes the log's check, and a delete of one passes both" {
+    let blob = std.text.repeat("b", 64)
+    for (path, link) in [(".git./x", false), ("git~1", false), (".gitmodules", true), (std.text.repeat("z", 256), false)] {
+        let c = Changeset { parent: "", author: "t", message: "m", time: 1, changes: [Change { path: path.clone(), blob: blob.clone(), kind: if link { .Some(.Symlink) } else { .None } }] }
+        let got: Option<(Invalid.Kind, Vec<str>)> = try { c.check_new()?; .None } catch { Invalid { kind, paths } => .Some((kind, paths)) }
+        assert got == .Some((Invalid.Kind.GitRefusesPath, [path.clone()]))
+        let stored: Option<Invalid.Kind> = try { c.check()?; .None } catch { Invalid { kind, .. } => .Some(kind) }
+        assert stored.is_none()
+        let gone = Changeset { parent: "", author: "t", message: "m", time: 1, changes: [Change { path: path.clone() }] }
+        let deleted: Option<Invalid.Kind> = try { gone.check_new()?; .None } catch { Invalid { kind, .. } => .Some(kind) }
+        assert deleted.is_none()
+    }
+}

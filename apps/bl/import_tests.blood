@@ -152,3 +152,31 @@ test "trees in old file modes keep their git ids, a change of mode alone include
         }
     }
 }
+
+/// Two commits, the second adding a symlink named `.gitmodules`, which git fsck refuses. Prints its
+/// folder.
+priv const GIT_REFUSES: str = r#"set -e
+d=$(mktemp -d); git init -q "$d/r"; cd "$d/r"
+x=$(printf 'x\n' | git hash-object -w --stdin); p='A <a@example.com> 1 +0000'
+t1=$(printf '100644 blob %s\tx\n' $x | git mktree); t2=$(printf '120000 blob %s\t.gitmodules\n100644 blob %s\tx\n' $x $x | git mktree)
+c1=$(printf 'tree %s\nauthor %s\ncommitter %s\n\none\n' $t1 "$p" "$p" | git hash-object -t commit -w --stdin)
+c2=$(printf 'tree %s\nparent %s\nauthor %s\ncommitter %s\n\ntwo\n' $t2 $c1 "$p" "$p" | git hash-object -t commit -w --stdin)
+git update-ref refs/heads/main $c2; git symbolic-ref HEAD refs/heads/main
+printf '%s' "$d/r""#
+
+test "an import stops at a commit holding a path git refuses, naming the commit and the path, with the commits before it landed" {
+    provide { std.sys.Host } {
+        let (made, repo) = sh(GIT_REFUSES, [])?
+        assert made
+        defer { let _ = try sh(r#"rm -rf "$(dirname "$1")""#, [repo.clone()]) }
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            let shas = line_of(repo)?
+            for _ in 0..2 {
+                let refused: Option<(NotImported.Kind, str, bool)> = try { let _ = import_by(api, repo, "HEAD", 100, 1)?; .None } catch { NotImported { kind, commit, detail } => .Some((kind, commit, detail.contains(".gitmodules"))), _ => ? }
+                assert refused == .Some((NotImported.Kind.Unfit, shas[1].clone(), true))
+                assert api.log(.None, .Some(5))?.len() == 1 && api.git_sha(1)? == shas[0]
+            }
+        }
+    }
+}

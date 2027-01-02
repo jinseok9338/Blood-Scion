@@ -8,7 +8,7 @@ pub struct Invalid {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha, BadName, NoReason, BadTime, BadGitMode, BadRepoName, BadPrincipal, BadFrames, BadRole, BadKey, BadToken, BadAgent, BadIdentity, NotAnImport }
+pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha, BadName, NoReason, BadTime, BadGitMode, BadRepoName, BadPrincipal, BadFrames, BadRole, BadKey, BadToken, BadAgent, BadIdentity, NotAnImport, GitRefusesPath }
 
 /// The permit a request carries does not let it change this. Answers 403. The auth layer minted
 /// the permit for the route, so a store refusing one means a handler asked for more than its route.
@@ -96,6 +96,7 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
     let why = match e.kind {
         .EmptyChangeset => "empty changeset: only one imported from git may change nothing",
         .BadPath => "bad path",
+        .GitRefusesPath => "git refuses this path: a part Windows or macOS reads as .git (such as .git., git~1 or .g with U+200C in it), a part over $MAX_PATH_PART bytes, or a symlink Windows or macOS reads as .gitmodules",
         .BadBlobId => "bad blob id",
         .DuplicatePath => "path listed twice",
         .TooLarge => "file is over 256 MiB",

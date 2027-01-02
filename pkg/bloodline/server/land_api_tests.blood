@@ -70,3 +70,19 @@ test "files and listings read any revision over HTTP, and unknown ones are 404" 
         assert http.call(.Get, "/list/nope").status == 404
     }
 }
+
+test "a path git refuses to check out or to fetch with fsck on is refused 400 naming it, and the same names as plain files or other words are stored" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let blob = bloodline.Api.Http.Client { base: "http://local" }.put_blob(std.bytes.of_str("x"), .None)?
+        let cases: Vec<(str, bool, u16)> = [
+            (".git./x", false, 400), ("git~1/x", false, 400), (".git /x", false, 400), ("a/.g\u{200c}it/x", false, 400), ("e/${std.text.repeat("z", 256)}", false, 400),
+            (".gitmodules", true, 400), ("a/GITMOD~1", true, 400), (".gitmodules", false, 201), ("a/.gitx", false, 201), ("e/${std.text.repeat("z", 255)}", false, 201),
+        ]
+        for (path, link, status) in cases {
+            let c = bloodline.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [bloodline.Change { path: path.clone(), blob: blob.clone(), kind: if link { .Some(.Symlink) } else { .None } }] }
+            let res = http.call(.Post, "/changesets", "", std.json.encode(c))
+            assert res.status == status
+            if status == 400 { assert problem_of(res)?.paths == [path.clone()] }
+        }
+    }
+}

@@ -1,0 +1,127 @@
+/// Paths git refuses to check out, or to fetch with `transfer.fsckObjects`, though [[is_safe_path]]
+/// takes them: git's `verify_path` and fsck rules for names Windows (NTFS) or macOS (HFS+) read as
+/// `.git` or `.gitmodules`, and a name longer than a file system holds. No IO.
+namespace bloodline
+
+/// The most bytes one part of a path may hold: the longest name APFS, ext4 and NTFS store.
+pub const MAX_PATH_PART: u64 = 255
+
+/// Whether git checks out `p`, a path [[is_safe_path]] takes, as a file, or as a symlink when
+/// `link`: no part is a name git's `is_ntfs_dotgit` or `is_hfs_dotgit` reads as `.git` (`.git.`,
+/// `git~1`, `.git::$INDEX_ALLOCATION`, `.g` U+200C `it`), no part is over [[MAX_PATH_PART]] bytes
+/// as git keeps them, and a symlink is not named as `.gitmodules` is on those systems, nor under a
+/// folder so named. The NTFS spellings of a folder count only up to a `:`, as git reads the rest
+/// of the path with them.
+pub fn is_git_safe_path(p: str, link: bool) -> bool {
+    let a: u64 = 0
+    for i in 0..p.len() + 1 {
+        if i < p.len() && p.byte(i) != '/' { continue }
+        if ntfs_dotgit(p, a, i) || hfs_dot(p, a, i, "git") || part_bytes(p, a, i) > MAX_PATH_PART { return false }
+        if link && (ntfs_dot(p, a, p.len(), "gitmodules", "gi7eba") || hfs_dot(p, a, i, "gitmodules")) { return false }
+        a = i + 1
+    }
+    true
+}
+
+/// [[Changeset.check]], and [[is_git_safe_path]] for each path it writes (a delete may name any,
+/// so one landed before this rule can be removed): what a changeset passes to be stored. A record read back from the log is checked with [[Changeset.check]] alone, so a
+/// repository holding such a path from before still opens.
+pub fn Changeset.check_new(c: Changeset) fails { Invalid } {
+    c.check()?
+    for ch in c.changes {
+        if !(ch.blob.is_empty() && ch.kind is .None) && !is_git_safe_path(ch.path, ch.kind is .Some(.Symlink)) { fail Invalid { kind: .GitRefusesPath, paths: [ch.path.clone()] } }
+    }
+}
+
+priv fn low(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// Whether the `n` bytes of `p` at `at` are the first `n` of `word`, ASCII letters in any case.
+priv fn spells(p: str, at: u64, word: str, n: u64) -> bool {
+    for k in 0..n { if low(p.byte(at + k)) != word.byte(k) { return false } }
+    true
+}
+
+/// Whether bytes `i` to `b` of `p` are only spaces and dots, up to the end or a `:` that names an
+/// NTFS stream: what NTFS drops from the end of a name.
+priv fn ntfs_tail(p: str, i: u64, b: u64) -> bool {
+    for k in i..b {
+        let c = p.byte(k)
+        if c == ':' { return true }
+        if c != ' ' && c != '.' { return false }
+    }
+    true
+}
+
+/// Git's `is_ntfs_dotgit` on the part of `p` from `a` to `b`: `.git` or `git~1`, then [[ntfs_tail]].
+priv fn ntfs_dotgit(p: str, a: u64, b: u64) -> bool {
+    if b - a >= 4 && p.byte(a) == '.' && spells(p, a + 1, "git", 3) { return ntfs_tail(p, a + 4, b) }
+    if b - a >= 5 && spells(p, a, "git~1", 5) { return ntfs_tail(p, a + 5, b) }
+    false
+}
+
+/// Git's `is_ntfs_dot_generic` on the part of `p` from `a` to `b`: `.` and `word`, its first six
+/// letters and `~1` to `~4`, or the 8.3 name NTFS falls back to, `short` cut short and `~` and
+/// digits; each then [[ntfs_tail]].
+priv fn ntfs_dot(p: str, a: u64, b: u64, word: str, short: str) -> bool {
+    let n = b - a
+    if n > word.len() && p.byte(a) == '.' && spells(p, a + 1, word, word.len()) { return ntfs_tail(p, a + 1 + word.len(), b) }
+    if n >= 8 && spells(p, a, word, 6) && p.byte(a + 6) == '~' && p.byte(a + 7) >= '1' && p.byte(a + 7) <= '4' { return ntfs_tail(p, a + 8, b) }
+    if n < 8 { return false }
+    let saw = false
+    let i: u64 = 0
+    while i < 8 {
+        let c = p.byte(a + i)
+        if saw {
+            if c < '0' || c > '9' { return false }
+        } else if c == '~' {
+            if i + 1 >= 8 || p.byte(a + i + 1) < '1' || p.byte(a + i + 1) > '9' { return false }
+            saw = true
+            i += 1
+        } else if i >= 6 || c >= 0x80 || low(c) != short.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    ntfs_tail(p, a + 8, b)
+}
+
+/// Whether the character at byte `i` of `p`, before `b`, is one HFS+ leaves out of a name: U+200C
+/// to U+200F, U+202A to U+202E, U+206A to U+206F or U+FEFF.
+priv fn hfs_ignored(p: str, i: u64, b: u64) -> bool {
+    if i + 3 > b { return false }
+    let (x, y, z) = (p.byte(i), p.byte(i + 1), p.byte(i + 2))
+    (x == 0xe2 && y == 0x80 && ((z >= 0x8c && z <= 0x8f) || (z >= 0xaa && z <= 0xae))) || (x == 0xe2 && y == 0x81 && z >= 0xaa && z <= 0xaf) || (x == 0xef && y == 0xbb && z == 0xbf)
+}
+
+priv fn hfs_skip(p: str, i: u64, b: u64) -> u64 {
+    let k = i
+    while hfs_ignored(p, k, b) { k += 3 }
+    k
+}
+
+/// Git's `is_hfs_dot_generic` on the part of `p` from `a` to `b`: `.` and `word` in any case once
+/// the characters [[hfs_ignored]] are left out.
+priv fn hfs_dot(p: str, a: u64, b: u64, word: str) -> bool {
+    let k = hfs_skip(p, a, b)
+    if k >= b || p.byte(k) != '.' { return false }
+    k += 1
+    for j in 0..word.len() {
+        k = hfs_skip(p, k, b)
+        if k >= b || low(p.byte(k)) != word.byte(j) { return false }
+        k += 1
+    }
+    hfs_skip(p, k, b) == b
+}
+
+/// How many bytes git keeps for the part of `p` from `a` to `b`: a character U+F780 to U+F7FF is
+/// the one byte it stands for ([[bloodline.git.path_bytes]]).
+priv fn part_bytes(p: str, a: u64, b: u64) -> u64 {
+    if b - a <= MAX_PATH_PART { return b - a }
+    let n: u64 = 0
+    let k = a
+    while k < b {
+        k += if bloodline.git.is_escape(p, k) { 3 } else { 1 }
+        n += 1
+    }
+    n
+}
