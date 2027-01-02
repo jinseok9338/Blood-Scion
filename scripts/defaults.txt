@@ -28,6 +28,7 @@ pkg/bloodline/pack.blood	try	trystd.compress.zstd.decompress_with_dict(stored,st
 pkg/bloodline/pack.blood	try	trystd.compress.zstd.decompress(stored,MAX_BLOB)	a blob that does not decompress is .None, the same as one whose id does not match: the stored copy is at fault (unpack_blob)
 pkg/bloodline/pglog.blood	??	std.bytes.to_str(cell??[])??""	a format row that is missing or not UTF-8 parses as format 0, refused as Unsupported on the line after
 pkg/bloodline/repack.blood	??	newer.remove(path)??[]	a path with no newer blobs keeps an empty list
+pkg/bloodline/repack.blood	??	std.bytes.to_str(std.sys.Fs.read(path)?)??""	a notes file that is not UTF-8 reads as no notes, so every unnamed blob counts as found now and is kept a full grace period longer
 pkg/bloodline/root.blood	??	std.bytes.to_str(std.sys.Fs.read(path)?)??""	a store key file that is not UTF-8 is the empty key, the first repository's own
 pkg/bloodline/root.blood	??	std.path.parent(mark)??h.root(	a tombstone or repository path always has a parent; the root is a safe folder to sync otherwise
 pkg/bloodline/root.blood	??	std.path.parent(first)??root	a tombstone or repository path always has a parent; the root is a safe folder to sync otherwise

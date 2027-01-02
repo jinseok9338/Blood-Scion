@@ -215,7 +215,7 @@ test "two blobs put, written, waited on, marked, reopened, named by a draft, rep
     let space = sp.explore(.{ name: "swept blobs" })
     let sut = BlobSut { n: 2, acts: [], seen: blobs_after(2, []) }
     sp.conform(space, mut sut, .{ name: "swept blobs" })
-    assert space.states_len() == 84
+    assert space.states_len() == 84 && space.generated_edges() == 438
 }
 
 test "random runs of puts, writes, waits, marks, reopens, names, repacks and sweeps of three blobs read back as the model says" (seed: u64, mut t: std.Tape) {

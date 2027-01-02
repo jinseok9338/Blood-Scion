@@ -37,7 +37,7 @@ call std.compress.zstd.compress_with_dict ^pkg/bloodline/zip/lane\.blood$ only b
 call std.compress.zstd.compress_with_dict_options ^pkg/bloodline/zip/lane\.blood$ only bloodline.zip.Compress.OnLane compresses, on a lane's own thread.
 call std.compress.zstd.compress_with_scratch ^pkg/bloodline/zip/lane\.blood$ only bloodline.zip.Compress.OnLane compresses, on a lane's own thread.
 call std.compress.zstd.compress_with_scratch_into ^pkg/bloodline/zip/lane\.blood$ only bloodline.zip.Compress.OnLane compresses, on a lane's own thread.
-call std.sys.Fs.write_durable ^(apps/bl/state|pkg/bloodline/(held/held|kept/kept|mirror/export|mirror/run|root|saved/saved|server/used))\.blood$ a file written whole in a new place: repository files change only through bloodline.held.Writable or the writers listed in scripts/check-callers.sh.
+call std.sys.Fs.write_durable ^(apps/bl/state|pkg/bloodline/(held/held|kept/kept|mirror/export|mirror/run|repack|root|saved/saved|server/used))\.blood$ a file written whole in a new place: repository files change only through bloodline.held.Writable or the writers listed in scripts/check-callers.sh.
 call std.sys.Fs.write_durable_os ^$ a file written whole in a new place: repository files change only through bloodline.held.Writable or the writers listed in scripts/check-callers.sh.
 call std.perf.now_ns ^$ std.perf.now_ns reads a clock without needs { std.sys.Clock }: a function that uses it looks pure and is not. Use std.sys.Clock.
 op remove($a) ^(apps/bl/(clone|rebase|sync)|pkg/bloodline/(held/held|mirror/export|repack|table/idtable|pack|root|upload))\.blood$ a file removed in a new place: repository files are removed only through bloodline.held.Writable or the places listed in scripts/check-callers.sh.

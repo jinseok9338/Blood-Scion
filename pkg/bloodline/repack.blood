@@ -110,7 +110,8 @@ priv fn unnamed_since(dir: str, key: std.crypto.SipKey) -> std.SecureMap<str, u6
     let out: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
     let path = std.path.join(dir, UNNAMED_FILE)
     if !std.sys.Fs.exists(path)? { return out }
-    for line in (std.bytes.to_str(std.sys.Fs.read(path)?) ?? "").split("\n") {
+    let text = std.bytes.to_str(std.sys.Fs.read(path)?) ?? ""
+    for line in text.split("\n") {
         let parts = line.split(" ")
         let t: Option<u64> = if parts.len() == 2 && is_id(parts[0]) { try { std.text.parse_u64(parts[1])? } } else { .None }
         if t is .Some(v) { out.insert(parts[0].clone(), v) }
