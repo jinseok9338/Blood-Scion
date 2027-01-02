@@ -40,10 +40,6 @@ test "over HTTP the audit trail finds users' and agents' writes by actor, owner,
                 after = "${got[got.len() - 1].repo}@${got[got.len() - 1].at}"
             }
             assert paged == all
-            let jsonl = std.bytes.to_str(trail_as(http.TestReq.get("/audit.jsonl"), "bl_root").body)?
-            let exported: Vec<str> = []
-            for line in jsonl.split("\n") { if !line.is_empty() { let l = std.json.decode<bloodline.AuditLine>(line)?; exported.push("${l.repo} ${l.kind} ${l.actor} ${l.on_behalf_of}") } }
-            assert exported == all && trail_as(http.TestReq.get("/audit.jsonl"), "bl_bo").status == 403
             for (path, who, want) in [("/audit", "bl_ada", 403u16), ("/audit?repo=acme/web", "bl_bo", 403), ("/audit?limit=0", "bl_root", 400), ("/audit?after=nope", "bl_root", 400), ("/audit?after=acme/web@3", "bl_root", 400)] {
                 assert trail_as(http.TestReq.get(path), who).status == want
             }

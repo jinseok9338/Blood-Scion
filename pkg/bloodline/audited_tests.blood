@@ -22,3 +22,18 @@ test "the trail reads a log's records from an offset in pages, each once, and sa
         assert try { let _ = r.records_from(all[1].at + 3, 10)?; false } catch { BadCursor { .. } => true, _ => ? }
     }
 }
+
+test "a page of the trail stops at the record that brings it to a mebibyte, and the next page goes on from there" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let blob = r.put_blob(std.bytes.of_str("1"), "")?
+        let long = std.text.repeat("m", MAX_MESSAGE - 8)
+        for i in 0..9u64 { let _ = r.commit_by(Changeset { parent: "", author: "a", message: "$i$long", time: 1, changes: [Change { path: "f", blob: blob.clone() }] }, .None)? }
+        let first = r.records_from(0, AUDIT_PAGE)?
+        let second = r.records_from(first[first.len() - 1].next, AUDIT_PAGE)?
+        let third = r.records_from(second[second.len() - 1].next, AUDIT_PAGE)?
+        assert first.len() == 4 && second.len() == 4 && third.len() == 1
+        assert first[3].next - first[0].at >= AUDIT_PAGE_BYTES && first[2].next - first[0].at < AUDIT_PAGE_BYTES
+    }
+}

@@ -65,9 +65,6 @@ pub layer Many(root: str): bloodline.Host needs { Repos, bloodline.Squeeze, std.
     fn audit(actor: Option<str>, behalf: Option<str>, repo: Option<str>, since: Option<u64>, until: Option<u64>, after: Option<str>, limit: Option<u64>, authorization: Option<str>) -> Vec<bloodline.AuditLine> fails { http.Answered } {
         audit_answer(AuditQuery { actor: (actor ?? "").clone(), behalf: (behalf ?? "").clone(), repo: (repo ?? "").clone(), since: since ?? 0, until: until ?? 0 }, (after ?? "").clone(), limit ?? bloodline.AUDIT_PAGE, authorization)?
     }
-    fn audit_export(actor: Option<str>, behalf: Option<str>, repo: Option<str>, since: Option<u64>, until: Option<u64>, authorization: Option<str>) -> http.Response fails { http.Answered } {
-        export_answer(AuditQuery { actor: (actor ?? "").clone(), behalf: (behalf ?? "").clone(), repo: (repo ?? "").clone(), since: since ?? 0, until: until ?? 0 }, authorization)?
-    }
     fn quota(name: str, authorization: Option<str>) -> bloodline.QuotaLine fails { http.Answered } { quota_answer(quotas, name, authorization)? }
 }
 

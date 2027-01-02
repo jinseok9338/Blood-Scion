@@ -1,0 +1,114 @@
+/// `GET /audit.jsonl`: the trail's lines matching a query, as JSON lines sent in steps. Each step
+/// reads one page of one log ([[bloodline.Repo.records_from]]), so an export holds one page of the
+/// trail at a time however long the trail grows.
+namespace bloodline.server
+
+/// The route id of `GET /audit.jsonl`, past the ids the [[bloodline.Api]] routes take.
+pub const EXPORT_ROUTE: u32 = 1_000_005
+
+/// An export being sent: what it asks for, what it reads with, the logs left to read (`names`
+/// from `next` on), and where the next page of the first of them starts.
+priv struct Export {
+    priv id: u64
+    priv q: AuditQuery
+    priv p: bloodline.permit.Permit
+    priv names: Vec<str>
+    priv next: u64
+    priv at: u64
+}
+
+/// The audit exports a server sends, each under the id of the request that asked for it.
+pub shareable service Trails {
+    /// Adds `GET /audit.jsonl` to `b`.
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
+    /// The answer to `GET /audit.jsonl` of request `flight`: a refusal, or the head of its lines.
+    fn start(req: http.Request, flight: u64) -> http.Outcome
+    /// Adds the next lines of export `flight` to `out`, or `.None` when `flight` is no export.
+    fn pull(flight: u64, mut out: std.bytes.Bytes) -> Option<http.PullStep>
+    /// Drops export `flight`, sent or not.
+    fn forget(flight: u64)
+}
+
+/// No export route: for servers and tests that keep no trail.
+pub layer Trails.None: Trails {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn start(_req: http.Request, _flight: u64) -> http.Outcome { http.Outcome.Reply(http.Response.text(404, "not found")) }
+    fn pull(_flight: u64, mut _out: std.bytes.Bytes) -> Option<http.PullStep> { .None }
+    fn forget(_flight: u64) {}
+}
+
+/// The exports of the [[Repos]]' trail.
+pub layer Trails.Of: Trails needs { Repos, Identity, Audit, std.sys.Fs } {
+    let exports: Mutex<Vec<Export>> = Mutex.new([])
+    defer close_exports(move exports)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(http.Method.Get, "/audit.jsonl", EXPORT_ROUTE, http.RoutePolicy { max_body: .Some(0) })? }
+    fn start(req: http.Request, flight: u64) -> http.Outcome { export_start(exports, req, flight) }
+    fn pull(flight: u64, mut out: std.bytes.Bytes) -> Option<http.PullStep> { export_pull(exports, flight, mut out) }
+    fn forget(flight: u64) { export_forget(exports, flight) }
+}
+
+priv fn close_exports(move exports: Mutex<Vec<Export>>) { let _ = Mutex.into_inner(move exports) }
+
+priv fn export_start(exports: Mutex<Vec<Export>>, req: http.Request, flight: u64) -> http.Outcome needs { Repos, Identity, Audit } {
+    let e = export_of(req, flight) catch { http.Answered { answer } => return http.Outcome.Reply(answer) }
+    exports.with { mut v => v.push(move e) }
+    let head = http.ResponseHead.new(200)
+    let _ = set_fixed(mut head, "content-type", "application/x-ndjson")
+    http.Outcome.Pull { head, flight: http.FlightId.new(flight) }
+}
+
+priv fn export_pull(exports: Mutex<Vec<Export>>, flight: u64, mut out: std.bytes.Bytes) -> Option<http.PullStep> needs { Repos, Audit, std.sys.Fs } {
+    let found: Vec<Export> = exports.with { mut v => [x.clone() for x in v if x.id == flight] }
+    if found.is_empty() { return .None }
+    let e = found[0].clone()
+    let step = export_step(mut e, mut out)
+    exports.with { mut v => for x in mut v { if x.id == flight { x.next = e.next; x.at = e.at } } }
+    .Some(step)
+}
+
+priv fn export_forget(exports: Mutex<Vec<Export>>, flight: u64) {
+    exports.with { mut v =>
+        let all = std.mem.take(mut v)
+        for x in move all { if x.id != flight { v.push(move x) } }
+    }
+}
+
+/// Export `flight` of the trail request `req` asks for, once its token may read it.
+priv fn export_of(req: http.Request, flight: u64) -> Export needs { Repos, Identity, Audit } fails { http.Answered } {
+    let q = AuditQuery {}
+    let raw = std.bytes.to_str(req.query()) catch { std.Malformed { .. } => fail answer("audit", 400, bloodline.Problem { error: "invalid", why: "the query is not UTF-8" }) }
+    let pairs = http.parse_query_pairs(raw) catch { _ => fail answer("audit", 400, bloodline.Problem { error: "invalid", why: "the query is not form-encoded" }) }
+    for (k, v) in pairs {
+        if k == "actor" { q.actor = v.clone() } else if k == "behalf" { q.behalf = v.clone() } else if k == "repo" { q.repo = v.clone() } else if k == "since" || k == "until" {
+            let n = std.num.parse_u64(v) catch { std.Malformed { .. } | std.Overflow { .. } => fail answer("audit", 400, bloodline.Problem { error: "invalid", why: "since and until are unix seconds", paths: [v.clone()] }) }
+            if k == "since" { q.since = n } else { q.until = n }
+        }
+    }
+    let p = audit_permit(q.repo, req.header("authorization"))?
+    let names: Vec<str> = [n.text() for n in Repos.names()]
+    names.push("directory")
+    let kept = [n.clone() for n in names if q.repo.is_empty() || n == q.repo]
+    Export { id: flight, q, p, names: kept, next: 0, at: 0 }
+}
+
+/// Adds the lines of the next page of export `e` that match its query to `out` and moves `e` past
+/// that page: [[http.PullStep.Done]] once every log is read, `Abort` when one cannot be.
+priv fn export_step(mut e: Export, mut out: std.bytes.Bytes) -> http.PullStep needs { Repos, Audit, std.sys.Fs } {
+    while e.next < e.names.len() {
+        let name = e.names[e.next].clone()
+        let page = records_of(e.p, name, e.at) catch { http.Answered { .. } => return http.PullStep.Abort }
+        if page.is_empty() {
+            e.next += 1
+            e.at = 0
+            continue
+        }
+        for l in page {
+            let line = bloodline.audit_line(name, l)
+            if e.q.matches(line) { out.push_str("${std.json.encode(line)}\n") }
+        }
+        e.at = next_at(page)
+        return http.PullStep.More
+    }
+    http.PullStep.Done
+}

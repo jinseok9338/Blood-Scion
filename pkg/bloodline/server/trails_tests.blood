@@ -1,0 +1,55 @@
+namespace bloodline.server
+
+/// `req` sent to the server's exchange with token `secret`.
+priv fn exchange_as(req: http.TestReq, secret: str) -> http.TestRes needs { http.Exchange } { http.call_exchange(req.clone().header("authorization", "Bearer $secret")) }
+
+/// The lines `/audit.jsonl?<query>` answers to `secret`, as `repo@at kind actor` lines.
+priv fn exported(query: str, secret: str) -> Vec<str> needs { http.Exchange } fails { std.Malformed, std.json.Bad } {
+    let res = exchange_as(http.TestReq.get("/audit.jsonl?$query"), secret)
+    assert res.status == 200
+    let out: Vec<str> = []
+    for line in std.bytes.to_str(res.body)?.split("\n") {
+        if line.is_empty() { continue }
+        let l = std.json.decode<bloodline.AuditLine>(line)?
+        out.push("${l.repo}@${l.at} ${l.kind} ${l.actor}")
+    }
+    out
+}
+
+test "the JSON-lines export sends, page by page, the same lines as the paged trail, filtered the same, and refuses who may not read it" {
+    let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Gate(t, 1000), GitRoutes.Of, Trails.Of, Exporter.Every, Room.Plenty, Hardened(counts) } {
+            let op = bloodline.permit.operator("root")
+            for n in ["web", "api"] { Repos.make(bloodline.RepoName { org: "acme", name: n.clone() }, .None, op)? }
+            for e in [bloodline.Enrollment.User { name: "bo", display: "" }, .Grant { to: .User { name: "bo" }, org: "acme", repo: "", role: .Land }] { Repos.enroll(e, .None, "", op)? }
+            Repos.enroll(.Issue { id: token_id("bl_bo"), hash: token_hash("bl_bo"), user: "bo", expires: 9_999_999_999, scopes: [bloodline.Scope { org: "acme", role: .Land }] }, .None, "", op)?
+            let long = std.text.repeat("m", bloodline.MAX_MESSAGE - 8)
+            for (repo, n) in [("web", 9u64), ("api", 2)] {
+                let blob = std.bytes.to_str(exchange_as(http.TestReq.put("/r/acme/$repo/blobs").body_text("b"), "bl_bo").body)?.trim_matches("\"")
+                for i in 0..n {
+                    let c = bloodline.Changeset { parent: "", author: "bo", message: "$i$long", time: 1, changes: [bloodline.Change { path: "f", blob: blob.clone() }] }
+                    assert exchange_as(http.TestReq.post("/r/acme/$repo/changesets").json(c), "bl_bo").status == 201
+                }
+            }
+            let paged: Vec<str> = []
+            let after = ""
+            loop {
+                let got = std.json.decode<Vec<bloodline.AuditLine>>(std.bytes.to_str(exchange_as(http.TestReq.get("/audit?limit=5${if after.is_empty() { "" } else { "&after=$after" }}"), "bl_root").body)?)?
+                if got.is_empty() { break }
+                for l in got { paged.push("${l.repo}@${l.at} ${l.kind} ${l.actor}") }
+                after = "${got[got.len() - 1].repo}@${got[got.len() - 1].at}"
+            }
+            let all = exported("", "bl_root")?
+            assert all == paged && all.len() >= 14 && all[all.len() - 1].starts_with("directory@")
+            assert exported("repo=acme/web&actor=bo", "bl_root")?.len() == 9 && exported("repo=acme/api", "bl_root")?.len() == 2 && exported("since=9999999999", "bl_root")?.is_empty()
+            for (query, who, want) in [("", "bl_bo", 403u16), ("repo=acme/web", "bl_bo", 403), ("since=soon", "bl_root", 400)] {
+                assert exchange_as(http.TestReq.get("/audit.jsonl?$query"), who).status == want
+            }
+        }
+    }
+}

@@ -80,10 +80,10 @@ priv fn open_to(dir: str, port: u16, access: Option<AccessConfig>)
 {
     if access is .Some(a) {
         std.sys.Stdio.eprintln("auth: ${a.tokens.len()} token(s) accepted, ${a.rate} requests a second each; listening on every address")
-        provide { Identity.FromTokens(a.tokens), Many(dir), bloodline.Host.Http.App, Bare, Login, GitRoutes.Of, Exporter.Every, Roles.Kept, Gate(a.tokens, a.rate) } { run(http.ANY_ADDR, port)? }
+        provide { Identity.FromTokens(a.tokens), Many(dir), bloodline.Host.Http.App, Bare, Login, GitRoutes.Of, Trails.Of, Exporter.Every, Roles.Kept, Gate(a.tokens, a.rate) } { run(http.ANY_ADDR, port)? }
     } else {
         std.sys.Stdio.eprintln("auth: off (no BLOODLINE_TOKENS_FILE), so only this machine may connect: listening on 127.0.0.1")
-        provide { Identity.Anyone, Many(dir), bloodline.Host.Http.App, Bare, GitRoutes.Of, Exporter.Every, Open } { run(http.LOOPBACK, port)? }
+        provide { Identity.Anyone, Many(dir), bloodline.Host.Http.App, Bare, GitRoutes.Of, Trails.Of, Exporter.Every, Open } { run(http.LOOPBACK, port)? }
     }
 }
 
@@ -97,11 +97,12 @@ priv layer Open: http.HeadGate {
 /// sniffing or framing it. Every request it answers is counted for `GET /metrics`, which it serves
 /// itself, and written to the [[Audit]] log as one `request` line. While the [[Room]] is full, a
 /// request that does not continue an upload is answered [[busy]] before anything else looks at it.
-priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRoutes, Room, Identity, Audit, std.sys.Clock } {
+priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRoutes, Trails, Room, Identity, Audit, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         b.add(http.Method.Get, "/metrics", METRICS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
         git_routes(mut b, GitRoutes.prefix())?
+        Trails.routes(mut b)?
     }
 
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
@@ -123,15 +124,22 @@ priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
         if is_git_upload(req.route_id()) { return counted(counts, req, start, GitRoutes.upload(meta, req)) }
+        if req.route_id() == EXPORT_ROUTE { return counted(counts, req, start, Trails.start(req, meta.request_id)) }
         let answer = if req.route_id() == METRICS_ROUTE { http.Response.text(200, std.sync.Shared.with_mutex(counts, { mut c => c.text() })) } else if is_git_refs(req.route_id()) { GitRoutes.refs(req) } else { http.App.handle(mut req) }
         tally(counts, req, answer.status, start)
         let _ = std.mem.trim_heap()
         http.Outcome.Reply(move answer)
     }
 
-    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { GitRoutes.pull(flight, mut out) }
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if Trails.pull(flight.raw(), mut out) is .Some(step) { return step }
+        GitRoutes.pull(flight, mut out)
+    }
 
-    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { GitRoutes.forget(meta.request_id) }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        GitRoutes.forget(meta.request_id)
+        Trails.forget(meta.request_id)
+    }
 
     fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
         for (name, value) in SECURITY_HEADERS { let _ = set_fixed(mut head, name, value) }
@@ -200,7 +208,7 @@ pub const WORKERS: u64 = 8
 /// of its own keeps the git export within [[EXPORT_EVERY]] positions of main and stops, after the
 /// step it is taking, when the server does.
 priv fn run(addr: u32, port: u16)
-    needs { std.sys.Fs, bloodline.Host, GitRoutes, Exporter, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Fs, bloodline.Host, GitRoutes, Trails, Exporter, http.App, http.HeadGate, Identity, Audit, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
     let counts = std.sync.Shared.new_mutex(Counts.empty())

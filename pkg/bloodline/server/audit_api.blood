@@ -90,17 +90,3 @@ priv fn audit_permit(repo: str, authorization: Option<str>) -> bloodline.permit.
     }
     fail answer("audit", 403, bloodline.Problem { error: "forbidden", why: "the trail is the operator's, or an org admin's for one repository of the org", paths: [repo.clone()] })
 }
-
-/// Every line of the trail matching `q`, one JSON object a line, page by page.
-// shortcut: the export is built whole in memory; stream it in steps if trails grow past memory.
-priv fn export_answer(q: AuditQuery, authorization: Option<str>) -> http.Response needs { Repos, Identity, Audit, std.sys.Fs } fails { http.Answered } {
-    let out = ""
-    let after = ""
-    loop {
-        let page = audit_answer(q, after, bloodline.AUDIT_PAGE, authorization)?
-        if page.is_empty() { break }
-        for l in page { out.push("${std.json.encode(l)}\n") }
-        after = "${page[page.len() - 1].repo}@${page[page.len() - 1].at}"
-    }
-    http.Response.text(200, out).with_header("content-type", "application/x-ndjson")
-}
