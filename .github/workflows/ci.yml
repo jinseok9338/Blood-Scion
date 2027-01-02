@@ -11,13 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [1, 2, 3, 4, 5, 6, 7, 8]
+        runner: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: ./scripts/perf-exp.sh "$PWD/perf-exp"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: perf-exp-${{ matrix.runner }}
-          path: perf-exp
+      - run: df -T /tmp; ./scripts/check-perf.sh; echo "gate-exit $?"
+      - run: PERF_PORT=18990 ./scripts/check-perf.sh; echo "gate-exit $?"

@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Times the server's hot paths over one keep-alive connection and prints one line per metric:
 `<metric> <p50_ms> <p90_ms> <requests>`.
-Usage: scripts/perf.py BASE OPERATOR_SECRET USERS
+Each upload size is timed in ROUNDS rounds of N, one line per round, and `disk.fsync <p50_ms> <p99_ms>
+<appends>` before and after the uploads times 4 KiB appends, each fsynced, in DISK_DIR (default the
+working directory): how fast the runner's disk syncs then.
+Usage: scripts/perf.py BASE OPERATOR_SECRET USERS [DISK_DIR]
 Sets up first: USERS users u0..u{USERS-1}, org acme with repository acme/web, u1 with read on acme and
 a token scoped to it, and user lander with land on default/main and a token scoped to it."""
 import http.client, json, os, sys, time, urllib.parse
 
 base, op, users = sys.argv[1], sys.argv[2], int(sys.argv[3])
+disk_dir = sys.argv[4] if len(sys.argv) > 4 else "."
 u = urllib.parse.urlparse(base)
 conn = http.client.HTTPConnection(u.hostname, u.port, timeout=60)
-WARM, N = 20, 300
+WARM, N, ROUNDS, APPENDS = 20, 300, 3, 500
 
 
 def call(method, path, body=None, tok=op, raw=None):
@@ -50,19 +54,10 @@ def report(name, xs):
     print(f"{name} {pct(xs, 0.5):.3f} {pct(xs, 0.9):.3f} {len(xs)}", flush=True)
 
 
-DUMP = open(os.environ["PERF_DUMP"], "a") if os.environ.get("PERF_DUMP") else None
-T0 = time.perf_counter()
-
-
 def timed(name, step, n=N):
     for i in range(WARM):
         step(i)
-    xs = []
-    for i in range(n):
-        t = time.perf_counter() - T0
-        xs.append(step(WARM + i))
-        if DUMP: DUMP.write(f"{name} {i} {t:.4f} {xs[-1]:.4f}\n")
-    report(name, xs)
+    report(name, [step(WARM + i) for i in range(n)])
 
 
 ok("POST", "/orgs", {"name": "acme"})
@@ -80,9 +75,26 @@ for who, tok in (("operator", op), ("user", reader)):
     timed(f"dir.roles.{who}", lambda i: ok("GET", "/orgs/acme/roles", tok=tok)[1])
 timed("dir.users.user", lambda i: ok("GET", "/users", tok=reader)[1])
 
+def disk():
+    path = os.path.join(disk_dir, "perf-fsync")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+    xs = []
+    for _ in range(APPENDS):
+        t = time.perf_counter()
+        os.write(fd, os.urandom(4096))
+        os.fsync(fd)
+        xs.append((time.perf_counter() - t) * 1000)
+    os.close(fd)
+    os.remove(path)
+    print(f"disk.fsync {pct(xs, 0.5):.3f} {pct(xs, 0.99):.3f} {len(xs)}", flush=True)
+
+
 r = "/r/default/main"
+disk()
 for size, name in ((4096, "upload.4k"), (262144, "upload.256k")):
-    timed(name, lambda i: ok("PUT", f"{r}/blobs", tok=lander, raw=os.urandom(size))[1], int(os.environ.get("PERF_UPLOAD_N", N)))
+    for _ in range(ROUNDS):
+        timed(name, lambda i: ok("PUT", f"{r}/blobs", tok=lander, raw=os.urandom(size))[1])
+disk()
 
 blob = text(ok("PUT", f"{r}/blobs", tok=lander, raw=b"perf")[0])
 heads = []
