@@ -8,36 +8,24 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.os.Errno, h
         std.sys.Stdio.eprintln("usage: bloodline-server <root dir> [port]")
         return 2
     }
-    provide { Malloc } { let _ = Malloc.cap_arenas(1) }
+    provide { bloodline.server.Malloc } { let _ = bloodline.server.Malloc.cap_arenas(1) }
     try {
         let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
         provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch), bloodline.server.Rlimit } {
-            let vars = bloodline.server.with_secret_files(std.sys.Env.vars())?
-            let store = bloodline.server.s3_from_env(vars)?
-            let log = bloodline.server.pg_from_env(vars)?
-            let access = bloodline.server.access_from_env(vars)?
             std.sys.Stdio.eprintln("bloodline ${bloodline.server.VERSION}: serving ${args[0]} on :$port")
-            bloodline.server.serve(args[0], port.to_u16(), store, log, access)?
+            bloodline.server.serve_env(args[0], port.to_u16())?
         }
         0
     } catch {
-        bloodline.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("bloodline: ${bloodline.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"); 1 },
+        bloodline.Broken { kind, at, detail } => { std.sys.Stdio.eprintln("bloodline: ${bloodline.server.broken_why(kind, at, detail)}"); 1 },
         bloodline.AlreadyOpen { dir } => { std.sys.Stdio.eprintln("bloodline: $dir is already open in another process"); 1 },
         bloodline.Unsupported { found, supported } => { std.sys.Stdio.eprintln("bloodline: ${bloodline.Unsupported { found, supported }.why()}"); 1 },
-        bloodline.server.BadTokens { line } => { std.sys.Stdio.eprintln("bloodline: BLOODLINE_TOKENS_FILE line $line is not `<sha256 hex> operator <name> <expires, unix seconds>`"); 1 },
-        bloodline.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("bloodline: $setting $why"); 1 },
+        bloodline.server.BadTokens { line } => { std.sys.Stdio.eprintln("bloodline: ${bloodline.server.BadTokens { line }.why()}"); 1 },
+        bloodline.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("bloodline: ${bloodline.server.Insecure { setting, why }.why()}"); 1 },
         bloodline.server.TooFewFiles { repos, need, limit } => { std.sys.Stdio.eprintln("bloodline: ${bloodline.server.TooFewFiles { repos, need, limit }.why()}"); 1 },
-        bloodline.server.BadConfig { missing } => { std.sys.Stdio.eprintln("bloodline: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
-        http.WorkerLimitExceeded { requested, limit } => { std.sys.Stdio.eprintln("bloodline: $requested worker threads asked, this machine allows $limit"); 1 },
+        bloodline.server.BadConfig { missing } => { std.sys.Stdio.eprintln("bloodline: ${bloodline.server.BadConfig { missing }.why()}"); 1 },
+        http.WorkerLimitExceeded { requested, limit } => { std.sys.Stdio.eprintln("bloodline: ${bloodline.server.workers_why(requested, limit)}"); 1 },
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("bloodline: $path: $kind"); 1 },
         _ => ?,
     }
-}
-
-/// glibc gives each thread that allocates its own malloc arena, and an arena keeps the most it
-/// ever held, so the reactor, the compression lane and every write worker would each keep their
-/// own peak. Capped at one before any thread starts, they share the main arena, which the trim
-/// after each request hands back. Off glibc it does nothing.
-extern service Malloc {
-    fn cap_arenas(n: i32) -> i32 = "bloodline_cap_arenas"
 }
