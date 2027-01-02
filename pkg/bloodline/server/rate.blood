@@ -1,4 +1,4 @@
-/// How often each token may call: a token bucket per token, and its rate from the environment.
+/// How often each user may call: a token bucket per user (an operator's token under its name), and its rate from the environment.
 namespace bloodline.server
 
 /// A token bucket: up to `10 * rate` requests at once, refilled at `rate` per second.
@@ -23,7 +23,7 @@ pub fn Bucket.take(mut b: Bucket, now_ms: u64, rate: u64) -> bool requires rate 
 /// A full bucket for a token first seen at `now_ms`.
 pub fn Bucket.full(now_ms: u64, rate: u64) -> Bucket { Bucket { milli: rate * 10 * 1000, at_ms: now_ms } }
 
-/// Requests per second per token, from `BLOODLINE_RATE`, or [[DEFAULT_RATE]] when it is not set. A
+/// Requests per second per user, from `BLOODLINE_RATE`, or [[DEFAULT_RATE]] when it is not set. A
 /// value that is not a whole number above 0 is refused at start, not replaced by the default.
 pub fn rate_from_env(vars: Vec<(str, str)>) -> u64 fails { BadConfig } {
     for (k, v) in vars {
