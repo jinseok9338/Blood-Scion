@@ -1,0 +1,27 @@
+/// Writes whose record may be on disk when they fail: each failure then is `unknown`, a kind the
+/// sender answers by sending the write again.
+namespace bloodline
+
+/// A write whose record may be on disk failed for `why`: a restart may or may not find it.
+priv fn unknown(kind: Broken.Kind, why: str) -> Broken requires is_unknown(kind) { Broken { kind, detail: why.clone() } }
+
+/// Whether `kind` says a write may or may not be on disk: a landing, a name or a directory change.
+pub fn is_unknown(kind: Broken.Kind) -> bool { kind == .LandUnknown || kind == .NameUnknown || kind == .EnrollUnknown }
+
+/// [[record]] of `e`, whose failure leaves the record maybe on disk: it fails as `unknown` of `kind`.
+priv fn record_or_unknown(log: std.os.Fd, mut s: State, move e: Entry, kind: Broken.Kind) -> bool needs { std.sys.Fs, LogStore } fails { Broken } requires is_unknown(kind) {
+    record(log, mut s, move e) catch {
+        std.sys.IoError { kind: k, path } => fail unknown(kind, "${std.text.show(k)} $path"),
+        Broken { kind: k, .. } => fail unknown(kind, "$k"),
+    }
+}
+
+/// [[wait_synced]] up to `end`. When the write's record is `unsynced`, not yet on disk as reads
+/// see it, a failure leaves it maybe on disk and fails as `unknown` of `kind`; else it fails as it came.
+priv fn synced_or_unknown(r: Repo, end: u64, unsynced: bool, kind: Broken.Kind) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires is_unknown(kind) {
+    if !unsynced { return wait_synced(r, end)? }
+    wait_synced(r, end) catch {
+        std.sys.IoError { kind: k, path } => fail unknown(kind, "${std.text.show(k)} $path"),
+        Broken { kind: k, .. } => fail unknown(kind, "$k"),
+    }
+}
