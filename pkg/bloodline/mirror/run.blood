@@ -125,6 +125,7 @@ priv fn PackRun.point(p: PackRun, head: bloodline.git.Oid, move proof: bloodline
 /// looked up only when there are earlier packs.
 priv fn Repo.gather(r: Repo, m: GitMirror, mut p: PackRun, step: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires p.to <= m.len() && p.end <= p.to ensures { _ => bases_after(p.wants) && p.end <= p.to } {
     let goal = p.wants.len() + step
+    let rec: Option<(u64, Entry)> = .None
     while p.end < p.to && p.wants.len() < p.most && p.wants.len() < goal {
         let pos = p.end + 1
         let old: Option<GitAt> = if pos == 1 { .None } else { .Some(m.top(pos - 1)?) }
@@ -136,7 +137,7 @@ priv fn Repo.gather(r: Repo, m: GitMirror, mut p: PackRun, step: u64) needs { st
             p.places.insert(t.id, p.wants.len())
             p.wants.push(.Stored { obj: t, base: .None })
         }
-        let set = r.state.with { mut s => read_set(r.log, s.index.main_ids.place(pos)?)? }
+        let set = read_set_from(r.log, mut rec, r.state.with { mut s => s.index.main_ids.place(pos)? })?
         for ch in set.changes {
             if ch.blob.is_empty() || ch.kind is .Some(.Gitlink { .. }) { continue }
             if !is_id(ch.blob) { fail Broken { kind: .CorruptLog, detail: "a main changeset names blob ${ch.blob}" } }

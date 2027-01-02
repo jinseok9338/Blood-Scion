@@ -57,3 +57,40 @@ test "a path's log filled from the changes after the last root asks the tree for
         assert r.log("f", 2)?.len() == 2 && r.log("f", 3)?.len() == 3 && r.log("f", 9)?.len() == 5
     }
 }
+
+/// Every main position of a stack stored in one record, read back where the derived trees take
+/// them in (roots of 2 cut the record's five) and after a restart.
+priv fn stack_reads_back(r: Repo, blobs: [str]) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+    let lines = r.log("", 10)?
+    if lines.len() != 6 { return false }
+    for i in 0..5u64 {
+        let id = lines[4 - i].id
+        if r.file_at(id, "f")?.blob != blobs[i] || r.list(id, "g")?.len() != i + 1 { return false }
+    }
+    true
+}
+
+test "a stack stored in one record and landed reads each position's files, before and after a restart" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let blobs: Vec<str> = []
+        {
+            let r = Repo.open_with("/r", 2)?
+            defer Repo.close(move r)
+            let base = r.land(edits(r, "", [("a", "a")])?)?
+            let sets: Vec<Changeset> = []
+            let parent = base
+            for i in 0..5u64 {
+                blobs.push(r.put_blob(std.bytes.of_str("v$i"), "")?)
+                let c = Changeset { parent: parent.clone(), author: "t", message: "m$i", time: 1, changes: [Change { path: "f", blob: blobs[i].clone() }, Change { path: "g/$i", blob: blobs[i].clone() }] }
+                parent = c.id()
+                sets.push(c)
+            }
+            let ids = r.commit_stack_by(sets, .None)?
+            let _ = r.land(ids[4])?
+            assert stack_reads_back(r, blobs)?
+        }
+        let r = Repo.open_with("/r", 2)?
+        defer Repo.close(move r)
+        assert stack_reads_back(r, blobs)?
+    }
+}

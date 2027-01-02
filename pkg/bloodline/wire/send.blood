@@ -89,6 +89,7 @@ pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8
         }
     }
     let ranged = s.at < s.end
+    let rec: Option<(u64, Entry)> = .None
     for pos in first..p.to + 1 {
         let whole = snapshot && pos == first
         if whole && first == p.to && !ranged && r.list_snapshot(m, pos, mut seen, mut s)? { continue }
@@ -97,7 +98,7 @@ pub fn Repo.pack_send(r: Repo, m: GitMirror, p: FetchPlan, move tags: Vec<Vec<u8
             m.new_trees(was, m.top(pos)?, mut seen, mut s.stored)?
             s.stored.push(m.commit_at(pos)?)
         }
-        if whole { r.listed_blobs(pos, mut s.blobs)? } else { r.changed_blobs(pos, mut s.blobs)? }
+        if whole { r.listed_blobs(pos, mut s.blobs)? } else { r.changed_blobs(pos, mut rec, mut s.blobs)? }
     }
     sort_unique(mut s.blobs)
     if !s.packs.is_empty() { r.drop_packed(m, first, p.to, mut s)? }
@@ -129,8 +130,9 @@ priv fn PackSend.reuse(mut s: PackSend, m: GitMirror, dir: str, from: u64, to: u
 /// (bytes a path had before), so the pack never holds an object twice.
 priv fn Repo.drop_packed(r: Repo, m: GitMirror, first: u64, to: u64, mut s: PackSend) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let held: Vec<BlobKey> = []
+    let rec: Option<(u64, Entry)> = .None
     for pos in first..to + 1 {
-        let set = r.state.with { mut st => read_set(r.log, st.index.main_ids.place(pos)?)? }
+        let set = read_set_from(r.log, mut rec, r.state.with { mut st => st.index.main_ids.place(pos)? })?
         for ch in set.changes {
             if ch.blob.is_empty() || ch.kind is .Some(.Gitlink { .. }) || !is_id(ch.blob) { continue }
             let .Some(id) = m.blob_at(pos, ch.path)? else { continue }
@@ -166,8 +168,8 @@ priv fn sort_unique(mut keys: Vec<BlobKey>) {
 
 /// Adds to `out` the blob each change at main position `pos` puts, but none a gitlink names or
 /// that is redacted, as the mirror's trees leave those out.
-priv fn Repo.changed_blobs(r: Repo, pos: u64, mut out: Vec<BlobKey>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let set = r.state.with { mut s => read_set(r.log, s.index.main_ids.place(pos)?)? }
+priv fn Repo.changed_blobs(r: Repo, pos: u64, mut rec: Option<(u64, Entry)>, mut out: Vec<BlobKey>) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let set = read_set_from(r.log, mut rec, r.state.with { mut s => s.index.main_ids.place(pos)? })?
     for ch in set.changes {
         if ch.blob.is_empty() || ch.kind is .Some(.Gitlink { .. }) { continue }
         if !is_id(ch.blob) { fail Broken { kind: .CorruptLog, at: pos, detail: "a main changeset names blob ${ch.blob}" } }

@@ -84,6 +84,7 @@ pub fn Index.restore_drafts(mut x: Index, held: bloodline.held.Writable, log: st
     let rows = open_drafts(held, c.gen)?
     defer bloodline.table.Rows.close(move rows)
     if rows.len() < c.drafts { fail Broken { kind: .CorruptDerived, detail: drafts_file(c.gen) } }
+    let rec: Option<(u64, Entry)> = .None
     for i in 0..c.drafts {
         let row = rows.get(i)?
         let place = Place { at: std.bytes.load_u64_le(row, 0), slot: std.bytes.load_u64_le(row, 8) }
@@ -97,7 +98,7 @@ pub fn Index.restore_drafts(mut x: Index, held: bloodline.held.Writable, log: st
             x.names.apply(n, e.by, place.at, c.main, e.key) catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => fail Broken { kind: .CorruptDerived, detail: drafts_file(c.gen) } }
             continue
         }
-        let set = read_set(log, place)?
+        let set = read_set_from(log, mut rec, place)?
         x.drafts.insert(set.id(), Draft { c: set, place })
     }
 }
