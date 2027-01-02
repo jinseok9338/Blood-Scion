@@ -10,6 +10,9 @@ pub const AGENT_BYTES_PER_DAY: u64 = 2 * 1024 * 1024 * 1024
 /// and little enough that one account filling a disk takes days, not minutes.
 pub const USER_BYTES_PER_DAY: u64 = 8 * 1024 * 1024 * 1024
 
+/// The format a directory is raised to before it first records a limit of a user who is no agent.
+pub const USER_LIMITS_FORMAT: u64 = 3
+
 /// What makes a user an agent: the user it acts for, and its write limits.
 @derive(std.Json, Eq, Show)
 pub struct Agency {

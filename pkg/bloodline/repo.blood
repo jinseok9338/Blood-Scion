@@ -224,7 +224,7 @@ priv fn name_record(r: Repo, n: Recorded, by: Option<Provenance>, key: str) -> O
             rec_check(s.index, n)?
             refused = rec_conflict(s.index, n)
             if refused.is_none() {
-                if s.broken { fail Broken { kind: .WriteFailed } }
+                rec_ready(r.held, s.broken, s.index, n)?
                 let took = record(r.log, mut s, rec_entry(n, by, key)) catch { std.sys.IoError { kind, path } => fail unknown(rec_unknown(n), "${std.text.show(kind)} $path"), Broken { kind, .. } => fail unknown(rec_unknown(n), "$kind") }
                 if !took { catch_up(r.log, mut s)? }
             }

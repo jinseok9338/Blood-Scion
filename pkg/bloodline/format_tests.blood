@@ -40,10 +40,10 @@ test "a repository from before formats were named opens with its history and is 
 
 test "a repository in a newer or unknown format is refused before anything in it changes" {
     let cases: Vec<(str, str)> = [
-        ("scion repository format 3\n", "unsupported:scion repository format 3:2"),
-        ("scion repository format 0\n", "unsupported:scion repository format 0:2"),
-        ("something else\n", "unsupported:something else:2"),
-        ("", "unsupported::2"),
+        ("scion repository format 4\n", "unsupported:scion repository format 4:3"),
+        ("scion repository format 0\n", "unsupported:scion repository format 0:3"),
+        ("something else\n", "unsupported:something else:3"),
+        ("", "unsupported::3"),
     ]
     for (line, want) in cases {
         provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {

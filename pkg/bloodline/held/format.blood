@@ -24,8 +24,10 @@ pub const REPACK_FILE: str = "blobs.pack.repack"
 pub const FORMAT: u64 = 1
 /// The newest format this build reads. Format 2 is format 1 with redaction tombstones in the pack
 /// (`bloodline.tombstone_record`): whatever writes the first one raises the repository to 2, so a
-/// build that cannot honour them refuses the repository instead of serving or cutting it.
-pub const NEWEST_FORMAT: u64 = 2
+/// build that cannot honour them refuses the repository instead of serving or cutting it. Format
+/// 3 is format 2 with a user's own write limit in a directory's log (`bloodline.USER_LIMITS_FORMAT`),
+/// which builds before it refuse as a corrupt log: writing the first raises the directory to 3.
+pub const NEWEST_FORMAT: u64 = 3
 /// The file in the repository directory that names its format.
 pub const FORMAT_FILE: str = "format"
 
