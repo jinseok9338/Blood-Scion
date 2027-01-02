@@ -1,0 +1,53 @@
+namespace bloodline.server
+
+/// A connection to the server on this machine at `port`, once it accepts one.
+priv fn dial(port: u16) -> std.os.Fd needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port }
+    for _ in 0..200u64 {
+        let fd = std.sys.Net.connect(addr, .None) catch { std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.millis(10)); continue } }
+        return fd
+    }
+    std.sys.Net.connect(addr, .None)?
+}
+
+/// Whether the server closed `fd` once `ms` milliseconds passed: it reads end of stream, or the
+/// socket fails, rather than finding nothing yet.
+priv fn closed_after(fd: std.os.Fd, ms: u64) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+    std.sys.Net.set_nonblocking(fd, true)?
+    let into = std.bytes.Bytes.new()
+    for _ in 0..64u64 {
+        let n = std.sys.Net.recv_upto(fd, mut into, 65_536) catch { std.sys.IoError { kind, .. } => return kind != .WouldBlock }
+        if n == 0 { return true }
+    }
+    false
+}
+
+@tag("slow")
+@tag("slow-3")
+test "a served request that sends no byte for READ_GAP_MS, in its head or in its body, is dropped" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let r = std.sys.Random.bytes(2)?
+        let port = (20_000 + (r[0].to_u64() * 256 + r[1].to_u64()) % 20_000).to_u16()
+        provide { SignIns.None, std.sys.MemFs, std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStores.None, bloodline.LogStores.None, Audit.Mem } {
+            let (lock, found) = bloodline.open_root("/s")?
+            defer bloodline.hosts.RootLock.release(move lock)
+            provide { Repos.On(lock.hosting(), found) } {
+                scope {
+                    let server = fork { try { open_to("/s", port, WANT_FILES, .None)?; true } catch {
+                        std.sys.IoError { .. } | http.WorkerLimitExceeded { .. } | http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
+                            | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => false,
+                    } }
+                    defer std.tasks.Task.cancel(move server)
+                    let head = dial(port)?
+                    defer { std.sys.Net.close(move head) ?? () }
+                    let body = dial(port)?
+                    defer { std.sys.Net.close(move body) ?? () }
+                    std.sys.Net.send(head, std.bytes.of_str("GET /health HTTP/1.1\r\nHost: x\r\n"))?
+                    std.sys.Net.send(body, std.bytes.of_str("PUT /blobs HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc"))?
+                    assert closed_after(head, READ_GAP_MS + 3_000)? && closed_after(body, 0)?
+                }
+            }
+        }
+    }
+}

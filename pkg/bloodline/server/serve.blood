@@ -120,7 +120,7 @@ priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs
             tally(counts, req, 507, start)
             return http.ExchangeHeadVerdict.Reply(no_room())
         }
-        if !(verdict is http.HeadVerdict.Reply(_)) && !Bodies.take(meta.request_id, meta.conn_id.raw(), body_bytes(req)) {
+        if !(verdict is http.HeadVerdict.Reply(_)) && !Bodies.take(meta.request_id, meta.conn_id.raw(), Identity.of(req.header("authorization")) ?? "", body_bytes(req)) {
             tally(counts, req, 503, start)
             return http.ExchangeHeadVerdict.Reply(too_many_bytes())
         }
@@ -227,7 +227,7 @@ priv fn run(addr: u32, port: u16, files: u64)
 {
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
-    provide { Writes(counts), http.SseHub.None, Room.Descriptors(busy_at(files)), Bodies.Bounded(HELD_BYTES) } {
+    provide { Writes(counts), http.SseHub.None, Room.Descriptors(busy_at(files)), Bodies.Bounded(HELD_BYTES, SHARE_BYTES) } {
         let pool = http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: WRITE_QUEUE, retry_after_secs: .Some(1) } })?
         defer pool.release()
         scope {
@@ -276,7 +276,7 @@ priv fn run_exchange(addr: u32, port: u16, files: u64)
     std.sys.Stdio.eprintln("connections: at most $conns, the open-file limit $files less $SPARE_FDS; from descriptor ${busy_at(files)} on, requests that do not continue an upload are answered 503, and a repository is made only while its files leave room for $CONN_ROOM connections")
     let held = lowest_free()
     if !fits_repo(held, busy_at(files)) { std.sys.Stdio.eprintln("the repositories' files already hold descriptors up to $held: raise the open-file limit (ulimit -n, LimitNOFILE=) and restart, or requests will be answered 503") }
-    let options = http.ServeOptions { config: http.Config { max_body: bloodline.MAX_BLOB }, max_conns: conns, drain_ms: DRAIN_MS }
+    let options = http.ServeOptions { config: http.Config { max_body: bloodline.MAX_BLOB, read_progress_ms: READ_GAP_MS }, max_conns: conns, drain_ms: DRAIN_MS }
     let (cycle, reactor, transport) = http.SignalCycle.open(listener, signals, options)?
     defer { cycle.close(mut reactor); reactor.close_sockets(transport) }
     let rid = reactor.id()
