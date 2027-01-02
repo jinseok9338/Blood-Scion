@@ -15,9 +15,7 @@ pub fn s3_from_env(vars: Vec<(str, str)>) -> Option<bloodline.S3Config> fails { 
     let need = ["BLOODLINE_S3_ENDPOINT", "BLOODLINE_S3_BUCKET", "BLOODLINE_S3_ACCESS_KEY", "BLOODLINE_S3_SECRET_KEY"]
     let missing: Vec<str> = ["$n (blobs in S3 need it)" for n in need if !get.contains(n)]
     if !missing.is_empty() { fail BadConfig { missing } }
-    let endpoint = get.get_cloned("BLOODLINE_S3_ENDPOINT") ?? ""
-    let plain = endpoint.strip_prefix("http://") ?? ""
-    if !endpoint.starts_with("https://") && !(plain.len() > 0 && loopback(host_of(plain))) {
+    if !sealed_or_local(get.get_cloned("BLOODLINE_S3_ENDPOINT") ?? "") {
         fail Insecure { setting: "BLOODLINE_S3_ENDPOINT", why: "must be https://, or http:// only to 127.0.0.1, ::1 or localhost" }
     }
     .Some(bloodline.S3Config {
@@ -54,10 +52,17 @@ pub fn pg_from_env(vars: Vec<(str, str)>) -> Option<PgConfig> fails { BadConfig,
     .Some(PgConfig { url, repo })
 }
 
-/// A store setting that would send data or credentials off this machine unencrypted.
+/// A setting that would send data, credentials or keys off this machine unencrypted.
 pub struct Insecure {
     pub setting: str
     pub why: str
+}
+
+/// Whether `url` is https, or http only to 127.0.0.1, ::1 or localhost, so nothing it carries
+/// leaves this machine unencrypted.
+pub fn sealed_or_local(url: str) -> bool {
+    let plain = url.strip_prefix("http://") ?? ""
+    url.starts_with("https://") || (plain.len() > 0 && loopback(host_of(plain)))
 }
 
 priv fn loopback(host: str) -> bool { host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]" }

@@ -1,12 +1,37 @@
 namespace bloodline.server
 
-/// A provider at `http://issuer.test` serving its discovery document and the test key set.
-priv fn test_issuer() -> http.ClientStubConfig {
-    let doc = "{\"issuer\":\"http://issuer.test\",\"jwks_uri\":\"http://issuer.test/jwks\"}"
+/// A provider at `https://issuer.test` serving its discovery document, naming its keys at `keys`, and the test key set.
+priv fn issuer_naming(keys: str) -> http.ClientStubConfig {
+    let doc = "{\"issuer\":\"https://issuer.test\",\"jwks_uri\":\"$keys\"}"
     http.ClientStubConfig { routes: [
-        http.StubRoute { method: .Some(.Get), matcher: .Url { url: "http://issuer.test/.well-known/openid-configuration" }, reply: .Ok { status: 200, body: std.bytes.of_str(doc) } },
+        http.StubRoute { method: .Some(.Get), matcher: .Url { url: "https://issuer.test/.well-known/openid-configuration" }, reply: .Ok { status: 200, body: std.bytes.of_str(doc) } },
+        http.StubRoute { method: .Some(.Get), matcher: .Url { url: "https://issuer.test/jwks" }, reply: .Ok { status: 200, body: std.bytes.of_str(std.json.encode(test_jwks())) } },
         http.StubRoute { method: .Some(.Get), matcher: .Url { url: "http://issuer.test/jwks" }, reply: .Ok { status: 200, body: std.bytes.of_str(std.json.encode(test_jwks())) } },
     ] }
+}
+
+priv fn test_issuer() -> http.ClientStubConfig { issuer_naming("https://issuer.test/jwks") }
+
+test "keys named at a plain http URL off this machine are not fetched, whatever they hold" {
+    provide { http.Client.Stub(issuer_naming("http://issuer.test/jwks")), http.Call.FromClient } {
+        assert try { let _ = fetch_jwks("https://issuer.test")?; false } catch { IssuerFailed { detail } => detail.contains("not https") }
+    }
+}
+
+priv fn verdict_oidc(issuer: str) -> str {
+    try { let _ = oidc_from_env([("BLOODLINE_OIDC_ISSUER", issuer.clone()), ("BLOODLINE_OIDC_AUDIENCE", "bl")])?; "ok" } catch { Insecure { .. } => "insecure", BadConfig { .. } => "bad" }
+}
+
+test "an OpenID issuer off this machine must be https" {
+    for (issuer, want) in [
+        ("https://idp.example", "ok"),
+        ("http://127.0.0.1:47615", "ok"),
+        ("http://localhost:8080/", "ok"),
+        ("http://[::1]:9000", "ok"),
+        ("http://idp.example", "insecure"),
+        ("http://127.0.0.1.evil.example", "insecure"),
+        ("ftp://idp.example", "bad"),
+    ] { assert verdict_oidc(issuer) == want }
 }
 
 priv fn login_req(id_token: str, scope: str) -> http.TestReq {
@@ -15,7 +40,7 @@ priv fn login_req(id_token: str, scope: str) -> http.TestReq {
 
 test "the provider's key set is fetched from its discovery document" {
     provide { http.Client.Stub(test_issuer()), http.Call.FromClient } {
-        let got = fetch_jwks("http://issuer.test")?
+        let got = fetch_jwks("https://issuer.test")?
         assert got == test_jwks()
         assert try { let _ = fetch_jwks("http://other.test")?; false } catch { IssuerFailed { .. } => true }
     }
@@ -23,24 +48,24 @@ test "the provider's key set is fetched from its discovery document" {
 
 test "over HTTP an ID token of a linked sign-in logs in as its user, with a token no stronger than the user; unlinked, forged, foreign or disabled ones are refused" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
-    let good = test_id_token("ES256", "ec", "{\"iss\":\"http://issuer.test\",\"aud\":\"bloodline\",\"sub\":\"s-1\",\"exp\":9999999999}")
+    let good = test_id_token("ES256", "ec", "{\"iss\":\"https://issuer.test\",\"aud\":\"bloodline\",\"sub\":\"s-1\",\"exp\":9999999999}")
     provide { http.Client.Stub(test_issuer()) } {
-        provide { SignIns.Oidc(OidcConfig { issuer: "http://issuer.test", audience: "bloodline" }) } {
+        provide { SignIns.Oidc(OidcConfig { issuer: "https://issuer.test", audience: "bloodline" }) } {
             provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
                 let (lock, found) = bloodline.open_root("/s")?
                 defer bloodline.hosts.RootLock.release(move lock)
                 provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Login, Gate(t, 1000) } {
                     let op = bloodline.permit.operator("root")
                     assert http.call_gated(login_req(good, "land"), http.Config {}).status == 403
-                    for e in [bloodline.Enrollment.User { name: "ada", display: "" }, .Grant { to: .User { name: "ada" }, org: "default", repo: "", role: .Land }, .Link { user: "ada", issuer: "http://issuer.test", subject: "s-1" }] { Repos.enroll(e, .None, "", op)? }
+                    for e in [bloodline.Enrollment.User { name: "ada", display: "" }, .Grant { to: .User { name: "ada" }, org: "default", repo: "", role: .Land }, .Link { user: "ada", issuer: "https://issuer.test", subject: "s-1" }] { Repos.enroll(e, .None, "", op)? }
                     let ok = http.call_gated(login_req(good, "land"), http.Config {})
                     assert ok.status == 201
                     let issued = std.json.decode<bloodline.IssuedToken>(std.bytes.to_str(ok.body)?)?
                     assert issued.issued.user == "ada" && as_token(http.TestReq.get("/repos"), issued.token).status == 200
                     assert http.call_gated(login_req(good, "admin"), http.Config {}).status == 403
                     let tampered = "${good[0..good.len() - 4]}AAAA"
-                    let foreign = test_id_token("EdDSA", "ed", "{\"iss\":\"http://issuer.test\",\"aud\":\"other\",\"sub\":\"s-1\",\"exp\":9999999999}")
-                    let unknown_key = test_id_token("EdDSA", "nope", "{\"iss\":\"http://issuer.test\",\"aud\":\"bloodline\",\"sub\":\"s-1\",\"exp\":9999999999}")
+                    let foreign = test_id_token("EdDSA", "ed", "{\"iss\":\"https://issuer.test\",\"aud\":\"other\",\"sub\":\"s-1\",\"exp\":9999999999}")
+                    let unknown_key = test_id_token("EdDSA", "nope", "{\"iss\":\"https://issuer.test\",\"aud\":\"bloodline\",\"sub\":\"s-1\",\"exp\":9999999999}")
                     for bad in [tampered, foreign, unknown_key, "not.a.token"] { assert http.call_gated(login_req(bad, "read"), http.Config {}).status == 401 }
                     Repos.enroll(.Disable { who: .User { name: "ada" }, why: "left" }, .None, "", op)?
                     assert http.call_gated(login_req(good, "read"), http.Config {}).status == 403
@@ -63,19 +88,19 @@ priv fn login_over_socket(base: str, id_token: str, scope: str) -> u16 needs { h
 
 test "a served login, answered by the worker pool like every worker route, trades an ID token of a linked sign-in for a token" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
-    let good = test_id_token("ES256", "ec", "{\"iss\":\"http://issuer.test\",\"aud\":\"bloodline\",\"sub\":\"s-1\",\"exp\":9999999999}")
+    let good = test_id_token("ES256", "ec", "{\"iss\":\"https://issuer.test\",\"aud\":\"bloodline\",\"sub\":\"s-1\",\"exp\":9999999999}")
     let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch) } {
         let r = std.sys.Random.bytes(2)?
         let port = (20_000 + (r[0].to_u64() * 256 + r[1].to_u64()) % 20_000).to_u16()
         provide { http.Client.Stub(test_issuer()) } {
-            provide { SignIns.Oidc(OidcConfig { issuer: "http://issuer.test", audience: "bloodline" }) } {
+            provide { SignIns.Oidc(OidcConfig { issuer: "https://issuer.test", audience: "bloodline" }) } {
                 provide { std.sys.MemFs, std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStores.None, bloodline.LogStores.None, Audit.Mem } {
                     let (lock, found) = bloodline.open_root("/s")?
                     defer bloodline.hosts.RootLock.release(move lock)
                     provide { Repos.On(lock.hosting(), found) } {
                         let op = bloodline.permit.operator("root")
-                        for e in [bloodline.Enrollment.User { name: "ada", display: "" }, .Grant { to: .User { name: "ada" }, org: "default", repo: "", role: .Land }, .Link { user: "ada", issuer: "http://issuer.test", subject: "s-1" }] { Repos.enroll(e, .None, "", op)? }
+                        for e in [bloodline.Enrollment.User { name: "ada", display: "" }, .Grant { to: .User { name: "ada" }, org: "default", repo: "", role: .Land }, .Link { user: "ada", issuer: "https://issuer.test", subject: "s-1" }] { Repos.enroll(e, .None, "", op)? }
                         scope {
                             let server = fork { try { open_to("/s", port, .Some(AccessConfig { tokens: t.clone(), rate: 1000 }))?; true } catch {
                                 std.sys.IoError { .. } | http.WorkerLimitExceeded { .. } | http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
