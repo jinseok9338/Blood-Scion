@@ -9,8 +9,9 @@ priv const INNER: u8 = 2
 priv const VERSION: u8 = 3
 priv const COVER: u8 = 4
 
-/// What main position `pos` did to one path: gave it `blob`, put a gitlink to commit `link` there,
-/// or deleted it when `gone` (`blob` is [[Id.none]] for the last two). `prev` is the offset of the
+/// What main position `pos` did to one path: gave it `blob` (a symlink to the blob's bytes when
+/// `symlink`), put a gitlink to commit `link` there, or deleted it when `gone` (`blob` is
+/// [[Id.none]] for the last two). `prev` is the offset of the
 /// path's version before it, 0 for none.
 @derive(Eq, Show)
 pub struct Version {
@@ -20,6 +21,7 @@ pub struct Version {
     pub gone: bool
     pub prev: u64
     pub link: Option<bloodline.git.Oid> = .None
+    pub symlink: bool = false
 }
 
 /// A node of the tree that maps every path main ever touched to its newest version.
@@ -61,7 +63,7 @@ pub fn Node.encode(n: Node) -> std.bytes.Bytes {
         .Version { v } => {
             out.push_byte(VERSION)
             push_uvar(mut out, v.pos)
-            out.push_byte((if v.exec { 1u8 } else { 0u8 }) + (if v.gone { 2u8 } else { 0u8 }) + (if v.link is .Some(_) { 4u8 } else { 0u8 }))
+            out.push_byte((if v.exec { 1u8 } else { 0u8 }) + (if v.gone { 2u8 } else { 0u8 }) + (if v.link is .Some(_) { 4u8 } else { 0u8 }) + (if v.symlink { 8u8 } else { 0u8 }))
             match v.link {
                 .Some(c) => c.push_raw(mut out),
                 .None => if !v.gone { v.blob.push_raw(mut out) },
@@ -143,11 +145,11 @@ pub fn Node.decode(body: [u8]) -> Option<Node> {
     let node = if kind == VERSION {
         let pos = read_uvar(mut r)?
         let flags = r.u8()?
-        if flags > 4 { return .None }
+        if flags > 4 && flags != 8 { return .None }
         if flags == 4 { return version_end(mut r, Version { pos, blob: Id.none(), exec: false, gone: false, prev: 0, link: .Some(bloodline.git.Oid.from_raw(r.take(20)?)) }) }
-        let gone = flags >= 2
+        let gone = flags >= 2 && flags != 8
         let blob = if gone { Id.none() } else { Id.from_raw(r.take(32)?) }
-        Node.Version { v: Version { pos, blob, exec: flags % 2 == 1, gone, prev: read_uvar(mut r)? } }
+        Node.Version { v: Version { pos, blob, exec: flags % 2 == 1, gone, prev: read_uvar(mut r)?, symlink: flags == 8 } }
     } else if kind == LEAF || kind == INNER {
         let n = read_uvar(mut r)?
         if n > body.len() { return .None }

@@ -50,7 +50,7 @@ pub fn rebase(dir: str) -> Rebased
         let theirs_file = after.lookup(p)
         let theirs = if theirs_file is .Some(t) { t.blob.clone() } else { "" }
         let path = std.path.join(dir, p)
-        let here = if std.sys.Fs.exists(path)? { bloodline.hex_id(std.sys.Fs.read(path)?) } else { "" }
+        let here = if std.sys.Fs.exists(path)? { bloodline.hex_id(held_bytes(path, std.sys.Fs.stat(path)?)?) } else { "" }
         if mine.contains(p) {
             if here != theirs {
                 out.conflicts.push(p.clone())

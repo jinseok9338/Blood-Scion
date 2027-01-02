@@ -149,7 +149,9 @@ case_tags_env() {
 }
 
 # Files landed with bl commit and bl land (an executable, an empty file, spaces, a deep path, a
-# UTF-8 name, exec bits flipped, a deletion) make the trees real git writes for the same folder.
+# UTF-8 name, exec bits flipped, a deletion, symlinks to a file, a directory and nothing, and
+# changes between files and symlinks) make the trees real git writes for the same folder, and a
+# bl clone checks out the paths, bytes and modes a git clone does.
 case_bl_land() {
   serve
   export USER='Ann <ann@example.com>'
@@ -162,7 +164,12 @@ case_bl_land() {
   land_like_git 'exec bits flip, a deletion'
   mkdir wc/many; for i in $(seq 1 200); do echo "$i" > "wc/many/f$i"; done
   land_like_git 'many files'
+  ln -s README wc/link; ln -s a/b wc/dirlink; ln -s nowhere wc/dangling; rm "wc/with space/a file"; ln -s ../README "wc/with space/a file"
+  land_like_git 'symlinks, and a file becomes one'
+  rm wc/link; printf 'README' > wc/link; rm wc/dirlink; ln -s many wc/dirlink
+  land_like_git 'a symlink becomes a file, another points elsewhere'
   g clone -q "$url" clone; shas > want; same_history clone want
+  "$bl" clone "$url" bl-clone > /dev/null; rm -r bl-clone/.bl; same_checkout clone bl-clone
 }
 
 # land_like_git MESSAGE: bl commit and bl land of ./wc, then main's tree is what git write-tree

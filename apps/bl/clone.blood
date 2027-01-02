@@ -89,6 +89,11 @@ priv fn write_bytes(dir: str, f: bloodline.File, bytes: [u8]) needs { std.sys.Fs
     let path = std.path.join(dir, f.path)
     std.sys.Fs.make_dir_all(std.path.parent(path) ?? dir)?
     if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    if f.is_symlink() {
+        // shortcut: std.sys.Fs.symlink takes a str, so a target that is not UTF-8 is written as a regular file, as git does without core.symlinks; fix when Blood takes bytes.
+        let target: Option<str> = try std.bytes.to_str(bytes)
+        if target is .Some(t) { return std.sys.Fs.symlink(t, path)? }
+    }
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, file_mode(f.exec))?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.write_all(fd, bytes)?

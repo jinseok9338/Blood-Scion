@@ -10,7 +10,7 @@ pub struct Diff {
     pub path: str
 }
 
-/// Every file under `dir`, relative and sorted. Names the server would refuse, `.bl` and `.git` among them, are skipped.
+/// Every file and symlink under `dir`, relative and sorted; a symlink to a directory is not followed. Names the server would refuse, `.bl` and `.git` among them, are skipped.
 pub fn walk(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<str> = []
     let pending: Vec<str> = [""]
@@ -18,8 +18,8 @@ pub fn walk(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError }
         let rel = pending.pop() ?? ""
         for e in std.sys.Fs.list(if rel.is_empty() { dir } else { std.path.join(dir, rel) })? {
             let path = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
-            if !bloodline.is_safe_path(path) || !bloodline.is_git_safe_path(path, false) { continue }
-            if e.kind == .Dir { pending.push(path) } else if e.kind == .File { out.push(path) }
+            if !bloodline.is_safe_path(path) || !bloodline.is_git_safe_path(path, e.kind == .Symlink) { continue }
+            if e.kind == .Dir { pending.push(path) } else if e.kind == .File || e.kind == .Symlink { out.push(path) }
         }
     }
     out.sort()
@@ -36,9 +36,10 @@ pub fn diff(dir: str, mut s: State) -> Vec<Diff> needs { std.sys.Fs } fails { st
     for path in walk(dir)? {
         let full = std.path.join(dir, path)
         if known.get_view(path) is .Some(was) {
-            let now = Stamp.of(std.sys.Fs.stat(full)?)
+            let st = std.sys.Fs.stat(full)?
+            let now = Stamp.of(st)
             if !unchanged(s.stamps.get_cloned(path), now, since) {
-                if was.blob != bloodline.hex_id(std.sys.Fs.read(full)?) || was.exec != now.exec {
+                if was.blob != bloodline.hex_id(held_bytes(full, st)?) || was.exec != now.exec || was.is_symlink() != (st.kind == .Symlink) {
                     out.push(Diff { kind: .Modified, path: path.clone() })
                 } else {
                     s.stamps.insert(path.clone(), now)
@@ -52,6 +53,22 @@ pub fn diff(dir: str, mut s: State) -> Vec<Diff> needs { std.sys.Fs } fails { st
     for path in known.keys_view() { out.push(Diff { kind: .Deleted, path: path.clone() }) }
     out.sort_by { a, b => a.path.cmp(b.path) }
     out
+}
+
+/// What bl records of the working file at `full`, which `st` describes: a symlink's target, or a file's bytes.
+pub fn held_bytes(full: str, st: std.sys.Stat) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if st.kind == .Symlink { std.bytes.of_str(std.sys.Fs.read_link(full)?) } else { std.sys.Fs.read(full)? }
+}
+
+/// The change that puts the working file at `path` on main, a symlink with its target as the
+/// blob, and the stamp it had; its bytes are kept in `.bl/blobs`.
+pub fn held(dir: str, path: str) -> (bloodline.Change, Stamp, bloodline.kept.Kept) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = std.path.join(dir, path)
+    let st = std.sys.Fs.stat(full)?
+    let seen = Stamp.of(st)
+    let k = bloodline.kept.keep(blobs_dir(dir), held_bytes(full, st)?)?
+    let kind: Option<bloodline.Change.Kind> = if st.kind == .Symlink { .Some(.Symlink) } else { .None }
+    (bloodline.Change { path: path.clone(), blob: k.id(), exec: seen.exec, kind }, seen, k)
 }
 
 /// `bl status`: the changes, saving any stamps refreshed along the way, as git status refreshes its index.
@@ -84,14 +101,11 @@ pub fn commit(dir: str, message: str, author: str, time: u64) -> str
             tree.remove(d.path)
             s.stamps.remove(d.path)
         } else {
-            let full = std.path.join(dir, d.path)
-            let seen = Stamp.of(std.sys.Fs.stat(full)?)
-            let k = bloodline.kept.keep(blobs_dir(dir), std.sys.Fs.read(full)?)?
-            let blob = k.id()
+            let (ch, seen, k) = held(dir, d.path)?
             kept.push(k)
             s.stamps.insert(d.path.clone(), seen)
-            changes.push(bloodline.Change { path: d.path.clone(), blob: blob.clone(), exec: seen.exec })
-            tree.insert(d.path.clone(), bloodline.File { path: d.path.clone(), blob, exec: seen.exec })
+            if ch.file() is .Some(f) { tree.insert(d.path.clone(), f) }
+            changes.push(ch)
         }
     }
     let set = bloodline.Changeset { parent: s.top(), author: author.clone(), message: message.clone(), time, changes }

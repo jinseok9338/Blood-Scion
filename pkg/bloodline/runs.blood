@@ -182,7 +182,7 @@ pub fn Derived.grow_flips(mut d: Derived, top: u64, edits: Vec<Edit>, mut flips:
         if (had % 2 == 1) == gone { mine.push(Edit { pos: e.pos, change: Change { path: ch.path.clone(), blob: if gone { "" } else { "1" } } }) }
         let link: Option<bloodline.git.Oid> = if ch.kind is .Some(.Gitlink { commit }) { .Some(bloodline.git.Oid.parse(commit)) } else { .None }
         let blob = if ch.blob.is_empty() { Id.none() } else { Id.parse(ch.blob) }
-        let v = d.put(Node.Version { v: Version { pos: e.pos, blob, exec: ch.exec, gone, prev: had / 2, link } })?
+        let v = d.put(Node.Version { v: Version { pos: e.pos, blob, exec: ch.exec, gone, prev: had / 2, link, symlink: ch.kind is .Some(.Symlink) } })?
         ks.push(ch.path.clone())
         vs.push(2 * v + (if gone { 0 } else { 1 }))
     }
