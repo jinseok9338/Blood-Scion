@@ -9,10 +9,9 @@
 #      the proof's namespace can build a proof (it writes three forge forms into a scratch file and
 #      expects blood check to refuse each),
 #   2. a file outside the package enters its namespace, or
-#   3. the package gains a file not listed here: every file there can build the proofs,
-# and 4. a file other than the auth layer's (pkg/bloodline/server/auth.blood, permit.blood) calls
-# bloodline.permit's minting functions, tests aside.
-# scripts/check-held.sh does the same for bloodline.held.
+#   3. the package gains a file not listed here: every file there can build the proofs.
+# scripts/check-held.sh does the same for bloodline.held. Who may call the functions that mint a
+# proof (bloodline.permit.operator, bloodline.order.planned, ...) is scripts/check-callers.sh's.
 set -u
 cd "$(dirname "$0")/.."
 bad=0
@@ -118,10 +117,4 @@ for owned in "permit:permit.blood package.blood" "hosts:hosts.blood package.bloo
     case " $files " in *" $f "*) ;; *) echo "$home/$f: a new file in a proof package can build its proofs; add it to scripts/check-proofs.sh only after review"; bad=1 ;; esac
   done
 done
-mints=$(grep -rn -E 'bloodline\.permit\.(operator|any|grant)\(' pkg apps --include='*.blood' | grep -v '_tests\.blood:' | grep -v -E '^pkg/bloodline/(permit/|server/(auth|permit)\.blood:)')
-if [ -n "$mints" ]; then
-  echo "$mints"
-  echo "-> only the auth layer (pkg/bloodline/server/auth.blood, permit.blood) mints a bloodline.permit.Permit."
-  bad=1
-fi
 exit $bad

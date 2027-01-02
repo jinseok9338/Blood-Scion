@@ -1,0 +1,8 @@
+namespace bloodline
+
+pub fn zz_hosting_after_release(root: str) -> bloodline.hosts.Hosting needs { std.sys.Fs } fails { std.sys.IoError, AlreadyOpen } {
+    let l = bloodline.hosts.RootLock.take(root)?
+    let h = l.hosting()
+    l.release()
+    h
+}

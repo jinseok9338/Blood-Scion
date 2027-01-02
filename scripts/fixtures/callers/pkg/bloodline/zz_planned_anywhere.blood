@@ -1,0 +1,6 @@
+namespace bloodline
+
+pub fn zz_planned_anywhere() -> u64 {
+    let p = bloodline.order.planned(7u64, 1u64)
+    bloodline.order.landing(move p, 7)
+}

@@ -1,0 +1,6 @@
+namespace bloodline
+
+pub fn zz_published_any_file(path: str) -> Option<bloodline.saved.PackPublished> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, [])?
+    bloodline.saved.published(path)?
+}

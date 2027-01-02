@@ -1,0 +1,5 @@
+namespace bloodline
+
+pub fn zz_encoder_spaced() -> std.compress.zstd.Encoder {
+    std.compress.zstd.Encoder.with_options (bloodline.zstd_options(1))
+}
