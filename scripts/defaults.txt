@@ -3,6 +3,7 @@
 # with spaces removed (as the script prints it), why the value is right. One line covers every
 # identical place in its file.
 apps/bl/clone.blood	??	std.path.parent(path)??dir	a path with no parent lies in the working copy's top, so its folder is dir
+apps/bl/clone.blood	try	trystd.bytes.to_str(bytes)	a symlink target that is not UTF-8 is written as a regular file, as git does without core.symlinks (the shortcut above it)
 apps/bl/repo.blood	??	server.strip_suffix("/")??server	a server address without a trailing slash is used as given
 apps/bl/run.blood	??	std.bytes.to_str(std.sys.Fs.read(id_token_file)?)??""	an id token file that is not UTF-8 is sent empty and the server refuses the login with its own reason
 apps/bl/show.blood	??	std.json.decode_bytes<bloodline.Problem>(body)??bloodline.Problem	a body that is not a Problem is reported as the bare status
@@ -37,8 +38,6 @@ pkg/bloodline/s3.blood	??	c.endpoint.strip_prefix("https://")??c.endpoint.strip_
 pkg/bloodline/s3.blood	??	c.endpoint.strip_prefix("https://")??c.endpoint.strip_prefix("http://")??c.endpoint.clone(	an endpoint without a scheme is a host as given
 pkg/bloodline/server/auth.blood	??	pattern.strip_prefix(REPO_PREFIX)??pattern	a route outside a repository keeps its pattern
 pkg/bloodline/server/bodies.blood	try	trystd.num.parse_u64(n.trim())	a content-length that is not a number counts as a chunked body, held to CHUNKED_HOLD
-pkg/bloodline/server/conns.blood	??	std.bytes.to_str(std.sys.Fs.read(path)?)??return	no readable /proc/self/limits (not Linux, or not UTF-8) uses DEFAULT_FILES
-pkg/bloodline/server/conns.blood	try	trystd.num.parse_u64(words[0])	no readable /proc/self/limits (not Linux, or not UTF-8) uses DEFAULT_FILES
 pkg/bloodline/server/credentials.blood	??	std.bytes.to_str(raw[0..n])??""	basic credentials that are not UTF-8 are no credentials, answered 401
 pkg/bloodline/server/git_http.blood	??	std.bytes.to_str(q)??""	a query or content-encoding that is absent or not UTF-8 is none: a plain upload-pack request
 pkg/bloodline/server/git_http.blood	??	req.header("content-encoding")??""	a query or content-encoding that is absent or not UTF-8 is none: a plain upload-pack request
@@ -51,6 +50,7 @@ pkg/bloodline/server/idtoken.blood	??	b64u(key.y)??[]	a key part that is not bas
 pkg/bloodline/server/oidc.blood	??	v.strip_suffix("/")??v).clone(	an issuer without a trailing slash is used as given
 pkg/bloodline/server/repos.blood	try	tryv.remove(at){.Ok(k)=>.Some(k),.Err(std.NotFound{..})=>.None}	kept_at found the index, so remove cannot miss; a miss is no kept repository
 pkg/bloodline/server/serve.blood	??	who:Identity.of(req.header("authorization"))??""	the audit event of a request with no usable token names no one
-pkg/bloodline/server/store_config.blood	??	endpoint.strip_prefix("http://")??""	an endpoint that is not http:// has no plain host: unless it is https:// the check after it fails Insecure
+pkg/bloodline/server/serve.blood	??	Identity.of(req.header("authorization"))??""	a request with no known user is held under "", so it shares one share with other such requests and none with a user
+pkg/bloodline/server/store_config.blood	??	url.strip_prefix("http://")??""	a URL that is not http:// has no plain host: it is sealed only if it is https://
 pkg/bloodline/zip/lane.blood	try	tryfeed.recv()	a closed feed ends the lane; a base that does not decode is answered Back.Bad with its id (the match names Damaged)
 pkg/bloodline/zip/lane.blood	try	trybloodline.decode(base){	a closed feed ends the lane; a base that does not decode is answered Back.Bad with its id (the match names Damaged)
