@@ -133,3 +133,29 @@ test "a regular file written in another mode, such as 100664, reads as git reads
     }
     assert file_mode_bits(std.bytes.of_str("100600")) == 0o100600 && mode_text(0o100600) == "100600" && file_mode_bits(std.bytes.of_str("100644")) == 0o100644
 }
+
+test "name_order orders names by their bytes as Entry.before orders the names that keep them" (seed: u64, mut t: std.Tape) {
+    let pick: Vec<Vec<u8>> = [[0x61u8], [0x62u8], [0x2eu8], [0x2fu8], [0xffu8], [0xefu8, 0x9eu8, 0x80u8], [0xc3u8, 0xa9u8]]
+    for _ in 0..64 {
+        let a: Vec<u8> = []
+        let b: Vec<u8> = []
+        for _ in 0..t.pick(4) { a.append_cloned(pick[t.pick(pick.len())]) }
+        for _ in 0..t.pick(4) { b.append_cloned(pick[t.pick(pick.len())]) }
+        let (ad, bd) = (t.bool(), t.bool())
+        let ea = Entry { mode: if ad { .Dir } else { .File }, name: path_text(a), id: blob("") }
+        let eb = Entry { mode: if bd { .Dir } else { .File }, name: path_text(b), id: blob("") }
+        let c = name_order(a, if ad { '/' } else { 0 }, b, if bd { '/' } else { 0 })
+        assert ea.before(eb) == (c < 0) && eb.before(ea) == (c > 0)
+    }
+}
+
+test "entry_at splits an entry at its space and NUL, and refuses an empty mode or name or a cut id" {
+    let body = std.bytes.of_str("100644 ab")
+    body.push(0)
+    for _ in 0..20 { body.push(7) }
+    assert entry_at(body, 0) == .Some(EntryAt { space: 6, nul: 9 })
+    assert entry_at(body[0..body.len() - 1], 0) is .None
+    assert entry_at(body, 6) is .None
+    assert entry_at(body, 7) is .None
+    assert entry_at(body, body.len()) is .None
+}

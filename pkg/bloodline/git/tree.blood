@@ -73,6 +73,36 @@ priv fn kept_before(x: str, xd: bool, y: str, yd: bool) -> bool {
     false
 }
 
+/// Git's order of two entry names by their bytes, each as if it ended in `a_end` or `b_end` (`/`
+/// for a directory's, 0 otherwise): below 0 when `a` comes first, 0 for the same name of the same kind.
+/// [[Entry.before]] orders entries the same way by the bytes their names keep.
+pub fn name_order(a: [u8], a_end: u8, b: [u8], b_end: u8) -> i64 {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n { if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } } }
+    let x = if n < a.len() { a[n] } else { a_end }
+    let y = if n < b.len() { b[n] } else { b_end }
+    if x < y { -1 } else if x > y { 1 } else { 0 }
+}
+
+/// Where the tree entry that starts at byte `at` of a tree body splits: the space after its mode
+/// and the NUL after its name. Its id is the 20 bytes after the NUL.
+@derive(Copy, Eq, Show)
+pub struct EntryAt {
+    pub space: u64
+    pub nul: u64
+}
+
+/// The split of the tree entry that starts at byte `at` of `body`, or `.None` when its mode or
+/// name is empty or `body` ends before its id does.
+pub fn entry_at(body: [u8], at: u64) -> Option<EntryAt> {
+    if at >= body.len() { return .None }
+    let space = std.bytes.find_byte(body, at, body.len(), ' ')
+    if space == at || space >= body.len() { return .None }
+    let nul = std.bytes.find_byte(body, space + 1, body.len(), 0)
+    if nul == space + 1 || nul + 21 > body.len() { return .None }
+    .Some(EntryAt { space, nul })
+}
+
 /// Whether each entry sorts strictly before the next, as git requires of a tree.
 pub fn in_order(entries: [Entry]) -> bool {
     for i in 1..entries.len() { if !entries[i - 1].before(entries[i]) { return false } }
@@ -133,12 +163,11 @@ priv fn Mode.from_octal(s: [u8]) -> Option<Mode> {
 pub fn entries(body: [u8]) -> Option<Vec<Entry>> {
     let out: Vec<Entry> = []
     let at: u64 = 0
+    let last = EntryAt { space: 0, nul: 0 }
     while at < body.len() {
-        let sp = at
-        while sp < body.len() && body[sp] != ' ' { sp += 1 }
-        let nul = sp
-        while nul < body.len() && body[nul] != 0 { nul += 1 }
-        if nul + 21 > body.len() { return .None }
+        let .Some(cut) = entry_at(body, at) else { return .None }
+        let sp = cut.space
+        let nul = cut.nul
         let known = Mode.from_octal(body[at..sp])
         let raw: u16 = if known is .Some(_) { 0 } else { file_mode_bits(body[at..sp]) }
         if known is .None && raw == 0 { return .None }
@@ -146,8 +175,9 @@ pub fn entries(body: [u8]) -> Option<Vec<Entry>> {
         let utf8: Option<str> = try std.bytes.Bytes.from_vec(body[sp + 1..nul].to_vec()).to_str()
         let name = match utf8 { .Some(s) => if has_escape(s) { path_text(body[sp + 1..nul]) } else { s }, .None => path_text(body[sp + 1..nul]) }
         let e = Entry { mode, name, id: Oid.from_raw(body[nul + 1..nul + 21]), raw }
-        if !is_name(e.name) || (!out.is_empty() && !out[out.len() - 1].before(e)) { return .None }
+        if !is_name(e.name) || (!out.is_empty() && name_order(body[last.space + 1..last.nul], if out[out.len() - 1].mode == .Dir { '/' } else { 0 }, body[sp + 1..nul], if mode == .Dir { '/' } else { 0 }) >= 0) { return .None }
         out.push(e)
+        last = cut
         at = nul + 21
     }
     .Some(out)

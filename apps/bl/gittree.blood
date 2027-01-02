@@ -27,17 +27,9 @@ priv fn is_octal(s: str) -> bool {
     true
 }
 
-/// Git's order of tree entries: names byte by byte, a tree's as if it ended in `/`. Below 0 when
-/// `a` comes first, 0 for the same name of the same kind.
-pub fn git_order(a: RawEntry, b: RawEntry) -> i64 {
-    let n = std.num.min(a.name.len(), b.name.len())
-    for i in 0..n {
-        if a.name[i] != b.name[i] { return if a.name[i] < b.name[i] { -1 } else { 1 } }
-    }
-    let x: u64 = if n < a.name.len() { a.name[n].to_u64() } else if a.is_dir() { 47 } else { 0 }
-    let y: u64 = if n < b.name.len() { b.name[n].to_u64() } else if b.is_dir() { 47 } else { 0 }
-    if x < y { -1 } else if x > y { 1 } else { 0 }
-}
+/// Git's order of tree entries ([[bloodline.git.name_order]]). Below 0 when `a` comes first, 0 for
+/// the same name of the same kind.
+pub fn git_order(a: RawEntry, b: RawEntry) -> i64 { bloodline.git.name_order(a.name, if a.is_dir() { '/' } else { 0 }, b.name, if b.is_dir() { '/' } else { 0 }) }
 
 /// The entries of the tree whose stored body is `body`, in its order: `.None` when it is not a
 /// tree body, or its entries are not in git's order.
@@ -45,9 +37,9 @@ pub fn raw_entries(body: [u8]) -> Option<Vec<RawEntry>> {
     let out: Vec<RawEntry> = []
     let at: u64 = 0
     while at < body.len() {
-        let sp = std.bytes.find_byte(body, at, body.len(), ' ')
-        let nul = std.bytes.find_byte(body, std.num.min(sp + 1, body.len()), body.len(), 0)
-        if sp >= body.len() || nul + 21 > body.len() || nul == sp + 1 { return .None }
+        let .Some(cut) = bloodline.git.entry_at(body, at) else { return .None }
+        let sp = cut.space
+        let nul = cut.nul
         let mode = std.text.from_utf8_lossy(body[at..sp])
         if !is_octal(mode) { return .None }
         let id = ""
