@@ -4,7 +4,7 @@ namespace bloodline.server
 /// Makes change `e` to the directory, sent with `authorization` and request key `key` on a route
 /// that needs `need`, with the permit the auth layer mints for it, and answers its refusal or failure.
 priv fn enroll_answer(op: str, e: bloodline.Enrollment, authorization: Option<str>, key: str, need: Need) needs { Repos, Identity, Audit } fails { http.Answered } {
-    let p = Identity.permit(authorization, need) ?? fail answer(op, 403, bloodline.Forbidden { name: op.clone() }.problem())
+    let p = permit_for(op, authorization, need)?
     enroll_as(op, e, p, Identity.who(authorization), key)?
 }
 

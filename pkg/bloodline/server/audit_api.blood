@@ -85,8 +85,6 @@ priv fn records_of(p: bloodline.permit.Permit, name: str, at: u64) -> Vec<bloodl
 priv fn audit_permit(repo: str, authorization: Option<str>) -> bloodline.permit.Permit needs { Identity, Audit } fails { http.Answered } {
     if Identity.permit(authorization, Need.Operator) is .Some(p) { return p }
     let parts = repo.split("/")
-    if parts.len() == 2 && bloodline.hosts.is_part(parts[0]) {
-        if Identity.permit(authorization, Need.Role { role: .Admin, org: parts[0].clone(), repo: "" }) is .Some(p) { return p }
-    }
-    fail answer("audit", 403, bloodline.Problem { error: "forbidden", why: "the trail is the operator's, or an org admin's for one repository of the org", paths: [repo.clone()] })
+    if parts.len() != 2 || !bloodline.hosts.is_part(parts[0]) { fail answer("audit", 403, bloodline.Problem { error: "forbidden", why: "the trail is the operator's, or an org admin's for one repository of the org", paths: [repo.clone()] }) }
+    permit_for("audit", authorization, Need.Role { role: .Admin, org: parts[0].clone(), repo: "" })?
 }

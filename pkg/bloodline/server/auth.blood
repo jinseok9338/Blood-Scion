@@ -135,7 +135,7 @@ pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock, Audit
         let now_ns = std.sys.Clock.wall().ns.to_u64()
         let method = http.method_name(req.method())
         let route: str = (req.route_pattern() ?? "").to_owned()
-        let need = need_of(req.method(), route, req.param(0) ?? "", req.param(1) ?? "")
+        let need = need_of_request(req)
         match decide(t.caller(req.header("authorization")), need, now_ns / 1_000_000_000) {
             Access.Public => http.HeadVerdict.for_head(req.head),
             Access.Allowed { permit } => {
@@ -160,7 +160,7 @@ pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock, Audit
             },
             Access.Forbidden { name, need } => {
                 Audit.record(Event { event: "refused", who: name.clone(), method: method.clone(), route: route.clone(), status: 403, detail: "needs ${needed(need)}" })
-                http.HeadVerdict.Reply(http.Response.json(403, bloodline.Problem { error: "forbidden", why: "this needs ${needed(need)}, which neither this token's role nor its user's role allow" }))
+                http.HeadVerdict.Reply(http.Response.json(403, forbidden(need)))
             },
         }
     }

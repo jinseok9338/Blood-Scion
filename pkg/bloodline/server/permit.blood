@@ -44,6 +44,20 @@ pub fn need_of(method: http.Method, pattern: str, p0: str, p1: str) -> Need {
     Need.Role { role, org, repo }
 }
 
+/// What request `req` needs: [[need_of]] its method, route and first two path parameters.
+pub fn need_of_request(req: http.Request) -> Need { need_of(req.method(), (req.route_pattern() ?? "").to_owned(), req.param(0) ?? "", req.param(1) ?? "") }
+
+/// The 403 of a token without what `need` asks for, from the [[Gate]] and the handlers alike.
+pub fn forbidden(need: Need) -> bloodline.Problem {
+    bloodline.Problem { error: "forbidden", why: "this needs ${needed(need)}, which neither this token's role nor its user's role allow" }
+}
+
+/// The permit the token in `authorization` earns where `need` is asked ([[Identity.permit]]), or
+/// the recorded 403 of operation `op` ([[forbidden]]).
+priv fn permit_for(op: str, authorization: Option<str>, need: Need) -> bloodline.permit.Permit needs { Identity, Audit } fails { http.Answered } {
+    Identity.permit(authorization, need) ?? fail answer(op, 403, forbidden(need))
+}
+
 /// The rank [[bloodline.permit]] gives role `r`: 1 (`read`) to 4 (`admin`), 0 for none.
 pub fn rank_of(r: Option<bloodline.Role>) -> u8 { if r is .Some(v) { v.rank() } else { 0 } }
 

@@ -83,7 +83,7 @@ priv fn kept_name(op: str, org: str, name: str) -> bloodline.RepoName needs { Au
 /// repository of its org, or of its owner, whose name it is, makes one there.
 priv fn make_answer(r: bloodline.RepoName, authorization: Option<str>) -> bloodline.RepoName needs { Repos, Identity, Audit } fails { http.Answered } {
     let n = bloodline.RepoName.of(r.org, r.name) catch { bloodline.Invalid { kind, paths } => fail answer("make_repo", 400, bloodline.Invalid { kind, paths }.problem()) }
-    let p = Identity.permit(authorization, Need.Role { role: .Admin, org: n.org.clone(), repo: "" }) ?? fail answer("make_repo", 403, bloodline.Problem { error: "forbidden", why: "this needs admin on every repository of ${n.org}, or the operator's token", paths: [n.text()] })
+    let p = permit_for("make_repo", authorization, Need.Role { role: .Admin, org: n.org.clone(), repo: "" })?
     let by = Identity.who(authorization)
     Repos.make(n, if by is .Some(b) { .Some(bloodline.Provenance { role: role_word(role_of_rank(p.rank())), ..b }) } else { .None }, p) catch {
         bloodline.Forbidden { name } => fail answer("make_repo", 403, bloodline.Forbidden { name }.problem()),
@@ -99,7 +99,7 @@ priv fn make_answer(r: bloodline.RepoName, authorization: Option<str>) -> bloodl
 
 priv fn delete_answer(org: str, name: str, authorization: Option<str>) -> bloodline.RepoName needs { Repos, Identity, Audit } fails { http.Answered } {
     let n = kept_name("delete_repo", org, name)?
-    let p = Identity.permit(authorization, Need.Operator) ?? fail answer("delete_repo", 403, bloodline.Forbidden { name: n.text() }.problem())
+    let p = permit_for("delete_repo", authorization, Need.Operator)?
     Repos.delete(n, Identity.who(authorization), p) catch {
         bloodline.Forbidden { name: refused } => fail answer("delete_repo", 403, bloodline.Forbidden { name: refused }.problem()),
         bloodline.Missing { kind, name: missing } => fail answer("delete_repo", 404, bloodline.Missing { kind, name: missing }.problem()),
@@ -112,8 +112,7 @@ priv fn delete_answer(org: str, name: str, authorization: Option<str>) -> bloodl
 /// Answers `r` from repository `org/name` of the root `root`, holding it until the answer is made.
 priv fn repo_answer(root: str, org: str, name: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStores, bloodline.LogStores, Identity, Audit, std.sys.Clock } {
     let n = kept_name("repo", org, name) catch { http.Answered { answer } => return answer }
-    let need = need_of(r.method(), (r.req.route_pattern() ?? "").to_owned(), n.org, n.name)
-    let .Some(p) = Identity.permit(r.header("authorization"), need) else { return answer("repo", 403, bloodline.Problem { error: "forbidden", why: "this token may not do this here" }).answer }
+    let p = permit_for("repo", r.header("authorization"), need_of_request(r.req)) catch { http.Answered { answer } => return answer }
     if limited(p, r.method(), (r.req.route_pattern() ?? "").to_owned(), r.req.body_bytes().len()) is .Some(wait) { return wait }
     let .Some(s) = Repos.find(n) else { return answer("repo", 404, bloodline.Missing { kind: .Repository, name: n.text() }.problem()).answer }
     defer Served.release(move s)
