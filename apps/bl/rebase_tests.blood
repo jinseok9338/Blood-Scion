@@ -49,3 +49,40 @@ test "rebase takes main's other changes and keeps your unrelated work uncommitte
         assert got == [Diff { kind: .Added, path: "g" }]
     }
 }
+
+test "on a real disk, after a refused land and a rebase, status shows every edit and the next land puts them all on main" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bl-rebase")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let repo = tmp.join("r")?
+        let a = tmp.join("a")?
+        let b = tmp.join("b")?
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live(repo), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            seed(api, "b.txt", "b0")?
+            seed(api, "c.txt", "c0")?
+            clone(api, a)?
+            clone(api, b)?
+            write(std.path.join(a, "c.txt"), "ada-c")?
+            let _ = commit(a, "ada", "ada", 1)?
+            let _ = land(a)?
+            for (name, text) in [("b.txt", "bo-b"), ("c.txt", "bo-c")] {
+                let path = std.path.join(b, name)
+                write(path, text)?
+                let hour_ago = std.time.Timestamp { ns: std.sys.Fs.stat(path)?.modified.ns - 3_600_000_000_000 }
+                std.sys.Fs.set_times(path, .Omit, .At { value: hour_ago })?
+            }
+            let _ = commit(b, "bo", "bo", 2)?
+            let refused = try { let _ = land(b)?; false } catch { http.ClientError.Response { status, .. } => status == 409, _ => ? }
+            assert refused
+            assert rebase(b)?.conflicts == ["c.txt"]
+            let got = [Diff { kind: d.kind, path: d.path.clone() } for d in status(b)?]
+            assert got == [Diff { kind: .Modified, path: "b.txt" }, Diff { kind: .Modified, path: "c.txt" }]
+            let _ = commit(b, "retry", "bo", 3)?
+            let _ = land(b)?
+            assert api.get_blob(api.file("main", "b.txt")?.blob)? == std.bytes.of_str("bo-b")
+            assert api.get_blob(api.file("main", "c.txt")?.blob)? == std.bytes.of_str("bo-c")
+            assert status(b)?.is_empty()
+        }
+    }
+}

@@ -34,7 +34,8 @@ pub fn rebase(dir: str) -> Rebased
     let after = by_path(head_files)
     let mine: Set<str> = Set.new()
     let base_state = State { server: "", base: "", files: base_files }
-    for d in diff(dir, mut base_state)? { let _ = mine.insert(d.path.clone()) }
+    let yours = diff(dir, mut base_state)?
+    for d in yours { let _ = mine.insert(d.path.clone()) }
 
     let changed: Vec<str> = []
     for f in head_files { if before.lookup(f.path) != .Some(f.clone()) { changed.push(f.path.clone()) } }
@@ -72,6 +73,7 @@ pub fn rebase(dir: str) -> Rebased
     out.conflicts.sort()
     s.base = head
     s.files = head_files
+    for d in yours { s.stamps.remove(d.path) }
     s.forget_drafts(dir)?
     out
 }

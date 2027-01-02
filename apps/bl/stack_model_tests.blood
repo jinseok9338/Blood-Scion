@@ -1,63 +1,93 @@
 namespace bl
 
 @derive(Copy, Eq, Show)
-priv enum SAct { Commit, Amend, Submit, Land }
+priv enum SAct { Commit, Amend, Submit, Land, Race, Rebase, Recommit }
 
 /// The local stack as the model sees it: whether each draft, oldest first, is submitted, how
-/// many different drafts the server was sent, and how many drafts landed on main.
+/// many different drafts the server was sent, how many drafts landed on main, whether someone
+/// else changed main's copy of the file since the base, and whether the working copy holds edits
+/// no draft records.
 @derive(Eq, Hash, Show)
 priv struct SState {
     sent: Vec<bool>
     uploads: u64
     landed: u64
+    raced: bool
+    dirty: bool
 }
 
-/// Commit stacks a local draft. Amend makes the top one local again. Submit sends each local
-/// draft once. Land sends what is left, lands the whole stack and empties it.
+/// Commit stacks a local draft of fresh edits, Recommit one of the edits already there. Amend
+/// makes the top one local again. Submit sends each local draft once. Land sends what is left,
+/// then lands the whole stack and empties it, or is refused when main changed the same file.
+/// Race is another writer landing that file. Rebase drops the drafts onto main's head and
+/// leaves every edit they held in the working copy, uncommitted.
 @derive(Copy)
 priv struct StackModel {
     max_drafts: u64
 }
 
 impl verify.Model<SState, SAct> for StackModel {
-    fn init(m: Self, mut out: Vec<SState>) { out.push(SState { sent: [], uploads: 0, landed: 0 }) }
+    fn init(m: Self, mut out: Vec<SState>) { out.push(SState { sent: [], uploads: 0, landed: 0, raced: false, dirty: false }) }
     fn actions(m: Self, s: SState, mut out: Vec<SAct>) {
         if s.sent.len() < m.max_drafts { out.push(SAct.Commit) }
+        if s.dirty { out.push(SAct.Recommit) }
+        if !s.raced { out.push(SAct.Race) }
         if !s.sent.is_empty() {
             out.push(SAct.Amend)
             out.push(SAct.Submit)
             out.push(SAct.Land)
+            out.push(SAct.Rebase)
         }
     }
     fn step(m: Self, s: SState, a: SAct) -> Option<SState> {
         let next = s.clone()
         match a {
-            SAct.Commit => next.sent.push(false),
+            SAct.Commit | SAct.Recommit => {
+                next.sent.push(false)
+                next.dirty = false
+            },
             SAct.Amend => { next.sent[next.sent.len() - 1] = false },
             SAct.Submit | SAct.Land => {
                 for i in 0..next.sent.len() {
                     if !next.sent[i] { next.uploads += 1 }
                     next.sent[i] = true
                 }
-                if a == SAct.Land {
+                if a == SAct.Land && !next.raced {
                     next.landed += next.sent.len()
                     next.sent = []
                 }
+            },
+            SAct.Race => { next.raced = true },
+            SAct.Rebase => {
+                next.sent = []
+                next.raced = false
+                next.dirty = true
             },
         }
         .Some(next)
     }
 }
 
-/// Drives a working copy against a server through `acts` and asserts after each one that it
-/// reads as the model's state, and that main holds what the last landing wrote.
+/// Writes `text` to `path` dated an hour back, so only a stamp that matches it hides the edit from status.
+priv fn write_old(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write(path, text)?
+    let hour_ago = std.time.Timestamp { ns: std.sys.Fs.stat(path)?.modified.ns - 3_600_000_000_000 }
+    std.sys.Fs.set_times(path, .Omit, .At { value: hour_ago })?
+}
+
+/// Drives a working copy, and a second one that races it, against a server through `acts`, and
+/// asserts after each one that it reads as the model's state: its drafts, what the server was
+/// sent, whether main moved past its base, whether status shows both edited files, and that
+/// main holds what the last landing wrote.
 priv fn stack_follows(m: StackModel, acts: [SAct])
     needs { http.Call, std.sys.Fs, std.test.Asserts }
     fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused, bloodline.Invalid }
 {
     let api = bloodline.Api.Http.Client { base: "http://local" }
     seed(api, "f", "0")?
+    seed(api, "h", "0")?
     clone(api, "/w")?
+    clone(api, "/o")?
     let want: Vec<SState> = []
     verify.Model.init(m, mut want)
     let s = want[0].clone()
@@ -68,28 +98,47 @@ priv fn stack_follows(m: StackModel, acts: [SAct])
         let a = acts[n]
         if a == SAct.Commit || a == SAct.Amend {
             last = "v$n"
-            write("/w/f", last)?
+            write_old("/w/f", last)?
+            write_old("/w/h", last)?
         }
         match a {
-            SAct.Commit => { let _ = commit("/w", "c$n", "ada", n)? },
+            SAct.Commit | SAct.Recommit => { let _ = commit("/w", "c$n", "ada", n)? },
             SAct.Amend => { let _ = amend("/w", "a$n", "ada", n)? },
             SAct.Submit => { for d in submit("/w")? { let _ = ids.insert(d.sent.clone()) } },
             SAct.Land => {
-                let (l, _) = land("/w")?
-                for x in l.landed { let _ = ids.insert(x.draft.clone()) }
-                landed += l.landed.len()
-                assert api.get_blob(api.file("main", "f")?.blob)? == std.bytes.of_str(last)
+                let refused = try {
+                    let (l, _) = land("/w")?
+                    for x in l.landed { let _ = ids.insert(x.draft.clone()) }
+                    landed += l.landed.len()
+                    false
+                } catch { http.ClientError.Response { status, .. } => status == 409, _ => ? }
+                assert refused == s.raced
+                for d in load_state("/w")?.drafts { let _ = ids.insert(d.sent.clone()) }
+                if !refused {
+                    assert api.get_blob(api.file("main", "f")?.blob)? == std.bytes.of_str(last)
+                    assert api.get_blob(api.file("main", "h")?.blob)? == std.bytes.of_str(last)
+                }
             },
+            SAct.Race => {
+                let _ = pull("/o")?
+                write("/o/f", "o$n")?
+                let _ = commit("/o", "o$n", "bo", n)?
+                let _ = land("/o")?
+            },
+            SAct.Rebase => { let _ = rebase("/w")? },
         }
         s = verify.Model.step(m, s, a) ?? s
-        let got = SState { sent: [!d.sent.is_empty() for d in load_state("/w")?.drafts], uploads: ids.len(), landed }
+        let st = load_state("/w")?
+        let edited = [d.path.clone() for d in status("/w")?]
+        assert edited == (if s.dirty { ["f", "h"] } else { [] })
+        let got = SState { sent: [!d.sent.is_empty() for d in st.drafts], uploads: ids.len(), landed, raced: api.head()? != st.base, dirty: !edited.is_empty() }
         assert got == s
     }
 }
 
-test "random runs of commit, amend, submit and land send each draft version once and land what the model lands" (seed: u64, mut t: std.Tape) {
+test "random runs of commit, amend, submit, land, a racing writer and rebase keep every edit and land what the model lands" (seed: u64, mut t: std.Tape) {
     let m = StackModel { max_drafts: 4 }
-    let s = SState { sent: [], uploads: 0, landed: 0 }
+    let s = SState { sent: [], uploads: 0, landed: 0, raced: false, dirty: false }
     let acts: Vec<SAct> = []
     for _ in 0..40 {
         let options: Vec<SAct> = []
