@@ -1,6 +1,7 @@
 #!/bin/sh
 # The order proofs (bloodline.order.Planned, bloodline.saved.LogSynced/TablesOrdered/NodesOrdered/PackPublished/PackSynced,
-# bloodline.table.Ordered, bloodline.kept.Kept, bloodline.hosts.Hosting) and the auth proof
+# bloodline.table.Ordered, bloodline.kept.Kept, bloodline.hosts.Hosting), the read proof
+# (bloodline.durable.Synced: the log is on disk through what reads see) and the auth proof
 # (bloodline.permit.Permit) are
 # sealed by their packages: Blood seals a struct to its package and namespace, never its file
 # (blood #8547), so any file of a package that holds them could build one. For each proof
@@ -56,9 +57,17 @@ pub fn bloodline.table.forge(len: u64) -> bloodline.table.Ordered { bloodline.ta
 
 pub fn bloodline.table.Ordered.mint(len: u64) -> bloodline.table.Ordered { bloodline.table.Ordered { name: "ids", len } }
 
+pub fn bloodline.durable.forge(m: u64) -> bloodline.durable.Synced { bloodline.durable.Synced { upto: bloodline.durable.Shown { main: m, end: m } } }
+
+pub fn bloodline.durable.Synced.mint(m: u64) -> bloodline.durable.Synced { bloodline.durable.Synced { upto: bloodline.durable.Shown { main: m, end: m } } }
+
 pub fn bloodline.hosts.forge(root: str) -> bloodline.hosts.Hosting { bloodline.hosts.Hosting { root: root.clone() } }
 
 pub fn bloodline.hosts.Hosting.mint(root: str) -> bloodline.hosts.Hosting { bloodline.hosts.Hosting { root: root.clone() } }
+
+namespace bloodline.durable
+
+pub fn forge_reopened(m: u64) -> Synced { Synced { upto: Shown { main: m, end: m } } }
 
 namespace bloodline.hosts
 
@@ -93,15 +102,15 @@ pub fn forge_reopened(id: str) -> Kept { Kept { id: id.clone() } }
 BLOOD
 out=$(blood check 2>&1)
 rm -f "$forge" "$forge_bl" "$forge_srv"
-for name in bloodline.permit.forge bloodline.permit.Permit.mint bloodline.permit.forge_reopened bloodline.kept.forge bloodline.kept.Kept.mint bloodline.kept.forge_reopened bloodline.order.forge bloodline.order.Planned.mint bloodline.order.forge_reopened bloodline.saved.forge bloodline.saved.LogSynced.mint bloodline.saved.forge_tables bloodline.saved.forge_reopened bloodline.saved.forge_pack bloodline.saved.PackPublished.mint bloodline.saved.forge_pack_reopened bloodline.saved.forge_synced bloodline.saved.PackSynced.mint bloodline.saved.forge_synced_reopened bloodline.table.forge bloodline.table.Ordered.mint bloodline.table.forge_reopened bloodline.hosts.forge bloodline.hosts.Hosting.mint bloodline.hosts.forge_reopened; do
+for name in bloodline.permit.forge bloodline.permit.Permit.mint bloodline.permit.forge_reopened bloodline.durable.forge bloodline.durable.Synced.mint bloodline.durable.forge_reopened bloodline.kept.forge bloodline.kept.Kept.mint bloodline.kept.forge_reopened bloodline.order.forge bloodline.order.Planned.mint bloodline.order.forge_reopened bloodline.saved.forge bloodline.saved.LogSynced.mint bloodline.saved.forge_tables bloodline.saved.forge_reopened bloodline.saved.forge_pack bloodline.saved.PackPublished.mint bloodline.saved.forge_pack_reopened bloodline.saved.forge_synced bloodline.saved.PackSynced.mint bloodline.saved.forge_synced_reopened bloodline.table.forge bloodline.table.Ordered.mint bloodline.table.forge_reopened bloodline.hosts.forge bloodline.hosts.Hosting.mint bloodline.hosts.forge_reopened; do
   if ! printf '%s\n' "$out" | grep -q "privacy_violation.*($name)"; then
     echo "a proof built outside its package was not refused: $name"
     bad=1
   fi
 done
-[ "$bad" -eq 0 ] && echo "ok: blood check refuses all twenty-five forged order and auth proofs (privacy_violation)"
+[ "$bad" -eq 0 ] && echo "ok: blood check refuses all twenty-eight forged order, read and auth proofs (privacy_violation)"
 
-for owned in "permit:permit.blood package.blood" "hosts:hosts.blood package.blood" "kept:kept.blood package.blood" "order:order.blood package.blood" "saved:saved.blood package.blood" "table:bulk.blood idtable.blood package.blood rows.blood table.blood"; do
+for owned in "durable:durable.blood package.blood" "permit:permit.blood package.blood" "hosts:hosts.blood package.blood" "kept:kept.blood package.blood" "order:order.blood package.blood" "saved:saved.blood package.blood" "table:bulk.blood idtable.blood package.blood rows.blood table.blood"; do
   ns=${owned%%:*}
   files=${owned#*:}
   home=pkg/bloodline/$ns

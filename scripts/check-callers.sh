@@ -18,7 +18,7 @@ call bloodline.permit.operator ^pkg/bloodline/server/(auth|permit)\.blood$ only 
 call bloodline.permit.any ^pkg/bloodline/server/(auth|permit)\.blood$ only the auth layer mints a bloodline.permit.Permit.
 call bloodline.permit.grant ^pkg/bloodline/server/(auth|permit)\.blood$ only the auth layer mints a bloodline.permit.Permit.
 call bloodline.order.planned ^pkg/bloodline/land\.blood$ only the land planner records a bloodline.order.Planned, at the main position it read.
-call bloodline.saved.sync_log ^pkg/bloodline/(durable|mirror/derive)\.blood$ a LogSynced says the log is on disk through main: only the syncs that read main build one.
+call bloodline.saved.sync_log ^pkg/bloodline/(durable/durable|mirror/derive)\.blood$ a LogSynced says the log is on disk through main: only the syncs that read main build one.
 call bloodline.saved.sync_pack ^pkg/bloodline/unsynced\.blood$ a PackSynced says the pack is on disk through end: only the pack writer, which knows the end, builds one.
 call bloodline.saved.published ^pkg/bloodline/mirror/(reuse|run)\.blood$ a PackPublished says a mirror pack is whole at its path: only the mirror's pack writer builds one.
 call bloodline.saved.publish_pack ^pkg/bloodline/mirror/run\.blood$ a PackPublished says a mirror pack is whole at its path: only the mirror's pack writer builds one.

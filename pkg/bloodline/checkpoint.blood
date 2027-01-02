@@ -117,7 +117,7 @@ priv fn open_drafts(held: bloodline.held.Writable, gen: u64) -> bloodline.table.
 /// is left to save. With no root to save, the tables are ordered only to move the blob table's mark,
 /// once `mark_every` pack bytes ([[MARK_EVERY]] unless the open was given another) lie past it.
 /// Any failure breaks the repository.
-priv fn save_derived(mut s: State, move on_disk: bloodline.saved.LogSynced, upto: Shown, fresh: bool = false) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires upto.main == on_disk.main() && upto.main <= s.index.main_ids.len() {
+priv fn save_derived(mut s: State, move on_disk: bloodline.saved.LogSynced, upto: durable.Shown, fresh: bool = false) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires upto.main == on_disk.main() && upto.main <= s.index.main_ids.len() {
     let saving = s.tree.unsaved() > 0 || fresh
     if !saving && s.named < s.marked + s.mark_every { return bloodline.saved.unused(bloodline.saved.tables_ordered(move on_disk, [])) }
     let whole = s.end == upto.end

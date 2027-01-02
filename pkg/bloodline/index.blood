@@ -139,7 +139,7 @@ pub struct Chain {
 pub fn Index.chain(x: Index, rev: str) -> Chain needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } { x.chain_in(rev, x.whole())? }
 
 /// [[Index.chain]] as `v` sees it: main up to `v.main`, and drafts whose record starts before `v.end`.
-pub fn Index.chain_in(x: Index, rev: str, v: Shown) -> Chain needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+pub fn Index.chain_in(x: Index, rev: str, v: durable.Shown) -> Chain needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
     let drafts: Vec<str> = []
     let at = rev.clone()
     loop {

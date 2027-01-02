@@ -112,7 +112,7 @@ pub struct Landed {
 }
 
 /// Oldest first, as `v` sees them. Landed parents count too, so a repeated land answers the same.
-pub fn Index.landings(x: Index, id: str, v: Shown) -> Vec<Landing> needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
+pub fn Index.landings(x: Index, id: str, v: durable.Shown) -> Vec<Landing> needs { std.sys.Fs } fails { std.sys.IoError, Missing, Broken } {
     let out: Vec<Landing> = []
     for d in x.chain_in(id, v)?.drafts {
         if x.landed_at(d)? is .Some(pos) && pos <= v.main { out.push(Landing { draft: d.clone(), id: x.main_ids.id(pos)? }) }
