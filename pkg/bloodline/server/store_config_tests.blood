@@ -20,9 +20,9 @@ test "a server keeping blobs in S3 still answers an upload and gives the bytes b
         let made = bloodline.s3_call(bucket, http.Method.Put, "/scion-test", "", [])?.status
         assert made == 200 || made == 409
         let bytes = std.bytes.of_str("kept in the bucket")
-        let id = provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } { bloodline.Api.Http.Client { base: "http://local" }.put_blob(bytes, .None)? }
+        let id = provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } { bloodline.Api.Http.Client { base: "http://local" }.put_blob(bytes, .None)? }
         std.sys.Fs.remove("/r/blobs.pack")?
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } { assert bloodline.Api.Http.Client { base: "http://local" }.get_blob(id)? == bytes }
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } { assert bloodline.Api.Http.Client { base: "http://local" }.get_blob(id)? == bytes }
     }
     }
 }

@@ -8,7 +8,7 @@ priv fn land_paths(api: bloodline.Api.Http.Client, paths: [str]) -> str needs { 
 }
 
 test "pages of any size, each asked after the last path of the one before, list every file once in order" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let head = land_paths(api, ["b/1", "a", "b/2", "c", "b/3"])?
         for size in [1u64, 2, 4, 5, 6] {
@@ -27,7 +27,7 @@ test "pages of any size, each asked after the last path of the one before, list 
 }
 
 test "a page keeps to its prefix, starts after any path, and asks for at least one file" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let head = land_paths(api, ["b/1", "a", "b/2", "c", "b/3"])?
         for (prefix, after, limit, want) in [
@@ -43,7 +43,7 @@ test "a page keeps to its prefix, starts after any path, and asks for at least o
 }
 
 test "a listing of more than 1,000 files is refused when no page is asked for, and served in pages of 1,000" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         assert bloodline.LIST_PAGE == 1000
         let head = land_paths(api, ["f$i" for i in 0..bloodline.LIST_PAGE + 1])?

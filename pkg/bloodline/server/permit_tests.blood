@@ -32,10 +32,10 @@ priv fn hand(secret: str, user: str, scopes: Vec<bloodline.Scope>) -> bloodline.
 
 test "over HTTP a token reaches only what its user's roles allow on each repository: other orgs and disabled orgs are refused, a disabled user as unknown (401), and a user's admin token is not the operator's" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+    provide { RepoBase, std.sys.MemFs, std.sys.Clock.Fixed, Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+        provide { Hosted, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), Bare, Gate(t, 1000) } {
             permit_world()?
             for (who, method, path, refused) in [
                 ("bo", http.Method.Get, "/r/acme/web/head", false),
@@ -87,10 +87,10 @@ test "a record names the role its token acts with on the repository it writes, a
 
 test "a repository is made by the operator, an org-wide admin in the org, or a user under the user's own name with a token that may, who then owns it" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+    provide { RepoBase, std.sys.MemFs, std.sys.Clock.Fixed, Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+        provide { Hosted, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), Bare, Gate(t, 1000) } {
             Repos.make(bloodline.RepoName { org: "acme", name: "web" }, .None, bloodline.permit.operator("test"))?
             for u in ["fay", "ada", "bo"] { Repos.enroll(.User { name: u.clone(), display: "" }, .None, "", bloodline.permit.operator("test"))? }
             Repos.enroll(hand("bl_fay", "fay", [bloodline.Scope { org: "fay", role: .Admin }]), .None, "", bloodline.permit.operator("test"))?
@@ -112,10 +112,10 @@ test "a repository is made by the operator, an org-wide admin in the org, or a u
 
 test "over HTTP a role given on a repository does not come back when the repository is deleted and made again" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+    provide { RepoBase, std.sys.MemFs, std.sys.Clock.Fixed, Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+        provide { Hosted, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), Bare, Gate(t, 1000) } {
             let bo = http.TestReq.post("/r/acme/web/land/x").header("authorization", "Bearer bl_bo")
             assert as_token(http.TestReq.post("/repos").json(bloodline.RepoName { org: "acme", name: "web" }), "bl_root").status == 201
             assert as_token(http.TestReq.post("/users").json(bloodline.NewPrincipal { name: "bo" }), "bl_root").status == 201
@@ -145,10 +145,10 @@ test "a permit is granted only when the role meets the need, covers only its own
 
 test "over HTTP a token lists only the repositories, orgs, teams, roles and users it may read, a token scoped to one repository only that one and its org, and the operator everything" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+    provide { RepoBase, std.sys.MemFs, std.sys.Clock.Fixed, Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+        provide { Hosted, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), Bare, Gate(t, 1000) } {
             permit_world()?
             Repos.enroll(hand("bl_cyapi", "cy", [bloodline.Scope { org: "acme", repo: "api", role: .Read }]), .None, "", bloodline.permit.operator("test"))?
             for (who, repos, orgs, users) in [

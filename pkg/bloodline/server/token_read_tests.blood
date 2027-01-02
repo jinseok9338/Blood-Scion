@@ -15,7 +15,7 @@ priv fn withdraw_in_budget(id: str, authorization: Option<str>) -> bloodline.Iss
 
 test "a user issues and withdraws a token of its own without copying a directory of 1,000 more users" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+    provide { RepoBase, std.sys.MemFs, std.sys.Clock.Fixed, Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
         provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t) } {

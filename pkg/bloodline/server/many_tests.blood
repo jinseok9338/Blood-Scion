@@ -10,10 +10,10 @@ priv fn land_over(base: str, text: str) -> str needs { http.Call } fails { http.
 priv fn with_root() -> (bloodline.hosts.RootLock, Vec<bloodline.RepoName>) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } { bloodline.open_root("/s")? }
 
 test "two repositories on one server each keep their own main, under their own prefix" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, Identity.Anyone, Audit.Mem } {
         let (lock, names) = with_root()?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, Repos.On(lock.hosting(), names), Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             assert host.make_repo(bloodline.RepoName { org: "acme", name: "web" }, .None)?.text() == "acme/web"
             assert [n.text() for n in host.repos(.None)?] == ["acme/web", "default/main"]
@@ -28,10 +28,10 @@ test "two repositories on one server each keep their own main, under their own p
 }
 
 test "a repository the server does not keep, or a name that cannot be one, answers 404, and a bad or taken name to make is refused" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, Identity.Anyone, Audit.Mem } {
         let (lock, names) = with_root()?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, Repos.On(lock.hosting(), names), Many("/s"), http.Call.Loopback } {
             for path in ["/r/acme/nope/head", "/r/Acme/web/head", "/r/acme/.x/log"] { assert http.call(.Get, path).status == 404 }
             assert http.call(.Delete, "/repos/acme/nope").status == 404
             assert http.call(.Post, "/repos", "", std.json.encode(bloodline.RepoName { org: "acme", name: "Web" })).status == 400
@@ -42,12 +42,12 @@ test "a repository the server does not keep, or a name that cannot be one, answe
 }
 
 test "a deleted repository answers 404 at once, and its files go when the last request holding it ends" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, Identity.Anyone, Audit.Mem } {
         let (lock, names) = with_root()?
         defer bloodline.hosts.RootLock.release(move lock)
         let web = bloodline.RepoName { org: "acme", name: "web" }
         let dir = bloodline.repo_dir("/s", web)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, Repos.On(lock.hosting(), names), Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = host.make_repo(web, .None)?
             let _ = land_over("http://local/r/acme/web", "1")?

@@ -16,14 +16,14 @@ priv fn held_until_second_release() -> bool needs { std.sys.Fs, std.sys.Random, 
 }
 
 test "a served repository stays open until its last hold is released, then opens again" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         assert held_until_second_release()?
         assert !refused_as_open("/r")?
     }
 }
 
 test "every hold of a served repository sees what another landed" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+    provide { RepoBase, std.sys.MemFs, Identity.Anyone, Audit.Mem } {
         let one = Served.open("/r", bloodline.RepoName.first())?
         defer Served.release(move one)
         let two = one.share()
