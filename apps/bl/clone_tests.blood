@@ -178,7 +178,7 @@ priv layer AsReader(user: str): http.Call needs { http.Call } {
         let path = (req.url.strip_prefix("http://local") ?? req.url).split("?")[0].clone()
         let need = bloodline.server.need_of(req.method, path, "", "")
         let reader = bloodline.Issued { id: "0123456789abcdef", user: user.clone(), expires: 1, scopes: [], made: bloodline.Made { at: 1 } }
-        if !(bloodline.server.decide_issued(reader, need, 0, .Some(bloodline.Role.Read)) is .Allowed { .. }) {
+        if !(bloodline.server.decide_issued(reader, need, 0, .Some(bloodline.Role.Read), "") is .Allowed { .. }) {
             fail http.ClientError.Request { method: req.method, url: req.url.clone(), kind: http.RequestError.Transport { detail: "403 for $path" } }
         }
         http.Call.open(req)?

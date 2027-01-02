@@ -151,7 +151,8 @@ priv fn issued_access(hash: str, need: Need, now: u64) -> Access needs { Roles }
     let .Some(tok) = Roles.issued(hash) else { return Access.Unauthenticated }
     if !Roles.standing(tok.user) { return Access.Unauthenticated }
     let has: Option<bloodline.Role> = if need is Need.Role { org, repo, .. } { Roles.token_role(hash, org, repo, now) } else { .None }
-    decide_issued(tok, need, now, has)
+    let owner = if need is Need.Own { user } { Roles.owner_of(user) } else { "" }
+    decide_issued(tok, need, now, has, owner)
 }
 
 

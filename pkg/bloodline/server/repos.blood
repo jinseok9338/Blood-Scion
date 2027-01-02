@@ -127,18 +127,25 @@ priv fn drop_roles(d: bloodline.Repo, n: bloodline.RepoName, by: Option<bloodlin
 }
 
 /// Whether permit `p` may make directory change `e`: the operator's any; `admin` on the place a
-/// role is given or taken; a token of the user whose token is issued or withdrawn, or who owns
-/// the agent made or whose limits change.
+/// role is given or taken; a token of the user whose token is issued or withdrawn or of that
+/// user's owner when it is an agent, or of who owns the agent made or whose limits change.
 priv fn may_enroll(p: bloodline.permit.Permit, e: bloodline.Enrollment, x: bloodline.Repo) -> bool {
     if p.everywhere() { return true }
     match e {
         bloodline.Enrollment.Grant { org, repo, .. } | bloodline.Enrollment.Revoke { org, repo, .. } => p.covers(4, org, repo),
-        bloodline.Enrollment.Issue { user, .. } | bloodline.Enrollment.Reissue { user, .. } => p.actor() == user,
-        bloodline.Enrollment.Withdraw { id, .. } => x.token(id) is .Some(t) && t.user == p.actor(),
+        bloodline.Enrollment.Issue { user, .. } | bloodline.Enrollment.Reissue { user, .. } => acts_for(p.actor(), user, x),
+        bloodline.Enrollment.Withdraw { id, .. } => x.token(id) is .Some(t) && acts_for(p.actor(), t.user, x),
         bloodline.Enrollment.Agent { owner, .. } => owner == p.actor(),
         bloodline.Enrollment.Limits { name, .. } => x.user(name) is .Some(u) && u.agency is .Some(a) && a.owner == p.actor(),
         _ => false,
     }
+}
+
+/// Whether `actor` is user `user`, or owns agent `user`.
+priv fn acts_for(actor: str, user: str, x: bloodline.Repo) -> bool {
+    if actor == user { return true }
+    let owner = x.owner_of(user)
+    !owner.is_empty() && owner == actor
 }
 
 /// Readies org or user `org` to take a new repository, made by `by`: an org's record is made when
