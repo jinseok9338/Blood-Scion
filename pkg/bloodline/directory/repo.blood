@@ -18,8 +18,33 @@ pub fn Repo.enroll(r: Repo, e: Enrollment, by: Option<Provenance>, key: str) nee
     if name_record(r, Recorded.Enroll { e: e.clone() }, by, key)? is .Some(c) { fail c }
 }
 
+/// Moves what reads see to `shown`, and the directory they read with it.
+priv fn show(mut s: State, shown: durable.Synced) {
+    s.shown = shown
+    s.index.show_directory(s.shown.upto().end)
+}
+
+/// Keeps the directory as it is for reads, before a record a sync has yet to cover folds in.
+pub fn Index.lag(mut x: Index) requires !x.lagging ensures { _ => x.lagging } {
+    x.seen = x.directory.clone()
+    x.lagging = true
+}
+
+/// Moves the directory reads see to log offset `end`: it is the directory itself once every record is before `end`.
+pub fn Index.show_directory(mut x: Index, end: u64) ensures { _ => x.lagging == !x.directory.all_before(end) } {
+    if !x.lagging { return }
+    x.seen.catch_up(x.directory, end)
+    if x.directory.all_before(end) {
+        x.seen = Directory.new(x.key)
+        x.lagging = false
+    }
+}
+
 /// The directory as reads see the log.
-pub fn Repo.directory(r: Repo) -> Directory { r.state.with { mut s => s.index.directory.upto(s.shown.upto().end) } }
+pub fn Index.seen(x: Index) -> view Directory from { x } { if x.lagging { x.seen } else { x.directory } }
+
+/// The directory as reads see the log.
+pub fn Repo.directory(r: Repo) -> Directory { r.state.with { mut s => s.index.seen().to_owned() } }
 
 /// Whether a user named `name` is on record, disabled or not, once its record is written, synced or not.
 pub fn Repo.has_user(r: Repo, name: str) -> bool { r.state.with { mut s => s.index.directory.user(name) is .Some(_) } }
@@ -29,28 +54,13 @@ pub fn Repo.owner_of(r: Repo, name: str) -> str { r.state.with { mut s => if s.i
 
 /// The role user `user` has on repository `org/repo` as reads see the log ([[Directory.role]]),
 /// read in place: no copy of the directory.
-pub fn Repo.role(r: Repo, user: str, org: str, repo: str) -> Option<Role> requires bloodline.hosts.is_part(org) && (repo.is_empty() || bloodline.hosts.is_part(repo)) {
-    r.state.with { mut s =>
-        let end = s.shown.upto().end
-        if s.index.directory.all_before(end) { s.index.directory.role(user, org, repo) } else { s.index.directory.upto(end).role(user, org, repo) }
-    }
-}
+pub fn Repo.role(r: Repo, user: str, org: str, repo: str) -> Option<Role> requires bloodline.hosts.is_part(org) && (repo.is_empty() || bloodline.hosts.is_part(repo)) { r.state.with { mut s => s.index.seen().role(user, org, repo) } }
 
 /// The token whose secret hashes to `hash` as reads see the log, read in place.
-pub fn Repo.issued(r: Repo, hash: str) -> Option<Issued> {
-    r.state.with { mut s =>
-        let end = s.shown.upto().end
-        if s.index.directory.all_before(end) { s.index.directory.token_by_hash(hash) } else { s.index.directory.upto(end).token_by_hash(hash) }
-    }
-}
+pub fn Repo.issued(r: Repo, hash: str) -> Option<Issued> { r.state.with { mut s => s.index.seen().token_by_hash(hash) } }
 
 /// What the token whose secret hashes to `hash` may do on `org/repo` at `now` as reads see the log ([[Directory.token_role]]), read in place.
-pub fn Repo.token_role(r: Repo, hash: str, org: str, repo: str, now: u64) -> Option<Role> requires bloodline.hosts.is_part(org) && (repo.is_empty() || bloodline.hosts.is_part(repo)) {
-    r.state.with { mut s =>
-        let end = s.shown.upto().end
-        if s.index.directory.all_before(end) { s.index.directory.token_role(hash, org, repo, now) } else { s.index.directory.upto(end).token_role(hash, org, repo, now) }
-    }
-}
+pub fn Repo.token_role(r: Repo, hash: str, org: str, repo: str, now: u64) -> Option<Role> requires bloodline.hosts.is_part(org) && (repo.is_empty() || bloodline.hosts.is_part(repo)) { r.state.with { mut s => s.index.seen().token_role(hash, org, repo, now) } }
 
 /// The log offset of the newest record that made `e`, which [[Directory.holds]], or 0 when none
 /// did: a member who never joined has left already.

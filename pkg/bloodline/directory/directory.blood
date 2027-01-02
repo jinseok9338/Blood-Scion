@@ -114,17 +114,21 @@ pub fn Directory.new(key: std.crypto.SipKey) -> Directory {
 /// Offsets of the records folded in, oldest first: what a restart point keeps so a restart reads them again.
 pub fn Directory.records(x: Directory) -> Vec<u64> { [d.at for d in x.done] }
 
-/// The directory as a read that sees the log before offset `end` finds it: `x` itself when every
-/// record folded in is before `end`, the common case, else the records before it folded again.
+/// The directory as a read that sees the log before offset `end` finds it: the records of `x`
+/// before `end`, folded again.
 pub fn Directory.upto(x: Directory, end: u64) -> Directory {
-    if x.all_before(end) { return x.clone() }
-    // shortcut: a read while a directory record is being synced folds the records again, O(records); keep the synced fold apart if writes of the directory grow frequent.
     let out = Directory.new(x.key)
-    for d in x.done {
-        if d.at >= end { break }
-        let _ = out.again(d)
-    }
+    out.catch_up(x, end)
     out
+}
+
+/// Folds into `seen`, which holds the first records of `live`, the records of `live` after them
+/// and before log offset `end`, so `seen` is `live` as a read that sees the log before `end` finds
+/// it. Costs the records folded in, not the ones `seen` holds.
+pub fn Directory.catch_up(mut seen: Directory, live: Directory, end: u64) requires seen.done.len() <= live.done.len() ensures { _ => seen.done.len() <= live.done.len() && seen.all_before(end) && (seen.done.len() == live.done.len() || live.done[seen.done.len()].at >= end) } {
+    while seen.done.len() < live.done.len() && live.done[seen.done.len()].at < end {
+        let _ = seen.again(live.done[seen.done.len()])
+    }
 }
 
 /// Folds `d` in again, in the order it was folded first, so it is taken again: a refusal is a bug.
