@@ -92,9 +92,7 @@ pub fn create_repo(h: bloodline.hosts.Hosting, n: RepoName) needs { std.sys.Fs, 
     if std.sys.Fs.exists(repo_dir(h.root(), n))? { fail NameConflict { kind: .RepoExists, name: n.text() } }
     let dir = std.path.join(std.path.join(std.path.join(h.root(), bloodline.hosts.STAGING), n.org), n.name)
     init_repo(dir)?
-    let made = ""
-    std.enc.push_hex(mut made, std.sys.Random.bytes(16)?, 16)
-    std.sys.Fs.write_durable(std.path.join(dir, STORE_KEY_FILE), std.bytes.of_str("${n.text()}/$made"), std.os.SyncMode.Stable)?
+    std.sys.Fs.write_durable(std.path.join(dir, STORE_KEY_FILE), std.bytes.of_str("${n.text()}/${random_hex(16)?}"), std.os.SyncMode.Stable)?
     h.publish(n.org, n.name)?
 }
 

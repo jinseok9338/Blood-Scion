@@ -95,11 +95,4 @@ pub fn Oid.from_raw(b: [u8]) -> Oid requires b.len() == 20 {
 pub fn Oid.push_raw(o: Oid, mut out: std.bytes.Bytes) { out.push_bytes(o.raw) }
 
 /// Whether `s` is 40 lowercase hex digits, as [[Oid.hex]] writes them.
-pub fn is_hex(s: str) -> bool {
-    if s.len() != 40 { return false }
-    for i in 0..40u64 {
-        let c = s.byte(i)
-        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
-    }
-    true
-}
+pub fn is_hex(s: str) -> bool { bloodline.is_git_sha(s) }

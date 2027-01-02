@@ -156,3 +156,15 @@ test "is_unknown holds for the three kinds a write may be on disk or not, and fo
     ]
     for (k, want) in cases { assert is_unknown(k) == want }
 }
+
+test "random_hex gives two lowercase hex digits a byte, so 16 bytes make an upload id, and is_hex is is_git_sha" {
+    provide { std.sys.Random.Fixed } {
+        for n in [0u64, 1, 16, 20] {
+            let h = random_hex(n)?
+            assert h.len() == 2 * n && is_lower_hex(h)
+        }
+        assert is_upload_id(random_hex(16)?)
+    }
+    let sha = std.text.repeat("0a", 20)
+    for s in [sha.clone(), std.text.repeat("0A", 20), "${sha}0", std.text.repeat("0", 39), ""] { assert bloodline.git.is_hex(s) == is_git_sha(s) }
+}
