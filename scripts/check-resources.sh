@@ -14,14 +14,13 @@ cleanup() { [ -n "$pid" ] && kill "$pid" 2>/dev/null; rm -rf "$tmp"; }
 trap cleanup EXIT
 
 cd "$root"
-blood build bloodline_server.main --release -o "$tmp/bloodline-server" >/dev/null
-blood build bl.main --release -o "$tmp/bl" >/dev/null
+. scripts/lib/server.sh
+build_binaries "$root" "$tmp"
 
 serve() {
   "$tmp/bloodline-server" "$tmp/root" "$port" 2>"$tmp/server.err" &
   pid=$!
-  for _ in $(seq 1 200); do curl -s -o /dev/null "http://127.0.0.1:$port/health" && return; sleep 0.05; done
-  echo "server did not start"; cat "$tmp/server.err"; exit 1
+  wait_health "http://127.0.0.1:$port/health" "$tmp/server.err" || { echo "server did not start"; exit 1; }
 }
 mem() { if [ -r "/proc/$pid/status" ]; then awk -v k="$1:" '$1 == k { print $2 }' "/proc/$pid/status"; else echo 0; fi }
 stop() { kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""; }

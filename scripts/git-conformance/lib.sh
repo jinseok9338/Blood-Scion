@@ -1,5 +1,6 @@
 # Helpers of scripts/check-git-conformance.sh. Each case runs in its own folder, with its own
 # repository and server.
+. "$root/scripts/lib/server.sh"
 port=${BLOODLINE_CONFORMANCE_PORT:-18990}
 url="http://127.0.0.1:$port/r/default/main"
 # The first repository of the server's root ./srv, where bl export reads it.
@@ -15,7 +16,7 @@ fail() { echo "$*" >&2; exit 1; }
 setup() {
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
-  (cd "$root" && blood build bloodline_server.main --release -o "$tmp/bloodline-server" >/dev/null && blood build bl.main --release -o "$tmp/bl" >/dev/null)
+  build_binaries "$root" "$tmp"
   bl="$tmp/bl"
   export HOME="$tmp/home" GIT_CONFIG_NOSYSTEM=1 LC_ALL=C
   export GIT_AUTHOR_NAME=Ann GIT_AUTHOR_EMAIL=ann@example.com GIT_AUTHOR_DATE='1700000000 +0000'
@@ -33,8 +34,7 @@ serve() {
   else "$tmp/bloodline-server" "$PWD/srv" "$port" 2>>server.err &
   fi
   pid=$!
-  for _ in $(seq 1 200); do curl -s -o /dev/null "$url/health" && return; sleep 0.05; done
-  cat server.err; fail "the server did not start"
+  wait_health "$url/health" server.err || fail "the server did not start"
 }
 halt() { if [ -n "$pid" ]; then kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""; fi; }
 
