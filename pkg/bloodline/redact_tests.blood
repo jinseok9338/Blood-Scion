@@ -66,7 +66,7 @@ priv fn redacted_is_gone() needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStor
 }
 
 test "a redacted blob is gone after a reopen, from the pack and from a blob store that still keeps it" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { redacted_is_gone()? }
+    provide { RepoBase, std.sys.MemFs } { redacted_is_gone()? }
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.Mem, LogStore.None } { redacted_is_gone()? }
 }
 
@@ -91,7 +91,7 @@ priv fn heads_of(id: str) -> Vec<(str, bool, u64)> needs { std.sys.Fs } fails { 
 }
 
 test "a repack, even one dropping every blob nothing names, keeps a redacted blob as its tombstone alone, with its generation, and every other blob reads" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let (ids, loose) = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)

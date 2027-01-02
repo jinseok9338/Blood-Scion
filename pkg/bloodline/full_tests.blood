@@ -1,7 +1,7 @@
 namespace bloodline
 
 test "a repository whose disk filled up refuses writes, saying to free space and restart, and keeps answering reads" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
         std.sys.Fs.make_dir_all("/r")?
         let r = Repo.open_with("/r", 1)?
         defer Repo.close(move r)

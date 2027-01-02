@@ -32,7 +32,7 @@ test "a landing whose log sync or derived save fails leaves every later write re
     let past = false
     while !past {
         k += 1
-        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
             std.sys.Fs.make_dir_all("/r")?
             let r = Repo.open_with("/r", 1)?
             defer Repo.close(move r)
@@ -51,7 +51,7 @@ test "a landing whose log sync or derived save fails leaves every later write re
 }
 
 test "a landed change is readable on main" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let d = edit(r, "", "src/a.txt", "one")?
@@ -62,7 +62,7 @@ test "a landed change is readable on main" {
 }
 
 test "changes to different files land without a rebase by the client" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let a = edit(r, "", "a", "A")?
@@ -85,7 +85,7 @@ priv fn refusal(r: Repo, id: str) -> str needs { std.sys.Fs, LogStore } fails { 
 }
 
 test "a second edit of the same file from the same base is a conflict and changes nothing" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let a = edit(r, "", "f", "A")?
@@ -98,7 +98,7 @@ test "a second edit of the same file from the same base is a conflict and change
 }
 
 test "landing the same draft twice returns the first result" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let a = edit(r, "", "f", "A")?
@@ -109,7 +109,7 @@ test "landing the same draft twice returns the first result" {
 }
 
 test "a stack lands in order and a later child still sees foreign edits as conflicts" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let base = r.land(edit(r, "", "f", "0")?)?
@@ -125,7 +125,7 @@ test "a stack lands in order and a later child still sees foreign edits as confl
 }
 
 test "a path cannot be both a file and a directory" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let file = edit(r, "", "x", "file")?
@@ -140,7 +140,7 @@ test "a path cannot be both a file and a directory" {
 }
 
 test "old revisions, drafts and deletions read correctly" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let v1 = r.land(edit(r, "", "f", "1")?)?
@@ -160,7 +160,7 @@ test "old revisions, drafts and deletions read correctly" {
 }
 
 test "unsafe paths and unknown blobs are refused" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let blob = put_text(r, "x")?
@@ -182,7 +182,7 @@ test "unsafe paths and unknown blobs are refused" {
 }
 
 test "reopening rebuilds the same main from the log, dropping a torn tail" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let head = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -233,7 +233,7 @@ priv fn edits(r: Repo, parent: str, changes: Vec<(str, str)>) -> str needs { Squ
 }
 
 test "paths that differ only in case conflict, for files and for directories" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let base = r.land(edits(r, "", [("readme.md", "x"), ("src/a", "a")])?)?
@@ -249,7 +249,7 @@ test "paths that differ only in case conflict, for files and for directories" {
 }
 
 test "a case-only rename lands, and a name freed by deletion can be reused in another case" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let base = r.land(edits(r, "", [("A.txt", "1"), ("gone", "1")])?)?
@@ -262,7 +262,7 @@ test "a case-only rename lands, and a name freed by deletion can be reused in an
 }
 
 test "a directory becomes a file of the same name in one changeset" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let base = r.land(edits(r, "", [("d/x", "1")])?)?
@@ -277,7 +277,7 @@ test "after a failed blob write health answers Broken, though nothing is left to
     let past = false
     while !past {
         k += 1
-        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
             std.sys.Fs.make_dir_all("/r")?
             let r = Repo.open("/r")?
             defer Repo.close(move r)

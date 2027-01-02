@@ -79,7 +79,7 @@ priv fn run_client(r: Repo, clock: std.sync.Atomic<u64>, landed: std.sync.Atomic
 }
 
 test "landings and head reads on four threads could have run one at a time" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let clock = std.sync.Atomic.new<u64>(1)

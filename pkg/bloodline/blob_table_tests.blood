@@ -25,7 +25,7 @@ priv fn joined(parts: [Vec<u8>]) -> Vec<u8> {
 
 test "a reopen reads the pack only past the blob table's mark, so a header spoiled before it loses nothing" {
     for after in ["", "after the mark"] {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let ids = {
             let r = Repo.open_with("/r", ROOT_EVERY, 0)?
             defer Repo.close(move r)
@@ -84,7 +84,7 @@ test "a pack or mark that no longer agree are read again from the pack's start" 
 }
 
 test "a repack spoils the blob table's mark before it replaces the pack" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let ids = {
             let r = Repo.open_with("/r", ROOT_EVERY, 0)?
             defer Repo.close(move r)
@@ -173,7 +173,7 @@ test "ordering the tables that fails at any disk operation breaks the repository
     let past = false
     while !past {
         k += 1
-        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
             std.sys.Fs.make_dir_all("/r")?
             let r = Repo.open_with("/r", 1)?
             defer Repo.close(move r)
@@ -201,7 +201,7 @@ test "ordering the tables that fails at any disk operation breaks the repository
 
 test "a write's sync moves the blob table's mark once mark_every pack bytes lie past it, not before" {
     for (more, moved) in [(0u64, true), (1, false)] {
-        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        provide { RepoBase, std.sys.MemFs } {
             {
                 let r = Repo.open_with("/r", ROOT_EVERY, 1 << 30)?
                 defer Repo.close(move r)

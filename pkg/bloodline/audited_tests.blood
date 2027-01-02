@@ -1,7 +1,7 @@
 namespace bloodline
 
 test "the trail reads a log's records from an offset in pages, each once, and says what each did, by whom and when" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let ada = Provenance { actor: "ada", token_id: "t1", role: "land", time: .Some(100) }
         let bot = Provenance { actor: "bot", on_behalf_of: "ada", token_id: "t2", role: "submit", time: .Some(200) }
         let r = Repo.open("/r")?
@@ -24,7 +24,7 @@ test "the trail reads a log's records from an offset in pages, each once, and sa
 }
 
 test "a page of the trail stops at the record that brings it to a mebibyte, and the next page goes on from there" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let blob = r.put_blob(std.bytes.of_str("1"), "")?

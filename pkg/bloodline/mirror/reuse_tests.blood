@@ -60,7 +60,7 @@ test "random stored packs answer any fetch with parts that cover it, each stored
 }
 
 test "an export's published packs are listed with the positions they hold, and their entries read in steps are the pack's" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?
@@ -90,7 +90,7 @@ test "an export's published packs are listed with the positions they hold, and t
 }
 
 test "an export names its head as the end of disjoint packs, and a missing, foreign or damaged name counts only the first pack" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?
@@ -113,7 +113,7 @@ test "an export names its head as the end of disjoint packs, and a missing, fore
 }
 
 test "an index overlaps the packs that hold one of its objects, and never none" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?

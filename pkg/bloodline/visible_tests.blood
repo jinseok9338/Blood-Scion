@@ -37,7 +37,7 @@ test "a landing is not seen by reads until its sync is done" {
     defer std.sync.Shared.release(move entered)
     let release = std.sync.Shared.new(std.sync.Barrier.new(2))
     defer std.sync.Shared.release(move release)
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.tasks.Tasks = std.tasks.PoolTasks, SyncGate(armed, entered, release), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.tasks.Tasks = std.tasks.PoolTasks, SyncGate(armed, entered, release), std.sys.SimFs } {
         std.sys.Fs.make_dir_all("/r")?
         let r = Repo.open_with("/r", 1)?
         defer Repo.close(move r)

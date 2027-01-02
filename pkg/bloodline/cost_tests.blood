@@ -33,7 +33,7 @@ priv fn land_window(r: Repo, from: u64, n: u64) -> (u64, u64) needs { Squeeze, s
 }
 
 test "a landing allocates and writes at most a stated amount, and no more as main grows" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let _ = land_window(r, 0, 512)?
@@ -53,7 +53,7 @@ priv fn fill(n: u64) needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, Log
 }
 
 test "reopening allocates at most a stated amount per main position" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         fill(OPEN_POSITIONS)?
         let heap = std.perf.heap_bytes()
         let again = Repo.open("/r")?

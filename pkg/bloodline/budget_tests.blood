@@ -19,7 +19,7 @@ priv fn page_in_budget(r: Repo) -> Vec<File> needs { std.sys.Fs } fails { std.sy
 }
 
 test "a blob put, a landing and a page of 100 files stay within their allocation budgets after 300 landings" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         for i in 0..300u64 { let _ = r.land(edit(r, "", "f$i", "x")?)? }

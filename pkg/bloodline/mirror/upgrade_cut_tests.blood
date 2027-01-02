@@ -69,7 +69,7 @@ priv layer UpgradeSweep(want: Vec<str>): std.sim.CutSweepTarget needs { Squeeze,
 @tag("slow")
 @tag("slow-2")
 test "a power cut at any disk operation while a mirror an older version wrote is derived again, with directories that return to older trees and repeat others, leaves a mirror that derives the same commits and reads every tree through its places" {
-    let want = provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    let want = provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         land_nested(r)?
@@ -80,7 +80,7 @@ test "a power cut at any disk operation while a mirror an older version wrote is
         mirrored(m)?
     }
     assert want.len() == 4
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, UpgradeSweep(want) } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs, UpgradeSweep(want) } {
         let s = std.sim.sim_fs_cut_sweep()?
         assert s.edges > 10
         assert s.passed()

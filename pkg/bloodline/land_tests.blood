@@ -1,5 +1,9 @@
 namespace bloodline
 
+/// The layers a repository test runs on beside its disk: live threads, the compression lane, fixed
+/// randomness and no remote blob or log store.
+priv bundle RepoBase = { std.sys.Threads.Live, Squeeze.Lane, std.sys.Random.Fixed, BlobStore.None, LogStore.None }
+
 /// What planning the landing of `id` against main as it is now answers: "planned", or the kind of `Invalid`.
 priv fn plan_answer(r: Repo, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Broken, Missing, Conflict } {
     r.state.with { mut s =>
@@ -14,7 +18,7 @@ priv fn plan_answer(r: Repo, id: str) -> str needs { std.sys.Fs } fails { std.sy
 }
 
 test "landing a draft already landed, or a revision of main that is no draft, is refused as not a draft" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let d = edit(r, "", "f", "1")?

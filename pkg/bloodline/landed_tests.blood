@@ -42,7 +42,7 @@ test "a draft written on a name no commit takes is a corrupt log once it lands" 
 }
 
 test "a landed draft leaves memory for the landed table, and only drafts not landed stay" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let a = edit(r, "", "a", "1")?
@@ -56,7 +56,7 @@ test "a landed draft leaves memory for the landed table, and only drafts not lan
 }
 
 test "a landing cut off the log is forgotten at reopen, and the draft lands again" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let (d, before) = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)

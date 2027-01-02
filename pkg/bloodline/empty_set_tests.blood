@@ -10,7 +10,7 @@ test "only a changeset imported from git may change nothing" {
 }
 
 test "imported changesets that change nothing take main positions, fill whole roots, and leave main's files as they were after a restart" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         {
             let r = Repo.open_with("/r", 2)?
             defer Repo.close(move r)

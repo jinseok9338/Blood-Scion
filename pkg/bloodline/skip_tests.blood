@@ -16,7 +16,7 @@ priv fn put_versions(r: Repo, mut ids: Vec<str>, from: u64, to: u64) needs { Squ
 }
 
 test "the pack a restart interrupts is byte for byte the pack written without one" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let ids: Vec<str> = []
         {
             let r = Repo.open("/a")?
@@ -40,7 +40,7 @@ test "the pack a restart interrupts is byte for byte the pack written without on
 }
 
 test "a thousand versions of one file each read back through at most log2 deltas" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let ids: Vec<str> = []

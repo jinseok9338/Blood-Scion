@@ -54,7 +54,7 @@ test "a signed time is taken only before 1970 and with time left 0" {
 }
 
 test "a commit from before 1970 mirrors with the negative seconds git writes, and reads back in the log after a restart" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let committer = Committer { name: "Bob <bob@example.com>", time: 0, tz: "-0000", signed_time: .Some(-100) }
         {
             let r = Repo.open("/r")?

@@ -25,7 +25,7 @@ priv fn mirror_in_budget(r: Repo, mut m: GitMirror) needs { std.sys.Fs, BlobStor
 }
 
 test "mirroring a position allocates at most a stated amount, and no more as main grows once its paths exist" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?

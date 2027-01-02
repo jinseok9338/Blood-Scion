@@ -17,7 +17,7 @@ priv fn pruned(now: u64, days: u64) -> Repacked needs { std.sys.Fs, std.sys.Rand
 }
 
 test "a repack drops a blob nothing names only once a repack found it so 7 days before, and keeps every version main held and every draft's blob" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let (kept, drafted, loose) = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -44,7 +44,7 @@ test "a repack drops a blob nothing names only once a repack found it so 7 days 
 }
 
 test "a repack keeping blobs nothing names 0 days drops them at once, and one with no prune drops none and notes none" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let (kept, loose) = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -117,7 +117,7 @@ priv fn prune_run(picks: [u64]) -> bool
 }
 
 test "random puts, landings, deletions, drafts, reopens and prunes never drop a blob main or a draft names, and drop each other blob a week after a prune found it" (seed: u64, mut t: std.Tape) {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         assert prune_run([t.pick(6) for _ in 0..32])?
     }
 }
@@ -173,7 +173,7 @@ priv fn named_survive() -> bool needs { std.sys.Fs, std.sys.Random, BlobStore, L
 @tag("slow")
 @tag("slow-4")
 test "a power cut at any disk operation of a pruning repack keeps every blob main or a draft names, and the loose one gone or noted as first found" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, PruneCut } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs, PruneCut } {
         let s = std.sim.sim_fs_cut_sweep()?
         dbg(s.edges)
         dbg(s.first_bad())

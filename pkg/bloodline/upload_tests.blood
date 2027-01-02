@@ -3,7 +3,7 @@ namespace bloodline
 priv fn pattern(len: u64) -> Vec<u8> { [(i % 251).to_u8() for i in 0..len] }
 
 test "parts sent in order make the same blob one PUT would, and the upload is gone after" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let bytes = pattern(2 * UPLOAD_PART + 5)
@@ -23,7 +23,7 @@ test "parts sent in order make the same blob one PUT would, and the upload is go
 }
 
 test "an empty upload stores the empty blob" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let id = r.start_upload()?
@@ -45,7 +45,7 @@ test "a part that does not start where the upload ends is refused and leaves the
 }
 
 test "unknown and malformed upload ids are missing" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         for id in [std.text.repeat("a", 32), "../log", "", std.text.repeat("A", 32)] {

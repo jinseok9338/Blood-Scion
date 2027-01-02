@@ -39,7 +39,7 @@ test "after a power cut that keeps or drops its record, a tag, pointer move or d
     let unknown: u64 = 0
     for k in 1..160 {
         for kept in [true, false] {
-            provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
                 let (i, answer) = first_failed_name(k)?
                 std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
                 let log = std.sys.Fs.read("/r/log")?
@@ -85,7 +85,7 @@ test "a pointer move answered unknown, sent again with its key after someone els
     let unknown: u64 = 0
     for k in 1..160 {
         for kept in [true, false] {
-            provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+            provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
                 let answer = lost_move(k)?
                 std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
                 let log = std.sys.Fs.read("/r/log")?

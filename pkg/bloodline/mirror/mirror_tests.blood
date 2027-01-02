@@ -33,7 +33,7 @@ priv fn mirrored(m: GitMirror) -> Vec<str> needs { std.sys.Fs } fails { std.sys.
 }
 
 test "every main position gets the commit git prints for the same history, and each commit leads back to its position" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         land_steps(r)?
@@ -49,7 +49,7 @@ test "every main position gets the commit git prints for the same history, and e
 }
 
 test "the mirror derives nothing past what reads see of main" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         land_steps(r)?
@@ -64,7 +64,7 @@ test "the mirror derives nothing past what reads see of main" {
 }
 
 test "a reopen resumes from the newest checkpoint, and a rebuild from the log gives the same commits" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         land_steps(r)?
@@ -85,7 +85,7 @@ test "a reopen resumes from the newest checkpoint, and a rebuild from the log gi
 }
 
 test "a checkpoint orders the id table only once the records are the lag past its mark, and an open names the records after the mark again, or all of them when the table is lost" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         land_steps(r)?
@@ -108,7 +108,7 @@ test "a checkpoint orders the id table only once the records are the lag past it
 }
 
 test "a mirror whose object file does not hold the commits the position table names, where the id table lacks them, starts over" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         land_steps(r)?
@@ -133,7 +133,7 @@ test "a mirror whose object file does not hold the commits the position table na
 }
 
 test "a damaged checkpoint falls back to the other slot, and one that main does not back starts the mirror over" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         land_steps(r)?
@@ -159,7 +159,7 @@ test "a damaged checkpoint falls back to the other slot, and one that main does 
 }
 
 test "a deletion and a redacted blob put no entry, a gitlink puts its commit, and a symlink keeps its kind" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let secret = {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
@@ -178,7 +178,7 @@ test "a deletion and a redacted blob put no entry, a gitlink puts its commit, an
 }
 
 test "a mirror brought toward main a few positions at a time derives at most that many each time and says when it holds all of main" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         land_steps(r)?

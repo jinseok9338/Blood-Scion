@@ -85,7 +85,7 @@ test "every main position keeps exactly one commit, its own, after every act fro
             let acts = trace.clone()
             acts.push(a)
             for lag in [1u64, GIT_TABLE_LAG] {
-                provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { mirror_follows(acts, lag)? }
+                provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } { mirror_follows(acts, lag)? }
             }
         }
     }
@@ -94,7 +94,7 @@ test "every main position keeps exactly one commit, its own, after every act fro
 test "long random runs of landings, reopens, power cuts, rebuilds, lost id tables and older object files keep every position's one commit" (seed: u64, mut t: std.Tape) {
     let (acts, s) = model_walk(MirrorModel {}, MirrorState { main: 0, agrees: true }, 16, mut t)
     let lag = if t.pick(2) == 0 { 1 } else { GIT_TABLE_LAG }
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { mirror_follows(acts, lag)? }
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } { mirror_follows(acts, lag)? }
 }
 
 /// Writes version `v` into the head of the object file, as a mirror of that version left it.
