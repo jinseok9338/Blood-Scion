@@ -92,3 +92,18 @@ test "the format file a check wrote is still there after a power cut right after
         }
     }
 }
+
+test "check_format_line takes formats 1 to NEWEST_FORMAT and refuses any other line with what it found, and format_of reads any line" {
+    for n in 1u64..NEWEST_FORMAT + 1 {
+        assert check_format_line(std.bytes.of_str(format_line(n)))? == n && format_of(std.bytes.of_str(format_line(n))) == n
+    }
+    let newer = format_line(NEWEST_FORMAT + 1)
+    let cases: Vec<(Vec<u8>, str, u64)> = [
+        (std.bytes.of_str(newer), newer.trim(), NEWEST_FORMAT + 1), (std.bytes.of_str(format_line(0)), format_line(0).trim(), 0),
+        (std.bytes.of_str("scion repository format x"), "scion repository format x", 0), ([], "", 0), ([0xffu8, 0xfe], "", 0),
+    ]
+    for (b, found, of) in cases {
+        let got = try { let _ = check_format_line(b)?; "taken" } catch { Unsupported { found: f, supported } => if supported == NEWEST_FORMAT { f } else { "wrong supported" } }
+        assert got == found && format_of(b) == of
+    }
+}

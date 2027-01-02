@@ -84,9 +84,7 @@ priv fn pg_check_format(mut c: pg.Conn, repo: str) needs { std.sys.Net, std.sys.
     let _ = pg_exec(mut c, "INSERT INTO scion_log (repo, pos, body) VALUES ($$1, $$2::bigint, $$3) ON CONFLICT DO NOTHING", [pg.Param.text(repo), pg.Param.text("-$FORMAT"), pg.Param.text(format_line(FORMAT))])?
     let rows = pg_query(mut c, "SELECT body FROM scion_log WHERE repo = $$1 AND pos < 0 ORDER BY pos LIMIT 1", [pg.Param.text(repo)])?
     let cell: Option<Vec<u8>> = if rows.len() == 1 { rows[0][0].clone() } else { .None }
-    let text = std.bytes.to_str(cell ?? []) ?? ""
-    let found = parse_format(text)
-    if found == 0 || found > NEWEST_FORMAT { fail Unsupported { found: text.trim(), supported: NEWEST_FORMAT } }
+    let _ = check_format_line(cell ?? [])?
 }
 
 /// How long one statement may run before PostgreSQL cancels it, so a lock held elsewhere cannot

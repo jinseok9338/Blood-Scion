@@ -31,9 +31,7 @@ pub fn Locked.check_format(move l: Locked) -> Writable needs { std.sys.Fs } fail
     let Locked { dir } = move l
     let path = std.path.join(dir, bloodline.FORMAT_FILE)
     if std.sys.Fs.exists(path)? {
-        let text = std.bytes.to_str(std.sys.Fs.read(path)?) ?? ""
-        let found = bloodline.parse_format(text)
-        if found == 0 || found > bloodline.NEWEST_FORMAT { fail bloodline.Unsupported { found: text.trim(), supported: bloodline.NEWEST_FORMAT } }
+        let _ = bloodline.check_format_line(std.sys.Fs.read(path)?)?
         return Writable { dir }
     }
     write_format(dir, bloodline.FORMAT)?
@@ -45,8 +43,7 @@ pub fn Locked.check_format(move l: Locked) -> Writable needs { std.sys.Fs } fail
 /// would have met the record as a corrupt log. A repository in `n` or newer is left as it is.
 /// Once this returns the raised format is on disk, whatever power cut follows.
 pub fn Writable.require_format(w: Writable, n: u64) needs { std.sys.Fs } fails { std.sys.IoError } requires n >= bloodline.FORMAT && n <= bloodline.NEWEST_FORMAT {
-    let text = std.bytes.to_str(std.sys.Fs.read(std.path.join(w.dir, bloodline.FORMAT_FILE))?) ?? ""
-    if bloodline.parse_format(text) < n { write_format(w.dir, n)? }
+    if bloodline.format_of(std.sys.Fs.read(std.path.join(w.dir, bloodline.FORMAT_FILE))?) < n { write_format(w.dir, n)? }
 }
 
 /// Writes [[bloodline.FORMAT_FILE]] of the repository in `dir` as format `n`, synced beside its
