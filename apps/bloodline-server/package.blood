@@ -2,7 +2,6 @@ Package {
     name: "bloodline-server"
     entry: "bloodline_server.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
-    ffi: Ffi { symbols: ["bloodline_cap_arenas"], common: Link { c_sources: ["c/arenas.c"] } }
     deps: [
         Dep { name: "bloodline", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "bloodline.held", caps: [.Fs] }

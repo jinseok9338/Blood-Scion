@@ -1,0 +1,38 @@
+/// Starting a server from the environment, for both executables that serve: `bloodline-server`
+/// and `bl serve`, with the same settings and the same words for what stops a start.
+namespace bloodline.server
+
+/// glibc gives each thread that allocates its own malloc arena, and an arena keeps the most it
+/// ever held, so the reactor, the compression lane and every write worker would each keep their
+/// own peak. Capped at one before any thread starts, they share the main arena, which the trim
+/// after each request hands back. Off glibc it does nothing.
+pub extern service Malloc {
+    fn cap_arenas(n: i32) -> i32 = "bloodline_cap_arenas"
+}
+
+/// Serves the root `dir` on `port` ([[serve]]) with the stores and access the environment sets
+/// ([[with_secret_files]], [[s3_from_env]], [[pg_from_env]], [[access_from_env]]).
+pub fn serve_env(dir: str, port: u16)
+    needs { Rlimit, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, http.Client }
+    fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded, TooFewFiles, BadConfig, BadTokens, Insecure }
+{
+    let vars = with_secret_files(std.sys.Env.vars())?
+    serve(dir, port, s3_from_env(vars)?, pg_from_env(vars)?, access_from_env(vars)?)?
+}
+
+/// Why a start stopped on a tokens file line that is not one.
+pub fn BadTokens.why(e: BadTokens) -> str { "BLOODLINE_TOKENS_FILE line ${e.line} is not `<sha256 hex> operator <name> <expires, unix seconds>`" }
+
+/// Why a start stopped on a setting that would be unsafe.
+pub fn Insecure.why(e: Insecure) -> str { "${e.setting} ${e.why}" }
+
+/// Why a start stopped on settings that are missing.
+pub fn BadConfig.why(e: BadConfig) -> str { "the configuration needs ${std.text.join(e.missing, ", ")}" }
+
+/// Why a start stopped on more worker threads than the machine allows.
+pub fn workers_why(requested: u64, limit: u64) -> str { "$requested worker threads asked, this machine allows $limit" }
+
+/// Why a start stopped on a repository that cannot be trusted yet, with `detail` for the operator.
+pub fn broken_why(kind: bloodline.Broken.Kind, at: u64, detail: str) -> str {
+    "${bloodline.Broken { kind, at }.problem().why}${if detail.is_empty() { "" } else { ": $detail" }}"
+}
