@@ -9,6 +9,7 @@
 # Usage: scripts/check-model-counts.sh [BASE]
 set -u
 cd "$(dirname "$0")/.."
+. scripts/lib/pr-body.sh
 bad=0
 low=$(grep -rnE '(states_len|generated_edges)\(\) *>' pkg apps --include='*_tests.blood')
 if [ -n "$low" ]; then
@@ -33,7 +34,7 @@ for f in $(grep -rlE '\.explore\(' pkg apps --include='*_tests.blood'); do
 done
 if [ $# -ge 1 ]; then
   changed=$(git diff -U0 "$1" -- 'pkg/*_tests.blood' 'apps/*_tests.blood' | grep -E '^[-+][^-+].*(states_len|generated_edges)\(\) *==')
-  reason=$(printf '%s\n' "${PR_BODY:-}" | tr -d '\r' | grep -E '^model-states: *[^ ].*->.*,' | head -1)
+  reason=$(pr_lines model-states | grep -E '^model-states: *[^ ].*->.*,' | head -1)
   if [ -n "$changed" ] && [ -z "$reason" ]; then
     echo "$changed"
     echo "-> a model's state or edge count changed: say why in the PR body with a line: model-states: <old> -> <new>, <reason>"
