@@ -86,3 +86,31 @@ test "on a real disk, after a refused land and a rebase, status shows every edit
         }
     }
 }
+
+test "on a real disk a rebase over a case-only rename keeps the file under its new name" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bl-case")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let repo = tmp.join("r")?
+        let a = tmp.join("a")?
+        let b = tmp.join("b")?
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live(repo), bloodline.Api.Http.App, http.Call.Loopback } {
+            let api = bloodline.Api.Http.Client { base: "http://local" }
+            seed(api, "Readme.md", "hello")?
+            clone(api, a)?
+            clone(api, b)?
+            std.sys.Fs.remove(std.path.join(a, "Readme.md"))?
+            write(std.path.join(a, "README.md"), "hello")?
+            let _ = commit(a, "rename", "ada", 1)?
+            let _ = land(a)?
+            write(std.path.join(b, "g"), "new")?
+            let _ = commit(b, "add g", "bo", 2)?
+            let r = rebase(b)?
+            assert r.updated == ["README.md"] && r.deleted == ["Readme.md"] && r.conflicts.is_empty()
+            assert std.sys.Fs.read_text(std.path.join(b, "README.md"))? == "hello"
+            let names = [e.name.clone() for e in std.sys.Fs.list(b)? if e.name != STATE_DIR]
+            names.sort()
+            assert names == ["README.md", "g"]
+        }
+    }
+}
