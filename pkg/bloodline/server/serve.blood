@@ -101,11 +101,11 @@ priv layer Open: http.HeadGate {
 /// itself, and written to the [[Audit]] log as one `request` line. While the [[Room]] is full, a
 /// request that does not continue an upload is answered [[busy]] before anything else looks at it,
 /// and an allowed `POST /repos` is answered [[no_room]] when another repository's files do not fit.
-priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRoutes, Trails, Room, Bodies, Answers, Identity, Audit, std.sys.Clock } {
+priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRoutes, Trails, Room, Bodies, Answers, Identity, Audit, std.sys.Clock, bloodline.LogStores } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         b.add(http.Method.Get, "/metrics", METRICS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
-        git_routes(mut b, GitRoutes.prefix())?
+        git_routes(mut b, GitRoutes.prefix(), bloodline.LogStores.enabled())?
         Trails.routes(mut b)?
     }
 
@@ -209,12 +209,13 @@ pub const SECURITY_HEADERS: [(str, str); 4] = [
 ]
 
 /// Serves until SIGTERM or SIGINT, then gives requests in flight [[DRAIN_MS]] to finish. Reads are
-/// answered on this thread; writes, uploads and the routes that answer from the git mirror on a
+/// answered on this thread, but a repository's on a worker when other servers share its log store,
+/// so no wait on that store holds this thread; writes, uploads and the routes that answer from the git mirror on a
 /// pool of worker threads, so no read waits behind a large blob or for the mirror's lock. A task
 /// of its own keeps the git export within [[EXPORT_EVERY]] positions of main and stops, after the
 /// step it is taking, when the server does.
 priv fn run(addr: u32, port: u16, files: u64)
-    needs { bloodline.Host, GitRoutes, Trails, Exporter, http.App, http.HeadGate, Identity, Audit, SignIns, Repos, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    needs { bloodline.Host, bloodline.LogStores, GitRoutes, Trails, Exporter, http.App, http.HeadGate, Identity, Audit, SignIns, Repos, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
     let counts = std.sync.Shared.new_mutex(Counts.empty())
@@ -233,17 +234,18 @@ priv fn run(addr: u32, port: u16, files: u64)
     }
 }
 
-/// Answers the routes the API marks `body_plan: .Worker` on a worker thread, `POST /login/oidc`
-/// included, counted and logged like the rest, changesets within [[DECODE_BYTES]] decoded at once;
-/// the time counted starts when a worker takes the request. Then it hands the process's freed heap
-/// back to the system: glibc keeps each thread's arena at the most it ever held, so without this
-/// every worker and the compression lane keep their peak.
-priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Host, GitRoutes, Answers, Identity, Audit, SignIns, Repos, std.sys.Random, Decodes, std.sys.Clock } {
+/// Answers the routes the API marks `body_plan: .Worker`, and with a shared log store every route
+/// of a repository ([[repository_plan]]), on a worker thread, `POST /login/oidc` included, counted
+/// and logged like the rest, changesets within [[DECODE_BYTES]] decoded at once; the time counted
+/// starts when a worker takes the request. Then it hands the process's freed heap back to the
+/// system: glibc keeps each thread's arena at the most it ever held, so without this every worker
+/// and the compression lane keep their peak.
+priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Host, bloodline.LogStores, GitRoutes, Answers, Identity, Audit, SignIns, Repos, std.sys.Random, Decodes, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
         if is_git_upload(req.route_id()) { return counted(counts, req, start, GitRoutes.upload(meta, req)) }
         let pattern: str = (req.route_pattern() ?? "").to_owned()
-        let answer = provide { bloodline.Host.Http.App, Bare, Login, Decoded } { http.App.handle(mut req) }
+        let answer = if is_git_refs(req.route_id()) { GitRoutes.refs(req) } else { provide { bloodline.Host.Http.App, Bare, Login, Decoded } { http.App.handle(mut req) } }
         tally(counts, req, answer.status, start)
         let sent = held_answer(meta.request_id, pattern, move answer)
         let _ = std.mem.trim_heap()

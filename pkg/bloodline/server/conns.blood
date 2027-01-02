@@ -166,8 +166,9 @@ test "a connection counts as new the first time it is seen in its slot" {
     for (conn, first) in steps { assert s.first(conn) == first }
 }
 
-/// How many writes and uploads may run or wait for a worker at once. One more is answered 503
-/// with `Retry-After`, so a flood of writes is refused instead of queued without end.
+/// How many writes and uploads, and with a shared log store reads of a repository, may run or wait
+/// for a worker at once. One more is answered 503 with `Retry-After`, so a flood of writes is
+/// refused instead of queued without end.
 pub const WRITE_QUEUE: u64 = 64
 
 /// How many worker threads answer writes and git reads. Writers mostly wait on disk syncs, and blob

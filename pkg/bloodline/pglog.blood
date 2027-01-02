@@ -39,6 +39,8 @@ pub layer LogStores.Pg(url: str, base: str): LogStores
         if pg_query(mut c, "SELECT 1 FROM scion_log WHERE repo = $$1 AND pos = $$2::bigint", [pg.Param.text(repo), pg.Param.text("$at")])?.is_empty() { fail Broken { kind: .StoreFailed } }
         false
     }
+
+    fn enabled() -> bool { true }
 }
 
 /// The `repo` column of the repository kept under `key`: `base` itself for "", so a database

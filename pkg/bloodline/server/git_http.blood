@@ -33,9 +33,10 @@ pub layer GitRoutes.One: GitRoutes needs { GitRead } {
 }
 
 /// Adds the git routes under `prefix` to `b`. A fetch is answered on a worker: planning a large
-/// pack reads much of the mirror before its first byte goes.
-pub fn git_routes(mut b: http.RouterBuilder, prefix: str) fails { http.RouteConflict } {
-    b.add(http.Method.Get, "$prefix/info/refs", GIT_REFS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
+/// pack reads much of the mirror before its first byte goes. The refs are too when the log is
+/// `shared`, since they ask that store first ([[repository_plan]]).
+pub fn git_routes(mut b: http.RouterBuilder, prefix: str, shared: bool) fails { http.RouteConflict } {
+    b.add(http.Method.Get, "$prefix/info/refs", GIT_REFS_ROUTE, http.RoutePolicy { max_body: .Some(0), body_plan: repository_plan(.Buffer {}, .Some(0), shared) })?
     b.add(http.Method.Post, "$prefix/git-upload-pack", GIT_UPLOAD_ROUTE, http.RoutePolicy { max_body: .Some(GIT_UPLOAD_BODY), body_plan: .Worker { max_bytes: .Some(GIT_UPLOAD_BODY) } })?
 }
 

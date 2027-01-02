@@ -41,6 +41,8 @@ pub shareable service LogStores default LogStores.None {
     fn prepare(key: str) fails { Broken, Unsupported }
     fn read_from(key: str, from: u64) -> Vec<Entry> fails { Broken }
     fn append(key: str, at: u64, e: Entry) -> bool fails { Broken }
+    /// Whether records are kept beyond the local disks, where other servers may write them.
+    fn enabled() -> bool
 }
 
 /// No store beyond the local disks.
@@ -48,6 +50,7 @@ pub layer LogStores.None: LogStores {
     fn prepare(_key: str) fails { Broken, Unsupported } {}
     fn read_from(_key: str, _from: u64) -> Vec<Entry> fails { Broken } { [] }
     fn append(_key: str, _at: u64, _e: Entry) -> bool fails { Broken } { true }
+    fn enabled() -> bool { false }
 }
 
 /// Records kept in memory under their key, for tests of several repositories.
@@ -68,6 +71,7 @@ pub layer LogStores.Mem: LogStores {
             true
         }
     }
+    fn enabled() -> bool { true }
 }
 
 /// The log store of the repository kept under `key` in the [[LogStores]].
