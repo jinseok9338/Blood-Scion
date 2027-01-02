@@ -78,16 +78,21 @@ pub linear struct Index {
     priv landed: bloodline.table.IdTable
     priv names: Names
     priv directory: Directory
+    /// `directory` as reads see the log, up to the synced end ([[show]]), while `lagging`: from a
+    /// record folded in before a sync covers it until a sync covers all. Empty otherwise, when
+    /// reads see `directory` itself.
+    priv seen: Directory
+    priv lagging: bool
 }
 
 /// An index with nothing in it, keeping landed drafts in `landed`, an empty [[fresh_landed]].
 pub fn Index.new(key: std.crypto.SipKey, move main_ids: MainIds, move landed: bloodline.table.IdTable) -> Index requires landed.len() == 0 {
-    Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed, names: Names.new(key), directory: Directory.new(key) }
+    Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed, names: Names.new(key), directory: Directory.new(key), seen: Directory.new(key), lagging: false }
 }
 
 /// An index over tables an earlier run left, as a [[Checkpoint]] names them.
 pub fn Index.reopened(key: std.crypto.SipKey, move main_ids: MainIds, move landed: bloodline.table.IdTable) -> Index {
-    Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed, names: Names.new(key), directory: Directory.new(key) }
+    Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed, names: Names.new(key), directory: Directory.new(key), seen: Directory.new(key), lagging: false }
 }
 
 pub fn Index.close(move x: Index) needs { std.sys.Fs } {
@@ -200,6 +205,7 @@ priv fn Entry.on_main(e: Entry) -> u64 { if e.main { e.sets.len() + e.lands.len(
 priv fn Index.apply_from(mut x: Index, move e: Entry, at: u64, start: u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires start == x.main_ids.len() ensures { _ => x.main_ids.len() == start + e.on_main() } {
     if e.enrollment is .Some(d) {
         if e.main || !e.sets.is_empty() || !e.lands.is_empty() || e.naming is .Some(_) { fail Broken { kind: .CorruptLog } }
+        if !x.lagging { x.lag() }
         x.directory.apply(d, e.by, at, e.key) catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => fail Broken { kind: .CorruptLog } }
         return
     }

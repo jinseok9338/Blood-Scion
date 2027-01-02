@@ -97,7 +97,7 @@ pub fn Repo.open_with(dir: str, every: u64, mark_every: u64 = MARK_EVERY) -> Rep
     let upto = Shown { main: state.index.main_ids.len(), end: state.end }
     let (shown, on_disk) = durable.sync(log, upto)?
     save_derived(mut state, move on_disk, upto, opened.gen == 0 && state.count > 0)?
-    state.shown = shown
+    show(mut state, shown)
     state.shown_head = state.index.main_ids.last()
     std.sys.Fs.sync(pack, std.os.SyncMode.Stable)?
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
@@ -175,7 +175,7 @@ priv fn wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys.IoEr
             } }
             let (proof, on_disk) = durable.sync(r.log, upto) catch { e => { r.state.with { mut s => s.broken = true }; fail e } }
             r.state.with { mut s => {
-                s.shown = proof
+                show(mut s, proof)
                 s.shown_head = head
                 save_derived(mut s, move on_disk, upto)?
             } }

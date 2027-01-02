@@ -126,3 +126,78 @@ test "a team nests only under a team of its own org, named as its parent and mad
         (.Some(Team { org: "a", name: "p", made: Made { at: 5 } }), "p", false),
     ] { assert nests(Team { parent: parent.clone(), ..t.clone() }, up) == want }
 }
+
+/// A random directory change among few names, so joins, leaves and refusals repeat.
+priv fn draw_enrollment(mut t: std.Tape) -> Enrollment {
+    let who = ["ada", "bo", "cy"][t.pick(3)].clone()
+    let team = ["eng", "web"][t.pick(2)].clone()
+    match t.pick(6) {
+        0 => Enrollment.User { name: who, display: "" },
+        1 => Enrollment.Team { org: "acme", name: team, parent: "", display: "" },
+        2 | 3 => Enrollment.Join { org: "acme", team, user: who.clone() },
+        4 => Enrollment.Leave { org: "acme", team, user: who.clone() },
+        _ => Enrollment.Disable { who: Principal.User { name: who.clone() }, why: "gone" },
+    }
+}
+
+/// What a read finds in `x`: users, teams of acme with their members, and the records.
+priv fn seen_of(x: Directory) -> (Vec<User>, Vec<Team>, Vec<u64>) { (x.users(), x.teams("acme"), x.records()) }
+
+test "a directory caught up as syncs move on reads as the whole log folded again up to each" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Random.Fixed } {
+        let live = folded([Enrollment.Org { name: "acme", display: "" }])?
+        let seen = Directory.new(std.crypto.SipKey.random()?)
+        let at: u64 = 10
+        for _ in 0..t.pick(40) {
+            at += 10
+            let e = draw_enrollment(mut t)
+            if !live.holds(e, "") && live.conflict(e) is .None && try { live.check(e)?; true } catch { Invalid { .. } | Missing { .. } => false } { live.apply(e, .None, at, "")? }
+            if t.pick(3) == 0 {
+                let end = at + 1 - t.pick(2) * 10
+                seen.catch_up(live, end)
+                assert seen_of(seen) == seen_of(live.upto(end))
+            }
+        }
+        seen.catch_up(live, at + 1)
+        assert seen_of(seen) == seen_of(live)
+    }
+}
+
+test "joining keeps a team's members sorted and once each, and leaving takes only that member out" {
+    provide { std.sys.Random.Fixed } {
+        let x = folded(acme())?
+        let at: u64 = 100
+        let cases: Vec<(Enrollment, Vec<str>)> = [
+            (Enrollment.User { name: "al", display: "" }, ["ada", "bo"]),
+            (Enrollment.Join { org: "acme", team: "web", user: "al" }, ["ada", "al", "bo"]),
+            (Enrollment.User { name: "zed", display: "" }, ["ada", "al", "bo"]),
+            (Enrollment.Join { org: "acme", team: "web", user: "zed" }, ["ada", "al", "bo", "zed"]),
+            (Enrollment.Leave { org: "acme", team: "web", user: "al" }, ["ada", "bo", "zed"]),
+            (Enrollment.Leave { org: "acme", team: "web", user: "ada" }, ["bo", "zed"]),
+            (Enrollment.Leave { org: "acme", team: "web", user: "zed" }, ["bo"]),
+        ]
+        for (e, members) in cases {
+            at += 10
+            x.apply(e, .None, at, "")?
+            assert (x.team("acme", "web") ?? fail Missing { kind: .Team, name: "web" }).members == members
+        }
+    }
+}
+
+test "a directory record folded in before a sync covers it stays out of reads until one does, and then reads go to the directory itself" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        r.enroll(Enrollment.User { name: "ada", display: "" }, .None, "")?
+        r.state.with { mut s =>
+            assert !s.index.lagging && s.index.seen().user("ada") is .Some(_)
+            let end = s.end
+            s.index.apply(Entry { main: false, enrollment: .Some(Enrollment.User { name: "bo", display: "" }) }, end)?
+            assert s.index.lagging && s.index.seen().user("bo") is .None && s.index.directory.user("bo") is .Some(_)
+            s.index.show_directory(end)
+            assert s.index.lagging && s.index.seen().user("bo") is .None && s.index.seen().user("ada") is .Some(_)
+            s.index.show_directory(end + 1)
+            assert !s.index.lagging && s.index.seen().user("bo") is .Some(_) && s.index.seen.users().is_empty()
+        }
+    }
+}

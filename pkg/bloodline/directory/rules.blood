@@ -11,8 +11,8 @@ pub fn Directory.holds(x: Directory, e: Enrollment, key: str) -> bool {
         Enrollment.User { name, display } => x.user(name) is .Some(u) && u.display == display,
         Enrollment.Org { name, display } => x.org(name) is .Some(o) && o.display == display,
         Enrollment.Team { org, name, parent, display } => x.team(org, name) is .Some(t) && t.parent == parent && t.display == display,
-        Enrollment.Join { org, team, user } => x.team(org, team) is .Some(t) && t.members.contains(user),
-        Enrollment.Leave { org, team, user } => x.team(org, team) is .Some(t) && !t.members.contains(user),
+        Enrollment.Join { org, team, user } => x.teams.get_view(team_key(org, team)) is .Some(t) && member_at(t.members, user) < t.members.len() && t.members[member_at(t.members, user)] == user,
+        Enrollment.Leave { org, team, user } => x.teams.get_view(team_key(org, team)) is .Some(t) && !(member_at(t.members, user) < t.members.len() && t.members[member_at(t.members, user)] == user),
         Enrollment.Disable { who, .. } => x.is_disabled(who),
         Enrollment.Grant { to, org, repo, role } => x.granted(to, org, repo) is .Some(g) && g.role == role,
         Enrollment.Revoke { to, org, repo } => x.granted(to, org, repo) is .None,
@@ -45,7 +45,7 @@ pub fn Directory.check(x: Directory, e: Enrollment) fails { Invalid, Missing } {
         },
         Enrollment.Join { org, team, user } | Enrollment.Leave { org, team, user } => {
             for p in [org.clone(), team.clone(), user.clone()] { check_part(p)? }
-            if x.team(org, team) is .None { fail Missing { kind: .Team, name: team_key(org, team) } }
+            if x.teams.get_view(team_key(org, team)) is .None { fail Missing { kind: .Team, name: team_key(org, team) } }
             if x.user(user) is .None { fail Missing { kind: .User, name: user.clone() } }
         },
         Enrollment.Disable { who, why } => {
@@ -177,11 +177,12 @@ priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provena
             x.put_team(Team { org: org.clone(), name: name.clone(), parent: parent.clone(), display: display.clone(), made }, up)
         },
         Enrollment.Join { org, team, user } | Enrollment.Leave { org, team, user } => {
-            if x.team(org, team) is .Some(t) {
-                let members = [m.clone() for m in t.members if m != user]
-                if e is Enrollment.Join { .. } { members.push(user.clone()) }
-                members.sort_by { a, b => a.cmp(b) }
-                x.teams.insert(team_key(org, team), Team { members, ..t })
+            if x.teams.remove(team_key(org, team)) is .Some(t) {
+                let i = member_at(t.members, user)
+                let there = i < t.members.len() && t.members[i] == user
+                if e is Enrollment.Join { .. } && !there { let _ = put_member(mut t.members, i, user) }
+                if e is Enrollment.Leave { .. } && there { let _ = drop_member(mut t.members, i) }
+                x.teams.insert(team_key(org, team), move t)
             }
         },
         Enrollment.Disable { who, why } => x.disable(who, Disabled { by: by.clone(), why: why.clone(), at }),
@@ -200,6 +201,26 @@ priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provena
         Enrollment.Unlink { issuer, subject } => { let _ = x.links.remove(link_key(issuer, subject)) },
     }
     x.done.push(Enrolled { change: e.clone(), by: by.clone(), at, key: key.clone() })
+}
+
+/// Where `user` is in `members`, sorted, or where it would go.
+priv fn member_at(members: [str], user: str) -> u64 ensures { i => i <= members.len() } {
+    let (lo, hi) = (0u64, members.len())
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if members[mid].cmp(user) == .Less { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Puts `user` at `i` of `members`, which has room there.
+priv fn put_member(mut members: Vec<str>, i: u64, user: str) -> bool requires i <= members.len() ensures { done => done } {
+    try { members.insert(i, user.clone())?; true } catch { std.NotFound { .. } => false }
+}
+
+/// Takes member `i` out of `members`, which holds it.
+priv fn drop_member(mut members: Vec<str>, i: u64) -> bool requires i < members.len() ensures { done => done } {
+    try { let _ = members.remove(i)?; true } catch { std.NotFound { .. } => false }
 }
 
 /// Puts team `t`, whose parent team is `up`, in the directory.
