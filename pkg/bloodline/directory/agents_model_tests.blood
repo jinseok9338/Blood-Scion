@@ -102,5 +102,5 @@ test "agents are made for a standing owner and act with submit at least and neve
     let space = sp.explore(.{ name: "agents" })
     let sut = AgentSut { acts: [] }
     sp.conform(space, mut sut, .{ name: "agents" })
-    assert space.states_len() >= 30
+    assert space.states_len() == 30 && space.generated_edges() == 240
 }

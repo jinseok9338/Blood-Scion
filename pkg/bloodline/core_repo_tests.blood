@@ -74,6 +74,7 @@ priv fn repo_follows(m: CoreModel, acts: [MAct])
 test "a repository on disk reaches every state of three drafts on two files as the model does" (seed: u64) {
     let sp = verify.spec<CoreModel, MState, MAct>(CoreModel { max_drafts: 3 })
     let space = sp.explore(.{ name: "core" })
+    assert space.states_len() == 34584 && space.generated_edges() == 153834
     let i = seed % 8
     while i < space.states_len() {
         provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {

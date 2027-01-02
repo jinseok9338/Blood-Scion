@@ -44,6 +44,7 @@ jobs:
       - run: ./scripts/check-held.sh
       - run: ./scripts/check-proofs.sh
       - run: ./scripts/check-callers.sh
+      - run: ./scripts/check-model-counts.sh
 
   resources:
     runs-on: ubuntu-24.04

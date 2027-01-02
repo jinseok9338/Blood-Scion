@@ -1,0 +1,146 @@
+namespace bloodline
+
+/// A call on one repository as the model sees it: a landing of a one-file draft on `path` whose
+/// parent was main position `base`, answered with its main position `pos` or, at 0, a conflict;
+/// or a read of the head that found main `pos` long.
+@derive(Copy, Eq, Hash, Show)
+priv enum LandOp {
+    Land { base: u64, path: u8, pos: u64 },
+    Head { pos: u64 },
+}
+
+/// Main as the path each position changed. A landing conflicts exactly when a position after its
+/// base changed its path; otherwise it appends one position. A read sees the length as it is.
+@derive(Copy)
+priv struct PathModel {}
+
+priv fn moved_since(s: [u8], base: u64, path: u8) -> bool {
+    for i in base..s.len() { if s[i] == path { return true } }
+    false
+}
+
+impl verify.Model<Vec<u8>, LandOp> for PathModel {
+    fn init(_m: Self, mut out: Vec<Vec<u8>>) { out.push([]) }
+    fn actions(_m: Self, s: Vec<u8>, mut out: Vec<LandOp>) {
+        for base in 0..s.len() + 1 {
+            for path in 0..2u8 {
+                out.push(.Land { base, path, pos: if moved_since(s, base, path) { 0 } else { s.len() + 1 } })
+            }
+        }
+        out.push(.Head { pos: s.len() })
+    }
+    fn step(_m: Self, s: Vec<u8>, a: LandOp) -> Option<Vec<u8>> {
+        match a {
+            .Land { base, path, pos } => {
+                if base > s.len() { return .None }
+                let moved = moved_since(s, base, path)
+                if pos == 0 { return if moved { .Some(s.clone()) } else { .None } }
+                if moved || pos != s.len() + 1 { return .None }
+                let next = s.clone()
+                next.push(path)
+                .Some(next)
+            },
+            .Head { pos } => if pos == s.len() { .Some(s.clone()) } else { .None },
+        }
+    }
+}
+
+impl verify.Named<LandOp> for PathModel {
+    fn action_name(_m: Self, a: LandOp) -> str {
+        match a {
+            .Land { base, path, pos } => "land $path@$base->$pos",
+            .Head { pos } => "head->$pos",
+        }
+    }
+}
+
+/// One call as it ran: who, when it started and returned on the shared clock, the draft's parent
+/// and path for a landing, and the changeset id it answered, empty for a conflict.
+priv struct Tried {
+    client: u16
+    invoke: u64
+    done: u64
+    land: bool
+    parent: str
+    path: u8
+    id: str
+}
+
+/// Waits until `a` counts at least `n`, or gives up after a bound on spins.
+priv fn await_count(a: std.sync.Atomic<u64>, n: u64) {
+    let spins: u64 = 0
+    while a.load(.SeqCst) < n && spins < 100_000_000 { spins += 1 }
+}
+
+/// Clients below 2 run `n` rounds: each commits a one-file draft on main's head, both on the same
+/// path, and once both committed both land, so exactly one of the two lands and the other is a
+/// conflict. The rest read the head until every landing returned.
+priv fn try_client(r: Repo, clock: std.sync.Atomic<u64>, committed: std.sync.Atomic<u64>, landed: std.sync.Atomic<u64>, client: u16, n: u64) -> Vec<Tried>
+    needs { Squeeze, std.sys.Fs, BlobStore, LogStore }
+    fails { std.sys.IoError, Invalid, Missing, Damaged, Broken }
+{
+    let out: Vec<Tried> = []
+    if client < 2 {
+        for k in 0..n {
+            await_count(landed, 2 * k)
+            let path = (k % 2).to_u8()
+            let blob = r.put_blob(std.bytes.of_str("c$client k$k"), "")?
+            let parent = r.head()
+            let draft = r.commit(Changeset { parent: parent.clone(), author: "t", message: "c$client $k", time: 1, changes: [Change { path: "p$path", blob }] })?
+            let _ = committed.fetch_add(1, .SeqCst)
+            await_count(committed, 2 * (k + 1))
+            let invoke = clock.fetch_add(1, .SeqCst)
+            let got: Option<str> = try { .Some(r.land(draft)?) } catch { Conflict { .. } => .None, _ => ? }
+            let id = got ?? ""
+            out.push(Tried { client, invoke, done: clock.fetch_add(1, .SeqCst), land: true, parent, path, id })
+            let _ = landed.fetch_add(1, .SeqCst)
+        }
+        return out
+    }
+    let seen: u64 = 0
+    let spins: u64 = 0
+    while seen < 2 * n && spins < 100_000_000 {
+        spins += 1
+        let now = landed.load(.SeqCst)
+        if now == seen { continue }
+        seen = now
+        let invoke = clock.fetch_add(1, .SeqCst)
+        let id = r.head()
+        out.push(Tried { client, invoke, done: clock.fetch_add(1, .SeqCst), land: false, parent: "", path: 0, id })
+    }
+    out
+}
+
+/// The main position of changeset `id`, 0 for none, past main for one main does not hold.
+priv fn tried_at(pos: std.SecureMap<str, u64>, id: str) -> u64 { if id.is_empty() { 0 } else { pos.get_cloned(id) ?? 1000 } }
+
+test "two landings of drafts on one path and one base, round after round beside head reads, land one a round and could have run one at a time" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let clock = std.sync.Atomic.new<u64>(1)
+        let committed = std.sync.Atomic.new<u64>(0)
+        let landed = std.sync.Atomic.new<u64>(0)
+        let parts = std.tasks.par_map([c for c in 0..4u64], { c => {
+            let ran: Option<Vec<Tried>> = try try_client(r, clock, committed, landed, c.to_u16(), 8)
+            ran ?? []
+        } })
+        let _ = r.health()?
+        let main = r.log("", 1000)?
+        assert parts[0].len() == 8 && parts[1].len() == 8 && parts[2].len() > 0
+        let pos: std.SecureMap<str, u64> = std.SecureMap.new()?
+        for i in 0..main.len() { pos.insert(main[i].id.clone(), main.len() - i) }
+        let calls: Vec<verify.Call<LandOp>> = []
+        let lands: u64 = 0
+        for part in parts {
+            for c in part {
+                let op: LandOp = if c.land { .Land { base: tried_at(pos, c.parent), path: c.path, pos: tried_at(pos, c.id) } } else { .Head { pos: tried_at(pos, c.id) } }
+                if c.land && !c.id.is_empty() { lands += 1 }
+                calls.push(verify.Call.completed<LandOp>(c.client, c.invoke, c.done, 0, op))
+            }
+        }
+        assert lands == 8 && main.len() == 8
+        let sp = verify.spec<PathModel, Vec<u8>, LandOp>(PathModel {})
+        sp.linearizable(calls, .{ name: "commit_and_land" })
+    }
+}

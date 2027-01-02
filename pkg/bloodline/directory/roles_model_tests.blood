@@ -197,7 +197,7 @@ test "roles are given, replaced, taken away, refused and added up through nested
     let space = sp.explore(.{ name: "roles" })
     let sut = RoleSut { acts: [] }
     sp.conform(space, mut sut, .{ name: "roles" })
-    assert space.states_len() > 1000
+    assert space.states_len() == 5184 && space.generated_edges() == 129600
 }
 
 /// Sends `a` to the directory `r` keeps, as a client would; a refusal changes nothing.
