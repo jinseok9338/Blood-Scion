@@ -1,13 +1,30 @@
 /// Rewriting the pack offline so main's files read whole and older versions carry the deltas.
 namespace bloodline
 
-/// What [[repack]] wrote: how many blobs, and the pack's size in bytes before and after.
+/// What [[repack]] wrote: how many blobs the old pack held, how many of them it dropped, and the
+/// pack's size in bytes before and after.
 @derive(Eq, Show, Copy)
 pub struct Repacked {
     pub blobs: u64
     pub before: u64
     pub after: u64
+    pub dropped: u64 = 0
 }
+
+/// Seconds in a day.
+pub const DAY: u64 = 86_400
+
+/// A repack that drops blobs nothing names: at `now` (unix seconds), each blob no draft and no
+/// main position names that an earlier sweep found so at least `age` seconds before.
+@derive(Eq, Show, Copy)
+pub struct Prune {
+    pub now: u64
+    pub age: u64
+}
+
+/// The file beside the pack listing each blob a sweep found nothing naming, as `<id> <unix seconds>`
+/// lines, with when a sweep first found it so. Only [[repack]] reads and replaces it.
+pub const UNNAMED_FILE: str = "blobs.unnamed"
 
 priv struct Held {
     priv id: str
@@ -23,11 +40,14 @@ priv struct Rewrite {
 /// Rewrites the pack of the repository in `dir`: the newest version of each path on main is kept
 /// whole and each older version as a delta from the next newer one, up to [[MAX_READ_DEPTH]] deep.
 /// Every blob the old pack held is in the new one, a redacted one as its tombstone alone; blobs no path on main holds keep their delta
-/// when their base is close enough to a whole blob. The new pack is synced beside the old one and
+/// when their base is close enough to a whole blob. With `prune`, a blob no draft and no main
+/// position names is left out once [[UNNAMED_FILE]] says a sweep found it so `prune.age` ago, and
+/// noted there otherwise; that file is synced and renamed before the pack, so a cut leaves a blob
+/// kept and unnoted, never noted earlier than found. The new pack is synced beside the old one and
 /// then renamed over it, so a cut anywhere leaves one whole pack. Takes the repository's lock, so
 /// it is refused with `AlreadyOpen` while a server has the repository open. A [[BlobStore]] keeps
 /// its records as first written.
-pub fn repack(dir: str) -> Repacked
+pub fn repack(dir: str, prune: Option<Prune> = .None) -> Repacked
     needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore, Squeeze }
     fails { std.sys.IoError, std.os.Errno, Damaged, Broken, AlreadyOpen, Unsupported }
 {
@@ -36,6 +56,11 @@ pub fn repack(dir: str) -> Repacked
     let key = std.crypto.SipKey.random()?
     let before = r.pack_end.with { mut end => end }
     let (held, chains) = r.state.with { mut s => (pack_records(r.pack, before)?, main_versions(mut s)?) }
+    let named = r.state.with { mut s => named_blobs(s, key, chains) }
+    let since = if prune is .Some(_) { unnamed_since(dir, key)? } else { std.SecureMap.with_key(key) }
+    let notes: Vec<(str, u64)> = []
+    let gone: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let dropped: u64 = 0
     let path = std.path.join(dir, REPACK_FILE)
     let out = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
     defer std.sys.Fs.close_quiet(move out)
@@ -49,7 +74,12 @@ pub fn repack(dir: str) -> Repacked
                 w.at += write_all_at(out, w.at, tombstone_record(h.id, e.seq).view_of())?
                 w.depth.insert(h.id.clone(), MAX_READ_DEPTH)
             }
-        } else if !w.depth.contains(h.id) {
+        } else if w.depth.contains(h.id) || gone.contains(h.id) {
+        } else if prune is .Some(sw) && !named.contains(h.id) && (since.get_cloned(h.id) ?? sw.now) + sw.age <= sw.now {
+            gone.insert(h.id.clone(), 0)
+            dropped += 1
+        } else {
+            if prune is .Some(sw) && !named.contains(h.id) { notes.push((h.id.clone(), since.get_cloned(h.id) ?? sw.now)) }
             let below = w.depth.get_cloned(h.entry.base) ?? MAX_READ_DEPTH
             if h.entry.base.is_empty() || below < MAX_READ_DEPTH {
                 let stored = std.sys.Fs.read_exact_at(r.pack, h.entry.offset, h.entry.len)?
@@ -60,9 +90,41 @@ pub fn repack(dir: str) -> Repacked
         }
     }
     std.sys.Fs.sync(out, std.os.SyncMode.Stable)?
+    if prune is .Some(_) { note_unnamed(r.held, notes)? }
     r.state.with { mut s => unmark_blobs(mut s.blobs)? }
     r.held.replace_pack(path)?
-    Repacked { blobs: held.len(), before, after: w.at }
+    Repacked { blobs: held.len(), before, after: w.at, dropped }
+}
+
+/// The blobs main holds at any position, from `chains` ([[main_versions]]), and those the drafts not landed name.
+priv fn named_blobs(s: State, key: std.crypto.SipKey, chains: [Vec<str>]) -> std.SecureMap<str, u64> {
+    let out: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    for chain in chains { for id in chain { out.insert(id.clone(), 0) } }
+    for id in move s.index.draft_blobs() { out.insert(move id, 0) }
+    out
+}
+
+/// When a sweep first found each blob of [[UNNAMED_FILE]] named by nothing. A line that is not an
+/// id and a number is left out, so that blob counts as found now.
+priv fn unnamed_since(dir: str, key: std.crypto.SipKey) -> std.SecureMap<str, u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let path = std.path.join(dir, UNNAMED_FILE)
+    if !std.sys.Fs.exists(path)? { return out }
+    for line in (std.bytes.to_str(std.sys.Fs.read(path)?) ?? "").split("\n") {
+        let parts = line.split(" ")
+        let t: Option<u64> = if parts.len() == 2 && is_id(parts[0]) { try { std.text.parse_u64(parts[1])? } } else { .None }
+        if t is .Some(v) { out.insert(parts[0].clone(), v) }
+    }
+    out
+}
+
+/// Replaces [[UNNAMED_FILE]] with `notes`, synced beside it and renamed over it.
+priv fn note_unnamed(held: bloodline.held.Writable, notes: [(str, u64)]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.bytes.Bytes.new()
+    for (id, t) in notes { text.push_str("$id $t\n") }
+    let fresh = std.path.join(held.dir(), "$UNNAMED_FILE.new")
+    std.sys.Fs.write_durable(fresh, text.view_of(), std.os.SyncMode.Stable)?
+    held.replace_table(fresh, UNNAMED_FILE)?
 }
 
 /// Each record of the pack, in pack order, read from its header: open read them all whole.

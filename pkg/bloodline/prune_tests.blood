@@ -1,0 +1,183 @@
+namespace bloodline
+
+/// Lands `bytes` as `path` on main's head and answers the blob's id; an empty `bytes` deletes it.
+priv fn land_one(r: Repo, path: str, bytes: [u8]) -> str needs { Squeeze, std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken } {
+    let blob = if bytes.is_empty() { "" } else { r.put_blob(bytes, "")? }
+    let _ = r.land(r.commit(Changeset { parent: r.head(), author: "t", message: "m", time: 1, changes: [Change { path: path.clone(), blob: blob.clone() }] })?)?
+    blob
+}
+
+/// Writes a draft on main's head naming `blob` as `path`, not landed.
+priv fn draft_naming(r: Repo, path: str, blob: str) needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } {
+    let _ = r.commit(Changeset { parent: r.head(), author: "t", message: "d", time: 1, changes: [Change { path: path.clone(), blob: blob.clone() }] })?
+}
+
+priv fn pruned(now: u64, days: u64) -> Repacked needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore, Squeeze } fails { std.sys.IoError, std.os.Errno, Damaged, Broken, AlreadyOpen, Unsupported } {
+    repack("/r", .Some(Prune { now, age: days * DAY }))?
+}
+
+test "a repack drops a blob nothing names only once a repack found it so 7 days before, and keeps every version main held and every draft's blob" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let (kept, drafted, loose) = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            let kept = land_one(r, "f", version(0))?
+            let _ = land_one(r, "f", [])?
+            let drafted = r.put_blob(version(1), "")?
+            draft_naming(r, "g", drafted)?
+            (kept, drafted, r.put_blob(version(2), "")?)
+        }
+        assert pruned(10 * DAY, 7)?.dropped == 0
+        let late = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            r.put_blob(version(3), "")?
+        }
+        assert pruned(16 * DAY, 7)?.dropped == 0
+        assert pruned(17 * DAY, 7)?.dropped == 1
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert !r.has_blob(loose)? && r.get_blob(late)? == version(3)
+        assert r.get_blob(kept)? == version(0) && r.get_blob(drafted)? == version(1)
+        assert std.sys.Fs.read("/r/$UNNAMED_FILE")? == std.bytes.of_str("$late ${16 * DAY}\n")
+    }
+}
+
+test "a repack keeping blobs nothing names 0 days drops them at once, and one with no prune drops none and notes none" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let (kept, loose) = {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            (land_one(r, "f", version(0))?, r.put_blob(version(1), "")?)
+        }
+        assert repack("/r")?.dropped == 0
+        assert !std.sys.Fs.exists("/r/$UNNAMED_FILE")?
+        assert pruned(DAY, 0)?.dropped == 1
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert !r.has_blob(loose)? && r.get_blob(kept)? == version(0)
+    }
+}
+
+/// Runs `picks` on a fresh repository, each a put (0), a landing (1), a deletion (2), a draft naming
+/// a put blob (3), a repack that prunes 0 to 9 days after the last (4) or a reopen (5), and answers
+/// whether every blob main or a draft named read back, and the prunes dropped exactly the blobs
+/// nothing named that an earlier prune found so 7 days before.
+priv fn prune_run(picks: [u64]) -> bool
+    needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore }
+    fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported, std.NotFound }
+{
+    let named: Vec<(str, u64)> = []
+    let loose: Vec<(str, u64, u64)> = []
+    let gone: Vec<str> = []
+    let on_main: Vec<str> = []
+    let now: u64 = 10 * DAY
+    let at: u64 = 0
+    loop {
+        {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            for (id, n) in named { if r.get_blob(id)? != version(n) { return false } }
+            for (id, n, _) in loose { if r.get_blob(id)? != version(n) { return false } }
+            for id in gone { if r.has_blob(id)? { return false } }
+            while at < picks.len() && picks[at] < 4 {
+                let path = "p${at % 3}"
+                match picks[at] {
+                    0 => loose.push((r.put_blob(version(at), "")?, at, 0)),
+                    1 => {
+                        named.push((land_one(r, path, version(at))?, at))
+                        if !on_main.contains(path) { on_main.push(path.clone()) }
+                    },
+                    2 => if on_main.contains(path) {
+                        let _ = land_one(r, path, [])?
+                        on_main = [p.clone() for p in on_main if p != path]
+                    },
+                    _ => if !loose.is_empty() {
+                        let (id, n, _) = loose.remove(at % loose.len())?
+                        draft_naming(r, "d$at", id)?
+                        named.push((id, n))
+                    },
+                }
+                at += 1
+            }
+        }
+        if at >= picks.len() { return true }
+        if picks[at] == 4 {
+            now += (at % 10) * DAY
+            let before = gone.len()
+            let left: Vec<(str, u64, u64)> = []
+            for (id, n, since) in move loose {
+                if since != 0 && since + 7 * DAY <= now { gone.push(id) } else { left.push((id, n, if since == 0 { now } else { since })) }
+            }
+            loose = left
+            if pruned(now, 7)?.dropped != gone.len() - before { return false }
+        }
+        at += 1
+    }
+}
+
+test "random puts, landings, deletions, drafts, reopens and prunes never drop a blob main or a draft names, and drop each other blob a week after a prune found it" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        assert prune_run([t.pick(6) for _ in 0..32])?
+    }
+}
+
+/// Lands four versions of `f`, a draft and a loose blob, and prunes once to note the loose one at
+/// setup; prunes 8 days on in `run`; then checks the repository after a reboot.
+priv layer PruneCut: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
+    fn setup() fails { std.sys.IoError } {
+        prune_setup() catch {
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } =>
+                fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            _ => ?,
+        }
+    }
+    fn run() fails { std.sys.IoError } {
+        let _ = pruned(9 * DAY, 7) catch {
+            Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            _ => ?,
+        }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        named_survive() catch {
+            Invalid { .. } | Missing { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => false,
+            _ => ?,
+        }
+    }
+}
+
+priv fn prune_setup() needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Conflict, Damaged, Broken, AlreadyOpen, Unsupported } {
+    std.sys.Fs.make_dir_all("/r")?
+    {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        for n in 0u64..4 { let _ = land_one(r, "f", version(n))? }
+        draft_naming(r, "g", r.put_blob(version(10), "")?)?
+        let _ = r.put_blob(version(20), "")?
+    }
+    let _ = pruned(DAY, 7)?
+}
+
+/// Every version of `f` and the draft's blob read back, and the loose blob is either gone or held
+/// and noted no earlier than the first prune found it, or not noted at all.
+priv fn named_survive() -> bool needs { std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.os.Errno, std.sys.IoError, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported } {
+    let r = Repo.open("/r")?
+    defer Repo.close(move r)
+    for n in [0u64, 1, 2, 3, 10] { if r.get_blob(hex_id(version(n)))? != version(n) { return false } }
+    let loose = hex_id(version(20))
+    if !r.has_blob(loose)? { return true }
+    let notes = if std.sys.Fs.exists("/r/$UNNAMED_FILE")? { std.bytes.to_str(std.sys.Fs.read("/r/$UNNAMED_FILE")?) ?? "" } else { "" }
+    r.get_blob(loose)? == version(20) && (notes == "" || notes == "$loose $DAY\n")
+}
+
+@tag("slow")
+@tag("slow-4")
+test "a power cut at any disk operation of a pruning repack keeps every blob main or a draft names, and the loose one gone or noted as first found" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, PruneCut } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        dbg(s.edges)
+        dbg(s.first_bad())
+        assert s.edges > 5
+        assert s.passed()
+    }
+}

@@ -30,9 +30,10 @@ pub fn run(cmd: Command)
             let id_token = std.bytes.to_str(std.sys.Fs.read(id_token_file)?) ?? ""
             for l in login_lines(server, id_token, scope, days, request_key()?)? { std.sys.Stdio.write_out(std.bytes.of_str("$l\n"))? }
         },
-        .Repack { dir } => {
-            let done = provide { bloodline.BlobStore.None, bloodline.LogStore.None } { bloodline.repack(dir)? }
-            std.sys.Stdio.write_out(std.bytes.of_str("repacked ${done.blobs} blobs: ${done.before} -> ${done.after} bytes\n"))?
+        .Repack { dir, keep_days } => {
+            let prune = bloodline.Prune { now: (std.sys.Clock.wall().ns / 1_000_000_000).to_u64(), age: std.num.min(keep_days, 100_000) * bloodline.DAY }
+            let done = provide { bloodline.BlobStore.None, bloodline.LogStore.None } { bloodline.repack(dir, .Some(prune))? }
+            std.sys.Stdio.write_out(std.bytes.of_str("repacked ${done.blobs} blobs, dropped ${done.dropped} nothing names: ${done.before} -> ${done.after} bytes\n"))?
         },
         .Export { dir, out } => {
             let x = provide { bloodline.BlobStore.None, bloodline.LogStore.None } { bloodline.export_git(dir, out)? }

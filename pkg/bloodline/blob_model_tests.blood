@@ -1,7 +1,7 @@
 namespace bloodline
 
-/// Where each of three blobs is, as the model sees it: [[ABSENT]], [[WRITTEN]] or [[HELD]]; and
-/// the blobs written and not yet waited on, oldest first.
+/// Where each of three blobs is, as the model sees it: [[ABSENT]], [[WRITTEN]], [[HELD]], [[NOTED]]
+/// or [[NAMED]]; and the blobs written and not yet waited on, oldest first.
 @derive(Eq, Hash, Show)
 priv struct BState {
     held: Vec<u8>
@@ -14,6 +14,10 @@ priv const ABSENT: u8 = 0
 priv const WRITTEN: u8 = 1
 /// The blob is on disk and every read finds it.
 priv const HELD: u8 = 2
+/// Held, and a sweeping repack found nothing naming it: the next sweep, a week on, drops it.
+priv const NOTED: u8 = 3
+/// Held, and a draft names it: no sweep drops it.
+priv const NAMED: u8 = 4
 
 @derive(Copy, Eq, Show)
 priv enum BAct {
@@ -23,14 +27,21 @@ priv enum BAct {
     Mark,
     Reopen,
     Repack,
+    Name { k: u8 },
+    Sweep,
 }
 
 /// Puts of three blobs, each hinted at the one before, whole or in two halves: a write that waits
 /// for no sync, then a wait. The first sync after a write covers every blob written so far, so it
 /// makes them all held, and a blob already held needs no sync. Marking the blob table, reopening and
-/// repacking change nothing; a reopen or repack comes only once every write is waited on.
+/// repacking change nothing; a reopen or repack comes only once every write is waited on. A draft
+/// may name held blob 1, whose base blob 0 a sweep may drop, and a sweep (a repack 8 days after the one before, keeping unnamed blobs
+/// 7 days) notes each held blob nothing names and drops each one the sweep before noted.
 @derive(Copy)
-priv struct BlobModel {}
+priv struct BlobModel {
+    n: u64
+    gc: bool
+}
 
 /// `s` after a sync: every written blob is held.
 priv fn synced(s: BState) -> BState {
@@ -38,21 +49,25 @@ priv fn synced(s: BState) -> BState {
 }
 
 impl verify.Model<BState, BAct> for BlobModel {
-    fn init(_m: Self, mut out: Vec<BState>) { out.push(BState { held: [ABSENT, ABSENT, ABSENT], waiting: [] }) }
-    fn actions(_m: Self, s: BState, mut out: Vec<BAct>) {
-        for k in 0u8..3 { out.push(BAct.Put { k }) }
-        if s.waiting.len() < 2 { for k in 0u8..3 { out.push(BAct.Write { k }) } }
+    fn init(m: Self, mut out: Vec<BState>) { out.push(BState { held: [ABSENT for _ in 0..m.n], waiting: [] }) }
+    fn actions(m: Self, s: BState, mut out: Vec<BAct>) {
+        for k in 0u64..m.n { out.push(BAct.Put { k: k.to_u8() }) }
+        if s.waiting.len() < 2 { for k in 0u64..m.n { out.push(BAct.Write { k: k.to_u8() }) } }
         if !s.waiting.is_empty() { out.push(BAct.Wait) }
         out.push(BAct.Mark)
         if s.waiting.is_empty() {
             out.push(BAct.Reopen)
             out.push(BAct.Repack)
+            if m.gc {
+                out.push(BAct.Sweep)
+                if s.held[1] == HELD || s.held[1] == NOTED { out.push(BAct.Name { k: 1 }) }
+            }
         }
     }
     fn step(_m: Self, s: BState, a: BAct) -> Option<BState> {
         let next = s.clone()
         match a {
-            BAct.Put { k } => if next.held[k.to_u64()] != HELD { next = synced(next); next.held[k.to_u64()] = HELD },
+            BAct.Put { k } => if next.held[k.to_u64()] < HELD { next = synced(next); next.held[k.to_u64()] = HELD },
             BAct.Write { k } => {
                 if next.held[k.to_u64()] == ABSENT { next.held[k.to_u64()] = WRITTEN }
                 next.waiting.push(k)
@@ -62,6 +77,8 @@ impl verify.Model<BState, BAct> for BlobModel {
                 next.waiting = next.waiting.slice(1, next.waiting.len())
                 if next.held[k.to_u64()] == WRITTEN { next = synced(next) }
             },
+            BAct.Name { k } => next.held[k.to_u64()] = NAMED,
+            BAct.Sweep => next.held = [if h == HELD { NOTED } else if h == NOTED { ABSENT } else { h } for h in s.held],
             _ => (),
         }
         .Some(next)
@@ -74,15 +91,16 @@ impl verify.Named<BAct> for BlobModel {
 
 /// A repository on a fresh in-memory disk driven through every accepted action at each step.
 priv struct BlobSut {
+    n: u64
     acts: Vec<BAct>
     seen: BState
 }
 
 /// Which blobs read back whole after `acts`, and which are written and waited on by no one; a
 /// state no model reaches when anything fails.
-priv fn blobs_after(acts: [BAct]) -> BState {
+priv fn blobs_after(n: u64, acts: [BAct]) -> BState {
     provide { Squeeze.Deltas, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
-        let got: Option<BState> = try { blob_sessions(acts)? }
+        let got: Option<BState> = try { blob_sessions(n, acts)? }
         got ?? BState { held: [], waiting: [] }
     }
 }
@@ -92,14 +110,17 @@ priv fn put_half(r: Repo, k: u8) -> Written needs { Squeeze, std.sys.Fs, BlobSto
     r.write_blob(version(k.to_u64()), if k == 0 { "" } else { hex_id(version(k.to_u64() - 1)) })?
 }
 
-/// What the model sees of `r`: a blob a read finds is held and must read back whole; one that is
-/// not, but that `waiting` has written, is written.
-priv fn seen(r: Repo, waiting: Vec<u8>) -> BState needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
+/// What the model sees of `r`: a blob a read finds is held and must read back whole, named when
+/// a draft of `named` names it, noted when [[UNNAMED_FILE]] lists it; one that is not, but that
+/// `waiting` has written, is written.
+priv fn seen(r: Repo, n: u64, waiting: Vec<u8>, named: Vec<u8>) -> BState needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Invalid, Missing, Damaged, Broken } {
+    let notes = if std.sys.Fs.exists("/r/$UNNAMED_FILE")? { std.bytes.to_str(std.sys.Fs.read("/r/$UNNAMED_FILE")?) ?? "" } else { "" }
     let held: Vec<u8> = []
-    for k in 0u64..3 {
+    for k in 0u64..n {
         let has = r.has_blob(hex_id(version(k)))?
         if has && r.get_blob(hex_id(version(k)))? != version(k) { return BState { held: [], waiting: [] } }
-        held.push(if has { HELD } else if waiting.contains(k.to_u8()) { WRITTEN } else { ABSENT })
+        let kept = if named.contains(k.to_u8()) { NAMED } else if notes.contains(hex_id(version(k))) { NOTED } else { HELD }
+        held.push(if has { kept } else if waiting.contains(k.to_u8()) { WRITTEN } else { ABSENT })
     }
     BState { held, waiting: waiting.clone() }
 }
@@ -119,18 +140,20 @@ priv layer Squeeze.Deltas: Squeeze {
     fn write(_fd: std.os.Fd, _at: u64, _base: [Stored], _bytes: [u8]) -> u64 fails { std.sys.IoError, Damaged, Broken } { fail Broken { kind: .WriteFailed } }
 }
 
-priv fn blob_sessions(acts: [BAct]) -> BState
+priv fn blob_sessions(n: u64, acts: [BAct]) -> BState
     needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore }
     fails { std.sys.IoError, std.os.Errno, Invalid, Missing, Damaged, Broken, AlreadyOpen, Unsupported, std.NotFound }
 {
     let at: u64 = 0
+    let sweeps: u64 = 0
+    let named: Vec<u8> = []
     loop {
         {
             let r = Repo.open_with("/r", ROOT_EVERY, 0)?
             defer Repo.close(move r)
             let waiting: Vec<u8> = []
             let tickets: Vec<Written> = []
-            while at < acts.len() && acts[at] != BAct.Reopen && acts[at] != BAct.Repack {
+            while at < acts.len() && acts[at] != BAct.Reopen && acts[at] != BAct.Repack && acts[at] != BAct.Sweep {
                 match acts[at] {
                     BAct.Put { k } => { let _ = r.wait_blob(put_half(r, k)?)? },
                     BAct.Write { k } => { tickets.push(put_half(r, k)?); waiting.push(k) },
@@ -140,17 +163,25 @@ priv fn blob_sessions(acts: [BAct]) -> BState
                         if id != hex_id(version(first.to_u64())) { return BState { held: [], waiting: [] } }
                         waiting = waiting.slice(1, waiting.len())
                     },
+                    BAct.Name { k } => {
+                        let _ = r.commit(Changeset { parent: "", author: "t", message: "n$k", time: 1, changes: [Change { path: "f$k", blob: hex_id(version(k.to_u64())) }] })?
+                        named.push(k)
+                    },
                     _ => mark_now(r)?,
                 }
                 at += 1
             }
             if at >= acts.len() {
-                let got = seen(r, waiting)?
+                let got = seen(r, n, waiting, named)?
                 for t in move tickets { let _ = r.wait_blob(move t)? }
                 return got
             }
         }
         if acts[at] == BAct.Repack { let _ = repack("/r")? }
+        if acts[at] == BAct.Sweep {
+            sweeps += 1
+            let _ = repack("/r", .Some(Prune { now: sweeps * 8 * DAY, age: 7 * DAY }))?
+        }
         at += 1
     }
 }
@@ -158,11 +189,11 @@ priv fn blob_sessions(acts: [BAct]) -> BState
 impl verify.Sut<BState, BAct> for BlobSut {
     fn reset(mut sut: Self) {
         sut.acts = []
-        sut.seen = blobs_after([])
+        sut.seen = blobs_after(sut.n, [])
     }
     fn apply(mut sut: Self, a: BAct) fails { verify.Refused } {
         sut.acts.push(a)
-        sut.seen = blobs_after(sut.acts)
+        sut.seen = blobs_after(sut.n, sut.acts)
     }
     fn observe(sut: Self) -> BState { sut.seen.clone() }
 }
@@ -170,15 +201,25 @@ impl verify.Sut<BState, BAct> for BlobSut {
 @tag("slow")
 @tag("slow-1")
 test "blobs put, written and waited on later, marked, reopened and repacked in any order are found by reads only once a sync covers them, every reachable step" {
-    let sp = verify.spec<BlobModel, BState, BAct>(BlobModel {})
+    let sp = verify.spec<BlobModel, BState, BAct>(BlobModel { n: 3, gc: false })
     let space = sp.explore(.{ name: "blobs" })
-    let sut = BlobSut { acts: [], seen: blobs_after([]) }
+    let sut = BlobSut { n: 3, acts: [], seen: blobs_after(3, []) }
     sp.conform(space, mut sut, .{ name: "blobs" })
     assert space.states_len() == 104
 }
 
-test "random runs of puts, writes, waits, marks, reopens and repacks read back as the model says" (seed: u64, mut t: std.Tape) {
-    let m = BlobModel {}
+@tag("slow")
+@tag("slow-1")
+test "two blobs put, written, waited on, marked, reopened, named by a draft, repacked and swept in any order are found by reads once a sync covers them and until a second sweep finds nothing naming them, every reachable step" {
+    let sp = verify.spec<BlobModel, BState, BAct>(BlobModel { n: 2, gc: true })
+    let space = sp.explore(.{ name: "swept blobs" })
+    let sut = BlobSut { n: 2, acts: [], seen: blobs_after(2, []) }
+    sp.conform(space, mut sut, .{ name: "swept blobs" })
+    assert space.states_len() == 84
+}
+
+test "random runs of puts, writes, waits, marks, reopens, names, repacks and sweeps of three blobs read back as the model says" (seed: u64, mut t: std.Tape) {
+    let m = BlobModel { n: 3, gc: true }
     let s = BState { held: [ABSENT, ABSENT, ABSENT], waiting: [] }
     let acts: Vec<BAct> = []
     for _ in 0..16 {
@@ -188,5 +229,5 @@ test "random runs of puts, writes, waits, marks, reopens and repacks read back a
         acts.push(a)
         s = verify.Model.step(m, s, a) ?? s
     }
-    assert blobs_after(acts) == s
+    assert blobs_after(3, acts) == s
 }
