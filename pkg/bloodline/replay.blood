@@ -29,10 +29,8 @@ priv fn replay(log: std.os.Fd, start: u64, start_count: u64, size: u64, move ind
             from = at
         }
         let body = buf[at - from + HEADER..next - from]
-        if !std.hash.blake3(body).eq(buf[at - from + 4..at - from + HEADER]) { break }
-        let e = std.json.decode_bytes<Entry>(body) catch {
-            std.json.Bad { .. } => fail Broken { kind: .CorruptLog, at },
-        }
+        if !record_sums(buf[at - from..at - from + HEADER], body) { break }
+        let e = decode_entry(body, at)?
         index.apply(move e, at) catch {
             Broken { kind, .. } => fail Broken { kind, at },
             _ => ?,
@@ -43,8 +41,19 @@ priv fn replay(log: std.os.Fd, start: u64, start_count: u64, size: u64, move ind
     (index, at, count)
 }
 
+/// Whether `body` is the JSON the record header `head` ([[HEADER]] bytes) vouches for: its length
+/// and its BLAKE3.
+pub fn record_sums(head: [u8], body: [u8]) -> bool {
+    head.len() == HEADER && std.bytes.load_u32_le(head, 0).to_u64() == body.len() && std.hash.blake3(body).eq(head[4..HEADER])
+}
+
+/// The entry record `body`, at offset `at` of the log, holds; `CorruptLog` when it is not one.
+priv fn decode_entry(body: [u8], at: u64) -> Entry fails { Broken } {
+    std.json.decode_bytes<Entry>(body) catch { std.json.Bad { .. } => fail Broken { kind: .CorruptLog, at } }
+}
+
 /// A record as the log holds it: its length, the BLAKE3 of its JSON, then the JSON, as [[replay]] reads it.
-priv fn encode_record(e: Entry) -> std.bytes.Bytes {
+priv fn encode_record(e: Entry) -> std.bytes.Bytes ensures { r => r.len() >= HEADER && std.bytes.load_u32_le(r.view_of(), 0).to_u64() == r.len() - HEADER } {
     let body = std.bytes.of_str(e.encode())
     let out = std.bytes.Bytes.with_capacity(HEADER + body.len())
     out.push_u32_le(body.len().to_u32())
