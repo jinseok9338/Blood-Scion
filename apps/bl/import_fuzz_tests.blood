@@ -1,0 +1,68 @@
+namespace bl
+
+/// `body` changed at random: bytes flipped, inserted or dropped, lines doubled, the end cut off.
+/// Inserted bytes favour the ones git's formats split on, and bytes that are not UTF-8.
+priv fn mangled(mut t: std.Tape, body: [u8]) -> Vec<u8> {
+    let out = body.to_vec()
+    for _ in 0..t.pick(4) + 1 {
+        let at = t.pick(out.len() + 1)
+        let bytes: Vec<u8> = [' ', '\n', '<', '>', '+', '-', '0', 0, 0xff, 0xc3, t.pick(256).to_u8()]
+        let b = bytes[t.pick(bytes.len())]
+        let tail = out[at..].to_vec()
+        match t.pick(5) {
+            0 => if at < out.len() { out[at] = b },
+            1 => { out.truncate(at); out.push(b); out.append_move(tail) },
+            2 => if at < out.len() { out.truncate(at); out.append_move(tail[1..].to_vec()) },
+            3 => out.truncate(at),
+            _ => out.append_move(tail),
+        }
+    }
+    out
+}
+
+priv fn person(mut t: std.Tape) -> bloodline.git.Person {
+    bloodline.git.Person { name: ["a", "A B", "é", ""][t.pick(4)].clone(), email: ["a@b", "", "x"][t.pick(3)].clone(), secs: [0i64, 1, -1, 9_223_372_036_854_775_807, -9_223_372_036_854_775_807][t.pick(5)], zone: ["+0000", "-0130", "+9999", "0000"][t.pick(4)].clone() }
+}
+
+test "any mangled commit or tree body git hands bl import is read, refused or kept, never a crash" (seed: u64, mut t: std.Tape) {
+    let id = bloodline.git.Oid.of(.Blob, [])
+    for _ in 0..60 {
+        let parents = [bloodline.git.Oid.of(.Commit, std.bytes.of_str("$i")) for i in 0..t.pick(3)]
+        let extra = [bloodline.git.Header { key: ["gpgsig", "encoding", "mergetag"][t.pick(3)].clone(), value: ["x", " y", "a\nb"][t.pick(3)].clone() } for _ in 0..t.pick(3)]
+        let c = bloodline.git.Commit { tree: bloodline.git.Oid.of(.Tree, []), parents, author: person(mut t), committer: person(mut t), extra, message: ["", "m\n", "a\n\nb"][t.pick(3)].clone() }
+        let made: Option<Vec<u8>> = try { .Some(c.body()?) } catch { bloodline.Invalid { .. } => .None }
+        let body = mangled(mut t, made ?? std.bytes.of_str("tree ${std.text.repeat("0", 40)}\n\nm"))
+        let sha = bloodline.git.Oid.of(.Commit, body).hex()
+        if bloodline.git.read_commit(body) is .Some(r) {
+            let _ = r.exact(body)
+            let _ = why_other(r, body)
+            let kept: Option<bloodline.Changeset> = try { .Some(keep_header_bytes(imported_set(r, sha, "", [bloodline.Change { path: "a", blob: bloodline.NO_BASE }])?, r, body, sha)?) } catch { NotImported { .. } => .None }
+            if kept is .Some(set) { assert set.git.is_some() }
+        }
+        let names = ["a", "b", "a.b", "é", "a b"]
+        let es = [bloodline.git.Entry { mode: [bloodline.git.Mode.File, .Exec, .Symlink, .Gitlink, .Dir][t.pick(5)], name: names[i].clone(), id } for i in 0..t.pick(5)]
+        let tree: Option<Vec<u8>> = try { .Some(bloodline.git.tree(es)?) } catch { bloodline.Invalid { .. } => .None }
+        assert bloodline.git.entries(tree ?? []) is .Some(_)
+        let tb = mangled(mut t, tree ?? [])
+        if raw_entries(tb) is .Some(raw) { for e in raw { let _ = canonical_mode(e.mode) } }
+        let _ = bloodline.git.entries(tb)
+    }
+}
+
+test "a cat-file header naming the largest size is refused, not added to past the end of u64" {
+    let sha = std.text.repeat("a", 40)
+    assert batch_size("$sha blob 18446744073709551615", sha, "blob") == .None
+    assert batch_size("$sha blob 18446744073709551614", sha, "blob") == .Some(18446744073709551614)
+    assert batch_size("$sha blob 18446744073709551616", sha, "blob") == .None
+    assert batch_size("$sha tree 3", sha, "blob") == .None && batch_size("$sha blob 3", sha, "blob") == .Some(3)
+}
+
+test "any cat-file header line is read as a size or refused, never a crash" (seed: u64, mut t: std.Tape) {
+    let sha = std.text.repeat("a", 40)
+    for _ in 0..200 {
+        let words: Vec<str> = [sha.clone(), "blob", "tree", "", " ", "-1", "0", "18446744073709551615", "18446744073709551616", "missing", t.ascii(24)]
+        let head = std.text.join([words[t.pick(words.len())].clone() for _ in 0..t.pick(5)], " ")
+        let r = batch_size(head, sha, "blob")
+        assert (r ?? 0) < std.u64.MAX && (r is .None || head.starts_with("$sha blob "))
+    }
+}

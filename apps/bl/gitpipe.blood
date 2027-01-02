@@ -67,13 +67,20 @@ pub fn GitPipe.send(mut p: GitPipe, bytes: [u8]) fails { std.sys.IoError } { p.c
 /// The body of object `sha` from a `git cat-file --batch` pipe, if it is of kind `kind`.
 pub fn GitPipe.object(mut p: GitPipe, sha: str, kind: str) -> Option<Vec<u8>> fails { std.sys.IoError } {
     p.send(std.bytes.of_str("$sha\n"))?
-    let head = p.line()? ?? ""
-    let parts: Vec<str> = [w.clone() for w in head.split(" ")]
-    if parts.len() != 3 || parts[0] != sha || parts[1] != kind { return .None }
-    let size: Option<u64> = try { .Some(std.num.parse_u64(parts[2])?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
-    let .Some(body) = p.take(size? + 1)? else { return .None }
+    let .Some(size) = batch_size(p.line()? ?? "", sha, kind) else { return .None }
+    let .Some(body) = p.take(size + 1)? else { return .None }
     if body[body.len() - 1] != '\n' { return .None }
     .Some(body[0..body.len() - 1].to_vec())
+}
+
+/// The size a `git cat-file --batch` header line `<sha> <kind> <size>` gives object `sha` of kind
+/// `kind`: `.None` for another object, another kind, or a size no body followed by a newline fits.
+pub fn batch_size(head: str, sha: str, kind: str) -> Option<u64> ensures { r => (r ?? 0) < std.u64.MAX } {
+    let parts: Vec<str> = [w.clone() for w in head.split(" ")]
+    if parts.len() != 3 || parts[0] != sha || parts[1] != kind { return .None }
+    let size: u64 = try { std.num.parse_u64(parts[2])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if size == std.u64.MAX { return .None }
+    .Some(size)
 }
 
 /// Whether the git repository at `repo` has the object `name` names, such as `HEAD^{commit}`.
