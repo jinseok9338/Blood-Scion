@@ -21,7 +21,8 @@ pub fn land(dir: str) -> (bloodline.Landed, Pulled)
 }
 
 /// Makes the working copy match main's head. Refuses while drafts are unlanded, and leaves
-/// alone any file the user changed that main changed too.
+/// alone any file the user changed that main changed too. A deleted path that is the same file
+/// as one just written (a case-only rename on a case-insensitive disk) is not removed.
 pub fn pull(dir: str) -> Pulled
     needs { http.Call, std.sys.Fs }
     fails { http.ClientError, std.sys.IoError, std.Malformed, std.json.Bad, Refused }
@@ -51,11 +52,16 @@ pub fn pull(dir: str) -> Pulled
     if !clashes.is_empty() { fail Refused { kind: .LocalChanges, name: std.text.join(clashes, ", ") } }
 
     write_files(api.base, dir, [f.clone() for f in theirs if out.updated.contains(f.path)])?
-    for p in out.deleted {
-        std.sys.Fs.remove(std.path.join(dir, p))?
-        s.stamps.remove(p)
+    let written: Set<u64> = Set.new()
+    for p in out.updated {
+        s.stamp(dir, p)?
+        if s.stamps.get_cloned(p) is .Some(st) { let _ = written.insert(st.inode) }
     }
-    for p in out.updated { s.stamp(dir, p)? }
+    for p in out.deleted {
+        s.stamps.remove(p)
+        let path = std.path.join(dir, p)
+        if !written.contains(std.sys.Fs.stat(path)?.inode) { std.sys.Fs.remove(path)? }
+    }
     s.base = head
     s.files = theirs
     s.save(dir)?
