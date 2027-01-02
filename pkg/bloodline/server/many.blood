@@ -122,7 +122,7 @@ priv fn repo_answer(root: str, org: str, name: str, mut r: http.At<bloodline.Api
 priv fn limited(actor: str, method: http.Method, pattern: str, len: u64) -> Option<http.Response> needs { Repos, Audit, std.sys.Clock } {
     let (lands, bytes) = counts(method, pattern, len)
     if lands == 0 && bytes == 0 { return .None }
-    let .Some(u) = Repos.directory().user(actor) else { return .None }
+    let .Some(u) = Repos.user(actor) else { return .None }
     let .Some(limits) = u.agency else { return .None }
     let taken = Repos.take_quota(actor, limits, std.sys.Clock.wall().ns.to_u64() / 1_000_000, lands, bytes) catch { std.sys.IoError { kind, path } => return .Some(internal("quota", "${std.text.show(kind)} $path").answer) }
     let .Some(ms) = taken else { return .None }

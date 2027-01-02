@@ -21,15 +21,15 @@ priv fn enroll_as(op: str, e: bloodline.Enrollment, p: bloodline.permit.Permit, 
 }
 
 priv fn user_of(op: str, name: str) -> bloodline.User needs { Repos, Audit } fails { http.Answered } {
-    Repos.directory().user(name) ?? fail answer(op, 404, bloodline.Missing { kind: .User, name: name.clone() }.problem())
+    Repos.user(name) ?? fail answer(op, 404, bloodline.Missing { kind: .User, name: name.clone() }.problem())
 }
 
 priv fn org_of(op: str, org: str) -> bloodline.Org needs { Repos, Audit } fails { http.Answered } {
-    Repos.directory().org(org) ?? fail answer(op, 404, bloodline.Missing { kind: .Org, name: org.clone() }.problem())
+    Repos.org(org) ?? fail answer(op, 404, bloodline.Missing { kind: .Org, name: org.clone() }.problem())
 }
 
 priv fn team_of(op: str, org: str, team: str) -> bloodline.Team needs { Repos, Audit } fails { http.Answered } {
-    Repos.directory().team(org, team) ?? fail answer(op, 404, bloodline.Missing { kind: .Team, name: "$org/$team" }.problem())
+    Repos.team(org, team) ?? fail answer(op, 404, bloodline.Missing { kind: .Team, name: "$org/$team" }.problem())
 }
 
 /// User `name` once change `e` is made.

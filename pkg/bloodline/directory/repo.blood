@@ -46,6 +46,18 @@ pub fn Index.seen(x: Index) -> view Directory from { x } { if x.lagging { x.seen
 /// The directory as reads see the log.
 pub fn Repo.directory(r: Repo) -> Directory { r.state.with { mut s => s.index.seen().to_owned() } }
 
+/// User `name` as reads see the log, read in place: no copy of the directory.
+pub fn Repo.user(r: Repo, name: str) -> Option<User> ensures { u => u is .None || u is .Some(v) && v.name == name } { r.state.with { mut s => s.index.seen().user(name) } }
+
+/// Org `name` as reads see the log, read in place.
+pub fn Repo.org(r: Repo, name: str) -> Option<Org> ensures { o => o is .None || o is .Some(v) && v.name == name } { r.state.with { mut s => s.index.seen().org(name) } }
+
+/// Token `id` as reads see the log, read in place.
+pub fn Repo.token(r: Repo, id: str) -> Option<Issued> ensures { t => t is .None || t is .Some(v) && v.id == id } { r.state.with { mut s => s.index.seen().token(id) } }
+
+/// Team `name` of org `org` as reads see the log, read in place.
+pub fn Repo.team(r: Repo, org: str, name: str) -> Option<Team> ensures { t => t is .None || t is .Some(v) && v.org == org && v.name == name } { r.state.with { mut s => s.index.seen().team(org, name) } }
+
 /// Whether a user named `name` is on record, disabled or not, once its record is written, synced or not.
 pub fn Repo.has_user(r: Repo, name: str) -> bool { r.state.with { mut s => s.index.directory.user(name) is .Some(_) } }
 

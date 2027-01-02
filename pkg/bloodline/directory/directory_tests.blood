@@ -201,3 +201,15 @@ test "a directory record folded in before a sync covers it stays out of reads un
         }
     }
 }
+
+test "a user, org, team or token read in place is what the directory as reads see it holds, and none for a name it lacks" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        for e in acme() { r.enroll(e, .None, "")? }
+        let x = r.directory()
+        for name in ["ada", "bo", "acme", "nobody"] { assert r.user(name) == x.user(name) && r.org(name) == x.org(name) }
+        for team in ["eng", "web", "ops"] { assert r.team("acme", team) == x.team("acme", team) }
+        assert r.user("ada") is .Some(_) && r.org("acme") is .Some(_) && r.team("acme", "web") is .Some(t) && t.members == ["ada", "bo"] && r.token("t1") is .None
+    }
+}
