@@ -71,7 +71,7 @@ priv fn open_mirror_rows(held: bloodline.held.Writable, name: str) -> bloodline.
             defer std.sys.Fs.close_quiet(move fd)
             held.cut(fd, 0)?
             try { bloodline.table.Rows.open(held, name, MIRROR_ROW)? } catch {
-                bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at, detail: name.clone() },
+                bloodline.table.Corrupt { at, .. } => fail corrupt_derived(at, name),
                 _ => ?,
             }
         },

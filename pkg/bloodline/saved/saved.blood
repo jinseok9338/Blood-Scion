@@ -54,6 +54,9 @@ pub fn unused(move p: TablesOrdered) {
     let TablesOrdered { .. } = move p
 }
 
+/// Lets go of the proof that the log is on disk and of `parts`, when nothing is saved with them.
+pub fn abandon(move log: LogSynced, move parts: Vec<bloodline.table.Ordered>) { unused(tables_ordered(move log, move parts)) }
+
 /// The derived pack's bytes before `end` are ordered before anything written to the disk after,
 /// and the log they were derived from was synced first, and the tables after it ordered. Only
 /// [[order_nodes]] makes one.

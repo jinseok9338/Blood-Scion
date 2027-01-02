@@ -105,7 +105,7 @@ pub fn Index.restore_drafts(mut x: Index, held: bloodline.held.Writable, log: st
 
 priv fn open_drafts(held: bloodline.held.Writable, gen: u64) -> bloodline.table.Rows needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => r.width() == DRAFT_ROW } {
     bloodline.table.Rows.open(held, drafts_file(gen), DRAFT_ROW) catch {
-        bloodline.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+        bloodline.table.Corrupt { at, name } => fail corrupt_derived(at, name),
         _ => ?,
     }
 }
@@ -119,13 +119,13 @@ priv fn open_drafts(held: bloodline.held.Writable, gen: u64) -> bloodline.table.
 /// Any failure breaks the repository.
 priv fn save_derived(mut s: State, move on_disk: bloodline.saved.LogSynced, upto: durable.Shown, fresh: bool = false) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires upto.main == on_disk.main() && upto.main <= s.index.main_ids.len() {
     let saving = s.tree.unsaved() > 0 || fresh
-    if !saving && s.named < s.marked + s.mark_every { return bloodline.saved.unused(bloodline.saved.tables_ordered(move on_disk, [])) }
+    if !saving && s.named < s.marked + s.mark_every { return bloodline.saved.abandon(move on_disk, []) }
     let whole = s.end == upto.end
     let gen = s.gen + 1
     let wrote: Option<(bloodline.table.Ordered, u64)> = if saving && whole {
         .Some(s.index.write_drafts(s.tree.held(), gen) catch {
             e => {
-                bloodline.saved.unused(bloodline.saved.tables_ordered(move on_disk, []))
+                bloodline.saved.abandon(move on_disk, [])
                 s.broken = true
                 fail e
             },

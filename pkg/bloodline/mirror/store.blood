@@ -58,7 +58,7 @@ priv fn open_git_ids(held: bloodline.held.Writable, name: str, fresh: bool) -> b
     try { if fresh { bloodline.table.IdTable.make(held, name, 16)? } else { bloodline.table.IdTable.open(held, name, 16)? } } catch {
         bloodline.table.Corrupt { .. } => {
             try { bloodline.table.IdTable.make(held, name, 16)? } catch {
-                bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at, detail: name.clone() },
+                bloodline.table.Corrupt { at, .. } => fail corrupt_derived(at, name),
                 _ => ?,
             }
         },
@@ -82,7 +82,7 @@ pub fn GitStore.open(held: bloodline.held.Writable, gen: u64, lag: u64 = GIT_TAB
     let ids = open_git_ids(held, "${git_files(gen)}.ids", !whole)?
     errdefer bloodline.table.IdTable.close(move ids)
     let end = if whole { size } else { GIT_HEAD }
-    let mark = ids.get(git_mark_key()) catch { bloodline.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name.clone() }, _ => ? }
+    let mark = ids.get(git_mark_key()) catch { bloodline.table.Corrupt { at, name } => fail corrupt_derived(at, name), _ => ? }
     let (named, named_len): (u64, u64) = if mark is .Some(v) && std.bytes.load_u64_le(v, 0) >= GIT_HEAD { (std.bytes.load_u64_le(v, 0), std.bytes.load_u64_le(v, 8)) } else { (GIT_HEAD, 0) }
     GitStore { held: held.again(), fd: move fd, ids: move ids, gen, end, flushed: end, tail: [], named, named_len, lag }
 }
@@ -169,7 +169,7 @@ pub fn git_kind(b: u8) -> Option<bloodline.git.Kind> {
 /// record of it before the end. A name the table kept past a cut is not one.
 pub fn GitStore.find(g: GitStore, id: bloodline.git.Oid) -> Option<(u64, u64)> needs { std.sys.Fs } fails { std.sys.IoError, Broken } ensures { r => (r ?? (GIT_HEAD, 0)).0 >= GIT_HEAD } {
     let row = g.ids.get(git_key(id)) catch {
-        bloodline.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name },
+        bloodline.table.Corrupt { at, name } => fail corrupt_derived(at, name),
         _ => ?,
     }
     let .Some(v) = row else { return .None }
@@ -252,7 +252,7 @@ pub fn GitStore.name(mut g: GitStore, id: bloodline.git.Oid, at: u64, pos: u64) 
     val.push_u64_le(at)
     val.push_u64_le(pos)
     g.ids.put(git_key(id), val.view_of()) catch {
-        bloodline.table.Corrupt { at: where, name } => fail Broken { kind: .CorruptDerived, at: where, detail: name },
+        bloodline.table.Corrupt { at: where, name } => fail corrupt_derived(where, name),
         _ => ?,
     }
 }
@@ -270,14 +270,13 @@ pub fn GitStore.order(mut g: GitStore, len: u64, move log: bloodline.saved.LogSy
             let mark = std.bytes.Bytes.with_capacity(16)
             mark.push_u64_le(g.end)
             mark.push_u64_le(len)
-            g.ids.put(git_mark_key(), mark.view_of()) catch { bloodline.table.Corrupt { at, name } => fail Broken { kind: .CorruptDerived, at, detail: name.clone() }, _ => ? }
+            g.ids.put(git_mark_key(), mark.view_of()) catch { bloodline.table.Corrupt { at, name } => fail corrupt_derived(at, name), _ => ? }
             g.named = g.end
             g.named_len = len
         }
     } catch {
         e => {
-            for o in move extra { let _ = bloodline.table.spent(move o) }
-            bloodline.saved.unused(bloodline.saved.tables_ordered(move log, []))
+            bloodline.saved.abandon(move log, move extra)
             fail e
         },
     }
