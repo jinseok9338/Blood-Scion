@@ -1,4 +1,4 @@
-/// Agents' write limits: how many lands an hour and bytes a day each has used, in windows that
+/// Users' write limits: how many lands an hour and bytes a day each has used, in windows that
 /// slide with the clock, kept on disk ([[read_used]]) so a restart keeps them.
 namespace bloodline.server
 
@@ -102,10 +102,10 @@ priv fn Taken.live(k: Taken, now: u64) -> Vec<Take> {
     out
 }
 
-/// What request `lands` lands and `bytes` bytes by the agent of `limits` at `now` (ms) may take:
+/// What request `lands` lands and `bytes` bytes by user `agent` with `limits` at `now` (ms) may take:
 /// `.None` when taken, or the milliseconds until it would fit. A take is synced to the used file
 /// before this answers; one that fails to be is still counted until a restart.
-pub fn Quotas.take(q: Quotas, agent: str, limits: bloodline.Agency, now: u64, lands: u64, bytes: u64) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } requires agent.len() >= 1 && agent.len() <= bloodline.hosts.MAX_PART {
+pub fn Quotas.take(q: Quotas, agent: str, limits: bloodline.AgentLimits, now: u64, lands: u64, bytes: u64) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } requires agent.len() >= 1 && agent.len() <= bloodline.hosts.MAX_PART && (lands == 0 || limits.lands_per_hour >= 1) && limits.bytes_per_day >= 1 {
     q.kept.with { mut k =>
         let u = k.by_agent.get_cloned(agent) ?? Used { lands: Window.empty(), bytes: Window.empty() }
         let wait = if lands > 0 { u.lands.take(now, lands, limits.lands_per_hour, HOUR_MS) } else { u.bytes.take(now, bytes, limits.bytes_per_day, DAY_MS) }
@@ -127,14 +127,14 @@ pub fn Quotas.take(q: Quotas, agent: str, limits: bloodline.Agency, now: u64, la
     }
 }
 
-/// What agent `agent` with `limits` has left at `now` (ms).
-pub fn Quotas.left(q: Quotas, agent: str, limits: bloodline.Agency, now: u64) -> bloodline.QuotaLine {
+/// What user `agent` with `limits` has left at `now` (ms).
+pub fn Quotas.left(q: Quotas, agent: str, limits: bloodline.AgentLimits, now: u64) -> bloodline.QuotaLine {
     let (lands, bytes) = q.kept.with { mut k => if k.by_agent.get_view(agent) is .Some(u) { (u.lands.total(now, HOUR_MS), u.bytes.total(now, DAY_MS)) } else { (0u64, 0u64) } }
     bloodline.QuotaLine { lands_per_hour: limits.lands_per_hour, lands_left: if lands < limits.lands_per_hour { limits.lands_per_hour - lands } else { 0 }, bytes_per_day: limits.bytes_per_day, bytes_left: if bytes < limits.bytes_per_day { limits.bytes_per_day - bytes } else { 0 } }
 }
 
 /// The lands and bytes a request to repository route `pattern` with a body of `len` bytes counts
-/// against an agent's limits: a land one, an upload its bytes, anything else nothing.
+/// against a user's limits: a land one, an upload its bytes, anything else nothing.
 pub fn counts(method: http.Method, pattern: str, len: u64) -> (u64, u64) {
     let path = repo_route(pattern)
     if method == http.Method.Post && path == "/land/{id}" { return (1, 0) }

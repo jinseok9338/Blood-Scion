@@ -196,7 +196,7 @@ pub enum Command {
         @cli.Command(help: "who is a team of the org, not a user")
         team: bool,
     },
-    /// Makes an agent that acts for a user (create <server> bot --owner ada [--lands 120] [--bytes 2147483648]), or changes its limits (limits <server> bot --lands 60 --bytes 1000000).
+    /// Makes an agent that acts for a user (create <server> bot --owner ada [--lands 120] [--bytes 2147483648]), or changes its limits (limits <server> bot --lands 60 --bytes 1000000), or a user's bytes a day (limits <server> ada --bytes 1000000).
     Agent {
         @cli.Command(positional: true, help: "create or limits")
         action: AgentAction,

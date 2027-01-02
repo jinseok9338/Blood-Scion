@@ -57,7 +57,7 @@ test "bl role grants, lists and revokes roles on one repository or all of an org
     assert try { let _ = cli.parse<Command>(["role", "give", "http://localhost:8080", "acme"])?; false } catch { cli.Usage { .. } => true }
 }
 
-test "bl agent makes an agent for a user and changes its limits, a line each" {
+test "bl agent makes an agent for a user and changes its limits, or a user's bytes a day, a line each" {
     provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
@@ -66,6 +66,7 @@ test "bl agent makes an agent for a user and changes its limits, a line each" {
             let _ = user_lines(host, .Create, Ask { name: "ada" })?
             assert agent_lines(host, .Create, AgentAsk { name: "bot", owner: "ada", lands: 10 })? == ["bot for ada: 10 lands an hour, 2147483648 bytes a day"]
             assert agent_lines(host, .Limits, AgentAsk { name: "bot", lands: 5, bytes: 100 })? == ["bot for ada: 5 lands an hour, 100 bytes a day"]
+            assert agent_lines(host, .Limits, AgentAsk { name: "ada", bytes: 300 })? == ["ada: 300 bytes a day"]
         }
     }
     assert cli.parse<Command>(["agent", "create", "http://h", "bot", "--owner", "ada"])? is .Agent { action, name, owner, lands, .. } && action == .Create && name == "bot" && owner == "ada" && lands == 0

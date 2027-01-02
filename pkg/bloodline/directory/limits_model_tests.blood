@@ -1,0 +1,104 @@
+namespace bloodline
+
+/// User `a` and its agent `g`, as the model sees their write limits: whether `g` exists, the
+/// bytes a day given to `a` (0 for none, so the default), `g`'s lands an hour and bytes a day, and
+/// whether `a` is disabled.
+@derive(Copy, Eq, Hash, Show)
+priv struct LimitState {
+    made: bool
+    user_bytes: u8
+    agent_lands: u8
+    agent_bytes: u8
+    off: bool
+}
+
+@derive(Copy, Eq, Show)
+priv enum LimitAct {
+    Make,
+    SetUser { lands: u8, bytes: u8 },
+    SetAgent { lands: u8, bytes: u8 },
+    Disable,
+}
+
+/// A user who is no agent takes a limit on bytes a day only, 1 or more, and has no limit on
+/// lands; an agent takes both, each 1 or more; a user given none has [[USER_BYTES_PER_DAY]]. A
+/// disabled user's limits may still change, and limits outlast the disable.
+@derive(Copy)
+priv struct LimitModel {}
+
+impl verify.Model<LimitState, LimitAct> for LimitModel {
+    fn init(_m: Self, mut out: Vec<LimitState>) { out.push(LimitState { made: false, user_bytes: 0, agent_lands: 0, agent_bytes: 0, off: false }) }
+    fn actions(_m: Self, _s: LimitState, mut out: Vec<LimitAct>) {
+        for a in [LimitAct.Make, LimitAct.SetUser { lands: 0, bytes: 0 }, LimitAct.SetUser { lands: 0, bytes: 2 }, LimitAct.SetUser { lands: 0, bytes: 3 }, LimitAct.SetUser { lands: 1, bytes: 2 }, LimitAct.SetAgent { lands: 0, bytes: 2 }, LimitAct.SetAgent { lands: 2, bytes: 3 }, LimitAct.SetAgent { lands: 1, bytes: 0 }, LimitAct.Disable] { out.push(a) }
+    }
+    fn step(_m: Self, s: LimitState, a: LimitAct) -> Option<LimitState> {
+        let next = s
+        match a {
+            LimitAct.Make => { if !s.made && !s.off { next = LimitState { made: true, agent_lands: 1, agent_bytes: 1, ..s } } },
+            LimitAct.SetUser { lands, bytes } => { if lands == 0 && bytes >= 1 { next.user_bytes = bytes } },
+            LimitAct.SetAgent { lands, bytes } => { if s.made && lands >= 1 && bytes >= 1 { next = LimitState { agent_lands: lands, agent_bytes: bytes, ..s } } },
+            LimitAct.Disable => { next.off = true },
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<LimitAct> for LimitModel {
+    fn action_name(_m: Self, a: LimitAct) -> str { "$a" }
+}
+
+priv fn limit_change(a: LimitAct) -> Enrollment {
+    match a {
+        LimitAct.Make => .Agent { name: "g", owner: "a", display: "", lands_per_hour: 1, bytes_per_day: 1 },
+        LimitAct.SetUser { lands, bytes } => .Limits { name: "a", lands_per_hour: lands.to_u64(), bytes_per_day: bytes.to_u64() },
+        LimitAct.SetAgent { lands, bytes } => .Limits { name: "g", lands_per_hour: lands.to_u64(), bytes_per_day: bytes.to_u64() },
+        LimitAct.Disable => .Disable { who: .User { name: "a" }, why: "model" },
+    }
+}
+
+/// What the limits of `a` and `g` read as; a state no model reaches when `a` has a lands limit.
+priv fn limit_seen(x: Directory) -> LimitState {
+    let s = LimitState { made: x.is_agent("g"), user_bytes: 0, agent_lands: 0, agent_bytes: 0, off: x.is_disabled(.User { name: "a" }) }
+    let .Some(a) = x.user("a") else { return LimitState { made: true, user_bytes: 99, agent_lands: 99, agent_bytes: 99, off: false } }
+    let l = a.limits()
+    if l.lands_per_hour != 0 { return LimitState { made: true, user_bytes: 98, agent_lands: 98, agent_bytes: 98, off: false } }
+    if l.bytes_per_day != USER_BYTES_PER_DAY { s.user_bytes = l.bytes_per_day.to_u8() }
+    if x.user("g") is .Some(g) {
+        let gl = g.limits()
+        s.agent_lands = gl.lands_per_hour.to_u8()
+        s.agent_bytes = gl.bytes_per_day.to_u8()
+    }
+    s
+}
+
+priv struct LimitSut {
+    acts: Vec<LimitAct>
+}
+
+impl verify.Sut<LimitState, LimitAct> for LimitSut {
+    fn reset(mut sut: Self) { sut.acts = [] }
+    fn apply(mut sut: Self, a: LimitAct) fails { verify.Refused } { sut.acts.push(a) }
+    fn observe(sut: Self) -> LimitState {
+        provide { std.sys.Random.Fixed } {
+            let got: Option<LimitState> = try {
+                let x = Directory.new(std.crypto.SipKey.random()?)
+                x.apply(.User { name: "a", display: "" }, .None, 1, "")?
+                for i in 0..sut.acts.len() {
+                    let e = limit_change(sut.acts[i])
+                    if x.holds(e, "") { continue }
+                    let _: Option<()> = try { .Some(x.apply(e, .None, i + 2, "")?) } catch { Invalid { .. } | Missing { .. } | NameConflict { .. } => .None }
+                }
+                limit_seen(x)
+            }
+            got ?? LimitState { made: true, user_bytes: 97, agent_lands: 97, agent_bytes: 97, off: false }
+        }
+    }
+}
+
+test "a user who is no agent takes only a bytes limit, an agent both, and one given none has the default, as the model does, every reachable step" {
+    let sp = verify.spec<LimitModel, LimitState, LimitAct>(LimitModel {})
+    let space = sp.explore(.{ name: "limits" })
+    let sut = LimitSut { acts: [] }
+    sp.conform(space, mut sut, .{ name: "limits" })
+    assert space.states_len() >= 15
+}
