@@ -5,7 +5,7 @@ namespace bloodline.server
 priv fn send_takes(h: bloodline.hosts.Hosting, n: u64) -> (u64, u64) needs { std.sys.Fs } {
     let opened: Option<Quotas> = try Quotas.open(h)
     let .Some(q) = move opened else { return (0, 0) }
-    let limits = bloodline.Agency { owner: "bo", lands_per_hour: 100, bytes_per_day: 100 }
+    let limits = bloodline.AgentLimits { lands_per_hour: 100, bytes_per_day: 100 }
     let (answered, sent) = (0u64, 0u64)
     while sent < n {
         sent += 1
@@ -20,7 +20,7 @@ priv fn send_takes(h: bloodline.hosts.Hosting, n: u64) -> (u64, u64) needs { std
 /// Lands and bytes agent `bot` has used at time 2,000 ms by the windows of the root `h`.
 priv fn used_now(h: bloodline.hosts.Hosting) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, bloodline.Broken } {
     let q = Quotas.open(h)?
-    let left = q.left("bot", bloodline.Agency { owner: "bo", lands_per_hour: 100, bytes_per_day: 100 }, 2_000)
+    let left = q.left("bot", bloodline.AgentLimits { lands_per_hour: 100, bytes_per_day: 100 }, 2_000)
     Quotas.close(move q)
     200 - left.lands_left - left.bytes_left
 }
@@ -70,7 +70,7 @@ test "once the used file holds more than twice its live takes and the slack, it 
     provide { std.sys.MemFs } {
         let lock = bloodline.hosts.RootLock.take("/q")?
         defer bloodline.hosts.RootLock.release(move lock)
-        let limits = bloodline.Agency { owner: "bo", lands_per_hour: 1, bytes_per_day: 1 << 40 }
+        let limits = bloodline.AgentLimits { lands_per_hour: 1, bytes_per_day: 1 << 40 }
         {
             let q = Quotas.open(lock.hosting())?
             defer Quotas.close(move q)

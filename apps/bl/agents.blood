@@ -23,8 +23,8 @@ pub fn agent_lines(host: bloodline.Host.Http.Client, action: AgentAction, a: Age
     [agent_line(u)]
 }
 
-/// `name for owner: N lands an hour, M bytes a day`, or the name alone for a user who is no agent.
+/// `name for owner: N lands an hour, M bytes a day`, or for a user who is no agent `name: M bytes a day`.
 priv fn agent_line(u: bloodline.User) -> str {
-    let .Some(a) = u.agency else { return printable(u.name) }
+    let .Some(a) = u.agency else { return "${printable(u.name)}: ${u.limits().bytes_per_day} bytes a day" }
     "${printable(u.name)} for ${printable(a.owner)}: ${a.lands_per_hour} lands an hour, ${a.bytes_per_day} bytes a day"
 }

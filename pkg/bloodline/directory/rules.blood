@@ -18,7 +18,7 @@ pub fn Directory.holds(x: Directory, e: Enrollment, key: str) -> bool {
         Enrollment.Revoke { to, org, repo } => x.granted(to, org, repo) is .None,
         Enrollment.Drop { org, repo } => x.given_on(org, repo).is_empty(),
         Enrollment.Agent { name, owner, display, lands_per_hour, bytes_per_day } => x.user(name) is .Some(u) && u.display == display && u.agency == .Some(Agency { owner: owner.clone(), lands_per_hour, bytes_per_day }),
-        Enrollment.Limits { name, lands_per_hour, bytes_per_day } => x.user(name) is .Some(u) && u.agency is .Some(a) && a.lands_per_hour == lands_per_hour && a.bytes_per_day == bytes_per_day,
+        Enrollment.Limits { name, lands_per_hour, bytes_per_day } => x.user(name) is .Some(u) && (if u.agency is .Some(a) { a.lands_per_hour == lands_per_hour && a.bytes_per_day == bytes_per_day } else { lands_per_hour == 0 && u.bytes_per_day == .Some(bytes_per_day) }),
         Enrollment.Issue { id, hash, user, expires, scopes } | Enrollment.Reissue { id, hash, user, expires, scopes, .. } => x.tokens.get_view(id) is .Some(h) && h.hash == hash && h.issued.user == user && h.issued.expires == expires && h.issued.scopes == scopes,
         Enrollment.Withdraw { id, .. } => x.token(id) is .Some(t) && t.withdrawn is .Some(_),
         Enrollment.Link { user, issuer, subject } => x.linked(issuer, subject) is .Some(l) && l.user == user,
@@ -61,9 +61,8 @@ pub fn Directory.check(x: Directory, e: Enrollment) fails { Invalid, Missing } {
             if x.is_agent(owner) { fail Invalid { kind: .BadAgent, paths: [owner.clone()] } }
         },
         Enrollment.Limits { name, lands_per_hour, bytes_per_day } => {
-            check_limits(lands_per_hour, bytes_per_day)?
             check_who(x, Principal.User { name: name.clone() })?
-            if !x.is_agent(name) { fail Invalid { kind: .BadAgent, paths: [name.clone()] } }
+            check_user_limits(x, name, lands_per_hour, bytes_per_day)?
         },
         Enrollment.Drop { org, repo } => {
             check_part(org)?
@@ -190,7 +189,12 @@ priv fn Directory.apply_from(mut x: Directory, e: Enrollment, by: Option<Provena
         Enrollment.Revoke { to, org, repo } => { let _ = x.grants.remove(grant_key(to, org, repo)) },
         Enrollment.Drop { org, repo } => { for g in x.given_on(org, repo) { let _ = x.grants.remove(grant_key(g.to, org, repo)) } },
         Enrollment.Agent { name, owner, display, lands_per_hour, bytes_per_day } => x.users.insert(name.clone(), User { name: name.clone(), display: display.clone(), made: made.clone(), agency: .Some(Agency { owner: owner.clone(), lands_per_hour, bytes_per_day }) }),
-        Enrollment.Limits { name, lands_per_hour, bytes_per_day } => { if x.user(name) is .Some(u) && u.agency is .Some(a) { x.users.insert(name.clone(), User { agency: .Some(Agency { lands_per_hour, bytes_per_day, ..a }), ..u }) } },
+        Enrollment.Limits { name, lands_per_hour, bytes_per_day } => {
+            if x.user(name) is .Some(u) {
+                let changed = if u.agency is .Some(a) { User { agency: .Some(Agency { lands_per_hour, bytes_per_day, ..a.clone() }), ..u } } else { User { bytes_per_day: .Some(bytes_per_day), ..u } }
+                x.users.insert(name.clone(), changed)
+            }
+        },
         Enrollment.Issue { id, hash, user, expires, scopes } | Enrollment.Reissue { id, hash, user, expires, scopes, .. } => {
             if e is Enrollment.Reissue { replaces, .. } && x.tokens.get_cloned(replaces) is .Some(old) { x.tokens.insert(replaces.clone(), Minted { issued: Issued { withdrawn: .Some(Disabled { by: by.clone(), why: "reissued: its answer was lost", at }), ..old.issued }, hash: old.hash }) }
             x.tokens.insert(id.clone(), Minted { issued: Issued { id: id.clone(), user: user.clone(), expires, scopes: scopes.clone(), made: made.clone() }, hash: hash.clone() })

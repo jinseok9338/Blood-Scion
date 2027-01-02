@@ -52,14 +52,14 @@ pub struct SignIn {
     pub subject: str
 }
 
-/// An agent's write limits.
+/// A user's write limits: for one who is no agent, `lands_per_hour` is 0, no limit on lands.
 @derive(std.Json, Copy, Eq, Show)
 pub struct AgentLimits {
-    pub lands_per_hour: u64
+    pub lands_per_hour: u64 = 0
     pub bytes_per_day: u64
 }
 
-/// An agent's limits and what is left of them now: lands this hour, bytes today.
+/// A user's limits and what is left of them now: lands this hour, bytes today.
 @derive(std.Json, Copy, Eq, Show)
 pub struct QuotaLine {
     pub lands_per_hour: u64
@@ -212,7 +212,8 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn make_agent(a: NewAgent, authorization: Option<str>) -> User fails { http.Answered }
 
-    /// Changes agent `name`'s write limits: the operator or its owner's token may.
+    /// Changes user `name`'s write limits: an agent's, the operator or its owner's token may; another
+    /// user's bytes a day (`lands_per_hour` 0), the operator.
     @http.put(path: "/users/{name}/limits", max_body: 4096, body_plan: .Worker)
     @http.body(l)
     @http.headers(authorization: "Authorization")
@@ -233,7 +234,7 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn unlink(name: str, issuer: str, subject: str, authorization: Option<str>) -> Vec<Linked> fails { http.Answered }
 
-    /// Agent `name`'s limits and what is left of them: the operator, the agent or its owner may read them.
+    /// User `name`'s limits and what is left of them: the operator, the user, or an agent's owner may read them.
     @http.get(path: "/users/{name}/quota", max_body: 0)
     @http.headers(authorization: "Authorization")
     fn quota(name: str, authorization: Option<str>) -> QuotaLine fails { http.Answered }

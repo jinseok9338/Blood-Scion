@@ -166,7 +166,7 @@ test "a log in PostgreSQL keeps working beside its format mark, and is refused o
             Unsupported { found, supported } => "$found:$supported",
             _ => ?,
         }
-        assert why == "scion repository format 3:2"
+        assert why == "scion repository format 4:3"
     }
 }
 

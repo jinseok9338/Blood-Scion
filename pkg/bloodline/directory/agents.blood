@@ -5,12 +5,27 @@ namespace bloodline
 pub const AGENT_LANDS_PER_HOUR: u64 = 120
 pub const AGENT_BYTES_PER_DAY: u64 = 2 * 1024 * 1024 * 1024
 
+/// Bytes a user who is no agent may upload a day unless given another limit: four times an
+/// agent's, as a person's first import of a history uploads more than an agent's day of drafts,
+/// and little enough that one account filling a disk takes days, not minutes.
+pub const USER_BYTES_PER_DAY: u64 = 8 * 1024 * 1024 * 1024
+
+/// The format a directory is raised to before it first records a limit of a user who is no agent.
+pub const USER_LIMITS_FORMAT: u64 = 3
+
 /// What makes a user an agent: the user it acts for, and its write limits.
 @derive(std.Json, Eq, Show)
 pub struct Agency {
     pub owner: str
     pub lands_per_hour: u64
     pub bytes_per_day: u64
+}
+
+/// The write limits user `u` works under: an agent's own; for a user who is no agent, no limit on
+/// lands (0) and its own bytes a day, else [[USER_BYTES_PER_DAY]].
+pub fn User.limits(u: User) -> AgentLimits ensures { l => l.bytes_per_day >= 1 && (u.agency is .Some(_) || l.lands_per_hour == 0) } {
+    if u.agency is .Some(a) { return AgentLimits { lands_per_hour: a.lands_per_hour, bytes_per_day: a.bytes_per_day } }
+    AgentLimits { lands_per_hour: 0, bytes_per_day: u.bytes_per_day ?? USER_BYTES_PER_DAY }
 }
 
 /// Whether user `name` is on record as an agent.
@@ -27,6 +42,13 @@ pub fn agent_floor(owner: Option<Role>, r: Option<Role>) -> bool { at_least(r, l
 
 /// Whether `r` is no more than its owner's role `owner`, nor more than `submit` and the agent's own `own`.
 pub fn agent_ceiling(owner: Option<Role>, own: Option<Role>, r: Option<Role>) -> bool { at_least(owner, r) && (at_least(own, r) || at_least(.Some(.Submit), r)) }
+
+/// Refuses limits for user `name` of `x` that are not whole numbers above 0 for an agent, or for a
+/// user who is no agent any lands limit or no bytes.
+priv fn check_user_limits(x: Directory, name: str, lands_per_hour: u64, bytes_per_day: u64) fails { Invalid } {
+    if x.is_agent(name) { return check_limits(lands_per_hour, bytes_per_day)? }
+    if lands_per_hour != 0 || bytes_per_day == 0 { fail Invalid { kind: .BadAgent, paths: ["a user who is no agent has no lands limit and 1 or more bytes a day: $lands_per_hour, $bytes_per_day"] } }
+}
 
 /// Refuses limits that are not whole numbers above 0.
 pub fn check_limits(lands_per_hour: u64, bytes_per_day: u64) fails { Invalid } {

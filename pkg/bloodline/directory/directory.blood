@@ -63,6 +63,8 @@ pub struct User {
     pub disabled: Option<Disabled> = .None
     /// For an agent, whom it acts for and its write limits.
     @std.Json(omit_empty) pub agency: Option<Agency> = .None
+    /// For a user who is no agent, the bytes a day it may upload when given a limit.
+    @std.Json(omit_empty) pub bytes_per_day: Option<u64> = .None
 }
 
 @derive(std.Json, Eq, Show)

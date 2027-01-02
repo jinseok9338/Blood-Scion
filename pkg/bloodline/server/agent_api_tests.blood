@@ -100,3 +100,36 @@ test "over HTTP an agent's owner issues, lists and withdraws the agent's tokens 
         }
     }
 }
+
+test "over HTTP a user who is no agent gets 429 past its bytes a day, which only the operator sets, lands on, and the operator has no limit" {
+    let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Test, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+            let op = bloodline.permit.operator("root")
+            for e in [bloodline.Enrollment.User { name: "bo", display: "" }, .User { name: "ada", display: "" }, .User { name: "root", display: "" }, .Grant { to: .User { name: "bo" }, org: "default", repo: "", role: .Land }, .Grant { to: .User { name: "ada" }, org: "default", repo: "", role: .Submit }] { Repos.enroll(e, .None, "", op)? }
+            for u in ["bo", "ada"] { Repos.enroll(.Issue { id: token_id("bl_$u"), hash: token_hash("bl_$u"), user: u.clone(), expires: 9_999_999_999, scopes: [bloodline.Scope { org: "default", role: .Admin }] }, .None, "", op)? }
+            let first = std.json.decode<bloodline.QuotaLine>(std.bytes.to_str(as_token(http.TestReq.get("/users/bo/quota"), "bl_bo").body)?)?
+            assert first == bloodline.QuotaLine { lands_per_hour: 0, lands_left: 0, bytes_per_day: bloodline.USER_BYTES_PER_DAY, bytes_left: bloodline.USER_BYTES_PER_DAY }
+            let five = http.TestReq.put("/users/bo/limits").json(bloodline.AgentLimits { lands_per_hour: 0, bytes_per_day: 5 })
+            assert as_token(five, "bl_bo").status == 403
+            for (lands, bytes) in [(1u64, 5u64), (0, 0)] { assert as_token(http.TestReq.put("/users/bo/limits").json(bloodline.AgentLimits { lands_per_hour: lands, bytes_per_day: bytes }), "bl_root").status == 400 }
+            assert as_token(five, "bl_root").status == 200
+            assert as_token(http.TestReq.put("/r/default/main/blobs").body_text("abc"), "bl_bo").status == 200
+            let over = as_token(http.TestReq.put("/r/default/main/blobs").body_text("xyz"), "bl_bo")
+            assert over.status == 429 && over.header("retry-after") == .Some("86400")
+            for _ in 0..3 { assert as_token(http.TestReq.post("/r/default/main/land/x"), "bl_bo").status != 429 }
+            for _ in 0..3 { assert as_token(http.TestReq.put("/r/default/main/blobs").body_text("12345678"), "bl_root").status == 200 }
+            assert as_token(http.TestReq.put("/r/default/main/blobs").body_text("xyz"), "bl_ada").status == 200
+            let q = std.json.decode<bloodline.QuotaLine>(std.bytes.to_str(as_token(http.TestReq.get("/users/bo/quota"), "bl_bo").body)?)?
+            assert q == bloodline.QuotaLine { lands_per_hour: 0, lands_left: 0, bytes_per_day: 5, bytes_left: 2 }
+            assert as_token(http.TestReq.get("/users/bo/quota"), "bl_ada").status == 403
+        }
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+            assert as_token(http.TestReq.put("/r/default/main/blobs").body_text("xyz"), "bl_bo").status == 429
+            std.sys.Clock.TestControl.advance(std.time.seconds(86400))
+            assert as_token(http.TestReq.put("/r/default/main/blobs").body_text("xyz"), "bl_bo").status == 200
+        }
+    }
+}

@@ -5,7 +5,7 @@ namespace bloodline
 /// then `admin` in its place, then take it away; make `ada` and `acme`, issue `ada` two
 /// tokens, and withdraw the first; and make `ada` and `acme`, issue a token, reissue it in place of
 /// the first (its answer lost), and withdraw the new one; and make `ada` and `acme`, make agent
-/// `bot` for `ada`, change its limits and disable it; and make `ada` and `acme`, link two sign-ins
+/// `bot` for `ada`, change its limits and `ada`'s bytes a day, and disable `bot`; and make `ada` and `acme`, link two sign-ins
 /// to `ada` and unlink the first.
 priv fn cut_runs() -> Vec<Vec<Enrollment>> {
     let ada = Principal.User { name: "ada" }
@@ -15,7 +15,7 @@ priv fn cut_runs() -> Vec<Vec<Enrollment>> {
     let tokens: Vec<Enrollment> = [.Issue { id: "00000000000000a1", hash: std.text.repeat("1", 64), user: "ada", expires: 9, scopes: scopes.clone() }, .Issue { id: "00000000000000a2", hash: std.text.repeat("2", 64), user: "ada", expires: 9, scopes }, .Withdraw { id: "00000000000000a1", why: "lost" }]
     let lost: Vec<Enrollment> = [.Issue { id: "00000000000000b1", hash: std.text.repeat("3", 64), user: "ada", expires: 9, scopes: [Scope { org: "acme", role: .Read }] }, .Reissue { replaces: "00000000000000b1", id: "00000000000000b2", hash: std.text.repeat("4", 64), user: "ada", expires: 9, scopes: [Scope { org: "acme", role: .Read }] }, .Withdraw { id: "00000000000000b2", why: "done" }]
     let runs: Vec<Vec<Enrollment>> = []
-    let agents: Vec<Enrollment> = [.Agent { name: "bot", owner: "ada", display: "", lands_per_hour: 2, bytes_per_day: 9 }, .Limits { name: "bot", lands_per_hour: 3, bytes_per_day: 9 }, .Disable { who: .User { name: "bot" }, why: "off" }]
+    let agents: Vec<Enrollment> = [.Agent { name: "bot", owner: "ada", display: "", lands_per_hour: 2, bytes_per_day: 9 }, .Limits { name: "bot", lands_per_hour: 3, bytes_per_day: 9 }, .Limits { name: "ada", lands_per_hour: 0, bytes_per_day: 7 }, .Disable { who: .User { name: "bot" }, why: "off" }]
     let links: Vec<Enrollment> = [.Link { user: "ada", issuer: "https://i", subject: "1" }, .Link { user: "ada", issuer: "https://i", subject: "2" }, .Unlink { issuer: "https://i", subject: "1" }]
     for rest in [people, roles, tokens, lost, agents, links] {
         let run: Vec<Enrollment> = [.User { name: "ada", display: "" }, .Org { name: "acme", display: "" }]
@@ -59,6 +59,7 @@ test "after a power cut at any disk operation, every directory change, role give
                         let r = Repo.open_with("/r", 1)?
                         defer Repo.close(move r)
                         let d = r.directory()
+                        assert !(d.user("ada") is .Some(u) && u.bytes_per_day is .Some(_)) || format_at("/r")? == USER_LIMITS_FORMAT
                         assert d.records().len() == i - 1 || (answer == "unknown" && d.records().len() == i)
                         if i > 1 && d.records().len() == i - 1 { assert d.holds(ops[i - 2], "") }
                         assert answer == "unknown" || !d.holds(ops[i - 1], "")
@@ -100,4 +101,23 @@ test "a join answered unknown, then undone by someone else, is not redone when s
         }
     }
     assert lost > 0
+}
+
+/// The format the format file of the repository in `dir` names.
+priv fn format_at(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { parse_format(std.bytes.to_str(std.sys.Fs.read(std.path.join(dir, FORMAT_FILE))?) ?? "") }
+
+test "a user's own limit raises the directory to format 3 before its record, which this build reopens, and users, agents and an agent's limits leave it at 1" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, LogStore.None } {
+        {
+            let r = Repo.open("/r")?
+            defer Repo.close(move r)
+            for e in [Enrollment.User { name: "ada", display: "" }, .Agent { name: "bot", owner: "ada", display: "", lands_per_hour: 2, bytes_per_day: 9 }, .Limits { name: "bot", lands_per_hour: 3, bytes_per_day: 9 }] { r.enroll(e, .None, "")? }
+            assert format_at("/r")? == FORMAT
+            r.enroll(.Limits { name: "ada", lands_per_hour: 0, bytes_per_day: 7 }, .None, "")?
+            assert format_at("/r")? == USER_LIMITS_FORMAT
+        }
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.user("ada") is .Some(u) && u.bytes_per_day == .Some(7)
+    }
 }

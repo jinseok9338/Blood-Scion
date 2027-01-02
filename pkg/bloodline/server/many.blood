@@ -4,7 +4,7 @@ namespace bloodline.server
 /// Serves the [[Repos]] of the root `root` over [[bloodline.Host]]: the list, making and deleting
 /// them, and each one's [[bloodline.Api]] under `/r/{org}/{repo}` from a [[Live]] over its one open
 /// [[Served]], over its own records in the stores.
-/// An agent over its lands an hour or bytes a day gets 429 with `Retry-After` before its request reaches the store.
+/// A user over its bytes a day, or an agent over its lands an hour, gets 429 with `Retry-After` before its request reaches the store; the operator has no limits.
 pub layer Many(root: str): bloodline.Host needs { Repos, bloodline.Squeeze, std.sys.Fs, std.sys.Random, bloodline.BlobStores, bloodline.LogStores, Identity, Audit, std.sys.Clock } {
     fn repos(authorization: Option<str>) -> Vec<bloodline.RepoName> fails { http.Answered } { repos_seen(authorization) }
     fn make_repo(r: bloodline.RepoName, authorization: Option<str>) -> bloodline.RepoName fails { http.Answered } { make_answer(r, authorization)? }
@@ -114,7 +114,7 @@ priv fn repo_answer(root: str, org: str, name: str, mut r: http.At<bloodline.Api
     let n = kept_name("repo", org, name) catch { http.Answered { answer } => return answer }
     let need = need_of(r.method(), (r.req.route_pattern() ?? "").to_owned(), n.org, n.name)
     let .Some(p) = Identity.permit(r.header("authorization"), need) else { return answer("repo", 403, bloodline.Problem { error: "forbidden", why: "this token may not do this here" }).answer }
-    if limited(p.actor(), r.method(), (r.req.route_pattern() ?? "").to_owned(), r.req.body_bytes().len()) is .Some(wait) { return wait }
+    if limited(p, r.method(), (r.req.route_pattern() ?? "").to_owned(), r.req.body_bytes().len()) is .Some(wait) { return wait }
     let .Some(s) = Repos.find(n) else { return answer("repo", 404, bloodline.Missing { kind: .Repository, name: n.text() }.problem()).answer }
     defer Served.release(move s)
     try {
@@ -125,24 +125,28 @@ priv fn repo_answer(root: str, org: str, name: str, mut r: http.At<bloodline.Api
     }
 }
 
-/// The 429 an agent `actor` gets when request `method` on `pattern` with `len` bytes of body is
-/// over its limits, with `Retry-After` in seconds; `.None` for one within them or no agent's.
-priv fn limited(actor: str, method: http.Method, pattern: str, len: u64) -> Option<http.Response> needs { Repos, Audit, std.sys.Clock } {
-    let (lands, bytes) = counts(method, pattern, len)
-    if lands == 0 && bytes == 0 { return .None }
+/// The 429 the user of permit `p` gets when request `method` on `pattern` with `len` bytes of body
+/// is over its limits ([[bloodline.User.limits]]), with `Retry-After` in seconds; `.None` for one
+/// within them, the operator's, or a land by a user who is no agent.
+priv fn limited(p: bloodline.permit.Permit, method: http.Method, pattern: str, len: u64) -> Option<http.Response> needs { Repos, Audit, std.sys.Clock } {
+    let (counted, bytes) = counts(method, pattern, len)
+    if p.everywhere() || counted + bytes == 0 { return .None }
+    let actor = p.actor()
     let .Some(u) = Repos.user(actor) else { return .None }
-    let .Some(limits) = u.agency else { return .None }
+    let limits = u.limits()
+    let lands = if limits.lands_per_hour == 0 { 0 } else { counted }
+    if lands == 0 && bytes == 0 { return .None }
     let taken = Repos.take_quota(actor, limits, std.sys.Clock.wall().ns.to_u64() / 1_000_000, lands, bytes) catch { std.sys.IoError { kind, path } => return .Some(internal("quota", "${std.text.show(kind)} $path").answer) }
     let .Some(ms) = taken else { return .None }
     let secs = (ms + 999) / 1000
-    Audit.record(Event { event: "refused", who: actor.clone(), route: pattern.clone(), status: 429, detail: "agent limit" })
-    .Some(http.Response.json(429, bloodline.Problem { error: "rate_limited", why: "this agent is over its ${if lands > 0 { "lands an hour" } else { "bytes a day" }}: try again in $secs seconds" }).with_header("retry-after", "$secs"))
+    Audit.record(Event { event: "refused", who: actor.clone(), route: pattern.clone(), status: 429, detail: "write limit" })
+    .Some(http.Response.json(429, bloodline.Problem { error: "rate_limited", why: "this user is over its ${if lands > 0 { "lands an hour" } else { "bytes a day" }}: try again in $secs seconds" }).with_header("retry-after", "$secs"))
 }
 
-/// Agent `name`'s limits and what is left, for the operator, the agent or its owner.
+/// User `name`'s limits and what is left, for the operator, the user or an agent's owner.
 priv fn quota_answer(name: str, authorization: Option<str>) -> bloodline.QuotaLine needs { Repos, Identity, Audit, std.sys.Clock } fails { http.Answered } {
     let u = user_of("quota", name)?
-    let .Some(limits) = u.agency else { fail answer("quota", 404, bloodline.Missing { kind: .User, name: name.clone() }.problem()) }
-    if Identity.permit(authorization, Need.Own { user: name.clone() }) is .None && Identity.permit(authorization, Need.Own { user: limits.owner.clone() }) is .None { fail answer("quota", 403, bloodline.Forbidden { name: name.clone() }.problem()) }
-    Repos.quota_left(name, limits, std.sys.Clock.wall().ns.to_u64() / 1_000_000)
+    let owner = if u.agency is .Some(a) { a.owner.clone() } else { "" }
+    if Identity.permit(authorization, Need.Own { user: name.clone() }) is .None && Identity.permit(authorization, Need.Own { user: owner }) is .None { fail answer("quota", 403, bloodline.Forbidden { name: name.clone() }.problem()) }
+    Repos.quota_left(name, u.limits(), std.sys.Clock.wall().ns.to_u64() / 1_000_000)
 }

@@ -66,7 +66,7 @@ impl verify.Sut<WinState, WinAct> for WinSut {
 priv fn win_replay(acts: [WinAct]) -> WinState needs { std.sys.Fs } fails { std.sys.IoError, bloodline.AlreadyOpen, bloodline.Broken } {
     let lock = bloodline.hosts.RootLock.take("/q")?
     defer bloodline.hosts.RootLock.release(move lock)
-    let limits = bloodline.Agency { owner: "bo", lands_per_hour: 3, bytes_per_day: 1 }
+    let limits = bloodline.AgentLimits { lands_per_hour: 3, bytes_per_day: 1 }
     let q = Quotas.open(lock.hosting())?
     let now: u64 = 1_000 * HOUR_MS
     let refused = false
