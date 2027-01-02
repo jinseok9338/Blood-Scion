@@ -80,3 +80,18 @@ test "a pointer move sent again with its key answers where the pointer is and ne
         assert move_status(api, "prod", bloodline.MoveRequest { at: "main@1", why: "x", key: "not a key" })? == 400
     }
 }
+
+test "every route that writes a record runs on a worker, so a pointer move waiting on its sync never holds up the thread that answers reads" {
+    let reads: Vec<str> = ["start_upload", "get_blobs"]
+    let writes: Vec<str> = []
+    let on_reactor: Vec<str> = []
+    for api in [bloodline.Api.Http.contract(), bloodline.Host.Http.contract()] {
+        for ep in api.endpoints {
+            if ep.method is http.Method.Get || reads.contains(ep.operation) { continue }
+            writes.push(ep.operation.clone())
+            if !(ep.body_plan is http.BodyPlan.Worker { .. }) { on_reactor.push(ep.operation.clone()) }
+        }
+    }
+    assert writes.len() > 30 && writes.contains("move_pointer")
+    assert on_reactor.is_empty()
+}

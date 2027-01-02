@@ -145,7 +145,7 @@ pub shareable service Api {
     /// Moves pointer `name`, making it on its first move. After that it goes only forward along
     /// main or back to a position it held before (409 otherwise). A move to where it points
     /// changes nothing.
-    @http.post(path: "/env/{name}", max_body: 131072)
+    @http.post(path: "/env/{name}", max_body: 131072, body_plan: .Worker)
     @http.body(m)
     @http.headers(authorization: "Authorization")
     fn move_pointer(name: str, m: MoveRequest, authorization: Option<str>) -> Pointer fails { http.Answered }
