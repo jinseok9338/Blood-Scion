@@ -8,7 +8,7 @@ priv fn two_sets(api: bloodline.Api.Http.Client, author: str) -> Vec<bloodline.C
 }
 
 test "drafts sent together get the ids the client computed, in one log record, and land as one stack; sent again they write nothing" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.Mem, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let sets = two_sets(api, "t")?
         let before = bloodline.LogStore.read_from(0)?.len()
@@ -25,7 +25,7 @@ test "drafts sent together get the ids the client computed, in one log record, a
 
 test "a stack sent under a token whose name becomes the author stays whole" {
     let t = Tokens.parse(token_line("bl_imp", "importer", 9_999_999_999))?
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Roles.Given([("bl_alice", "alice", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, Roles.Given([("bl_alice", "alice", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let sets = two_sets(api, "t")?
         let ids = api.commit_many(sets, .Some("Bearer bl_alice"))?
@@ -36,7 +36,7 @@ test "a stack sent under a token whose name becomes the author stays whole" {
 }
 
 test "a stack with one draft refused stores none of it, with the refusal's own status" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.Mem, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let sets = two_sets(api, "t")?
         let missing = bloodline.Changeset { changes: [bloodline.Change { path: "g", blob: std.text.repeat("1", 64) }], ..sets[1].clone() }

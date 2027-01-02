@@ -2,10 +2,10 @@ namespace bloodline.server
 
 test "over HTTP only the operator links a sign-in to a user and unlinks it, and one linked to another user is refused" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+    provide { RepoBase, std.sys.MemFs, std.sys.Clock.Fixed, Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+        provide { Hosted, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), Bare, Gate(t, 1000) } {
             let op = bloodline.permit.operator("root")
             for u in ["bo", "ada"] {
                 Repos.enroll(.User { name: u.clone(), display: "" }, .None, "", op)?

@@ -1,7 +1,7 @@
 namespace bloodline.server
 
 test "the server's export steps do nothing until main is lag positions ahead, then bring the export to main and log the pack" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let _ = land_paths(api, ["a", "b/c"])?
         assert Exporter.export_step(2) == .Idle

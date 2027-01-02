@@ -1,10 +1,10 @@
 namespace bloodline.server
 
 test "a token is issued over HTTP once with its secret, listed and withdrawn without it, and the log never holds the secret" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, Identity.Anyone, Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, Repos.On(lock.hosting(), names), Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, .None)?
             let got = host.issue_token("ada", bloodline.NewToken { days: 30, scopes: [bloodline.ScopeAsk { at: "default/main", role: "land" }, bloodline.ScopeAsk { at: "acme", role: "read" }] }, .None)?
@@ -25,10 +25,10 @@ test "a token is issued over HTTP once with its secret, listed and withdrawn wit
 }
 
 test "a token for no days or more than 366, with no scopes or a bad one, for a missing or disabled user, or another user's to withdraw, is refused" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, Identity.Anyone, Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, Repos.On(lock.hosting(), names), Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             for u in ["ada", "bo"] { let _ = host.make_user(bloodline.NewPrincipal { name: u.clone() }, .None)? }
             let bo = host.issue_token("bo", bloodline.NewToken { days: 1, scopes: [bloodline.ScopeAsk { at: "default", role: "read" }] }, .None)?
@@ -58,7 +58,7 @@ test "an issue sent again over HTTP with its request key answers a new token and
     provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Live, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, Repos.On(lock.hosting(), names), Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, .None)?
             let ask = bloodline.NewToken { days: 1, scopes: [bloodline.ScopeAsk { at: "default", role: "read" }], key: "AAAAAAAAAAAAAAAAAAAAAA" }

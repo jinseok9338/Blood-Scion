@@ -21,7 +21,7 @@ test "a tag annotated or not mirrors as the git object real git names, and the s
 }
 
 test "tags over HTTP are made once, refused when they would move, and deleted with the reason kept" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let _ = land_paths(api, ["a"])?
         let _ = land_paths(api, ["b"])?
@@ -47,7 +47,7 @@ test "tags over HTTP are made once, refused when they would move, and deleted wi
 
 test "a pointer over HTTP moves forward or back to where it was, and keeps who moved it and why" {
     let t = Tokens.parse("")?
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Roles.Given([("bl_deploy", "deploy", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, Roles.Given([("bl_deploy", "deploy", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let auth: Option<str> = .Some("Bearer bl_deploy")
         for p in ["a", "b", "c"] { let _ = land_paths(api, [p.clone()])? }
@@ -69,7 +69,7 @@ test "a pointer over HTTP moves forward or back to where it was, and keeps who m
 }
 
 test "a pointer move sent again with its key answers where the pointer is and never moves it back, and a key that is not one is refused" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         for p in ["a", "b"] { let _ = land_paths(api, [p.clone()])? }
         let mine = bloodline.MoveRequest { at: "main@1", why: "deploy", key: "k1" }

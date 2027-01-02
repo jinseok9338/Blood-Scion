@@ -35,7 +35,7 @@ priv fn every_route() -> Vec<(http.Method, str, str)> {
 priv fn routers() -> (http.Router, http.Router) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, bloodline.Squeeze, Identity, Audit } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict } {
     let (lock, names) = bloodline.open_root("/s")?
     defer bloodline.hosts.RootLock.release(move lock)
-    let alone = provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names.clone()), Many("/s"), bloodline.Host.Http.App, Bare } { http.compile_app()? }
+    let alone = provide { Hosted, Repos.On(lock.hosting(), names.clone()), Many("/s"), Bare } { http.compile_app()? }
     let shared = provide { bloodline.LogStores.Mem, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, Bare } { http.compile_app()? }
     (alone, shared)
 }

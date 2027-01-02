@@ -49,7 +49,7 @@ test "a server whose open-file limit leaves no room for another repository answe
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, Audit.Mem, std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, Bare, GitRoutes.Of, Trails.Of, Exporter.Every, Open, NoRepoRoom, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
+        provide { Hosted, Repos.On(lock.hosting(), names), Many("/s"), Bare, GitRoutes.Of, Trails.Of, Exporter.Every, Open, NoRepoRoom, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
             let refused = made(1)
             assert refused.status == 507 && refused.body_text()? == std.json.encode(bloodline.Problem { error: "files", why: "the server's open-file limit leaves no room for another repository's files; raise the limit (ulimit -n, LimitNOFILE=) and restart the server" })
             assert http.call_exchange(http.TestReq.get("/repos")).status == 200
@@ -66,7 +66,7 @@ test "making a repository without a token is answered 401 before the open-file r
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, Audit.Mem, std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.FromTokens(t), Roles.Given([]) } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, Bare, SignIns.None, Login, GitRoutes.Of, Trails.Of, Exporter.Every, Gate(t, 1000), NoRepoRoom, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
+        provide { Hosted, Repos.On(lock.hosting(), names), Many("/s"), Bare, SignIns.None, Login, GitRoutes.Of, Trails.Of, Exporter.Every, Gate(t, 1000), NoRepoRoom, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
             assert made(1).status == 401
             let body = std.json.encode(bloodline.RepoName { org: "acme", name: "r1" })
             let signed = exchange_as(http.TestReq.post("/repos").header("content-type", "application/json").body_bytes(std.bytes.of_str(body)), "$admin")

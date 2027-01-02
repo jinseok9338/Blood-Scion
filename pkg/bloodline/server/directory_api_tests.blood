@@ -3,10 +3,10 @@ namespace bloodline.server
 test "users, orgs and nested teams are made, joined, left and disabled over HTTP, each change naming the token that sent it, and one in effect writes nothing" {
     let admin = "bl_admin-token"
     let t = Tokens.parse("${token_line(admin, "root", 2000)}\n")?
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Roles.Given([]), Identity.FromTokens(t), Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, Roles.Given([]), Identity.FromTokens(t), Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, Repos.On(lock.hosting(), names), Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let by: Option<str> = .Some("Bearer $admin")
             assert host.make_user(bloodline.NewPrincipal { name: "ada", display: "Ada" }, by)?.display == "Ada"
@@ -35,10 +35,10 @@ test "users, orgs and nested teams are made, joined, left and disabled over HTTP
 }
 
 test "a bad name or reason answers 400, a missing principal 404, and a taken name or a disabled one asked to take more 409" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, Identity.Anyone, Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, Repos.On(lock.hosting(), names), Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = host.make_user(bloodline.NewPrincipal { name: "ada" }, .None)?
             let _ = host.make_team("default", bloodline.NewTeam { name: "eng" }, .None)?

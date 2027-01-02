@@ -17,10 +17,10 @@ test "the JSON-lines export sends, page by page, the same lines as the paged tra
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+    provide { RepoBase, std.sys.MemFs, std.sys.Clock.Fixed, Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Gate(t, 1000), GitRoutes.Of, Trails.Of, Exporter.Every, Room.Plenty, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
+        provide { Hosted, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), Gate(t, 1000), GitRoutes.Of, Trails.Of, Exporter.Every, Room.Plenty, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
             let op = bloodline.permit.operator("root")
             for n in ["web", "api"] { Repos.make(bloodline.RepoName { org: "acme", name: n.clone() }, .None, op)? }
             for e in [bloodline.Enrollment.User { name: "bo", display: "" }, .Grant { to: .User { name: "bo" }, org: "acme", repo: "", role: .Land }] { Repos.enroll(e, .None, "", op)? }

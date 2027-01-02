@@ -1,5 +1,16 @@
 namespace bloodline.server
 
+/// The layers a server test's repository runs on beside its disk: live threads, the compression
+/// lane, fixed randomness and no remote blob or log store.
+priv bundle RepoBase = { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None }
+
+/// One repository served to a loopback client: anyone may call, requests are audited in memory,
+/// and the repository opens fresh.
+priv bundle OneRepo = { Identity.Anyone, Audit.Mem, Opener.Fresh, bloodline.Api.Http.App, http.Call.Loopback }
+
+/// A server of many repositories with no remote blob or log stores, answering over HTTP.
+priv bundle Hosted = { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.Host.Http.App }
+
 priv fn landed_edit(r: bloodline.Repo, parent: str, path: str, text: str) -> str
     needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore }
     fails { std.sys.IoError, bloodline.Invalid, bloodline.Missing, bloodline.Conflict, bloodline.Damaged, bloodline.Broken }
@@ -17,7 +28,7 @@ priv fn land_two_edits() -> (str, str) needs { bloodline.Squeeze, std.sys.Fs, st
 }
 
 test "an empty repository has no head and no log" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         assert api.head()? == ""
         assert api.log(.None, .None)?.is_empty()
@@ -25,9 +36,9 @@ test "an empty repository has no head and no log" {
 }
 
 test "head and log over HTTP show what was landed, newest first" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let (v1, v2) = land_two_edits()?
-        provide { Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             assert api.head()? == v2
             assert [line.id.clone() for line in api.log(.None, .None)?] == [v2.clone(), v1.clone()]
@@ -38,9 +49,9 @@ test "head and log over HTTP show what was landed, newest first" {
 }
 
 test "the log limit is capped and a bad limit is a client error" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let _ = land_two_edits()?
-        provide { Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
             assert http.call(.Get, "/log?limit=999999").status == 200
             assert http.call(.Get, "/log?limit=nope").status == 400
             assert http.call(.Get, "/nope").status == 404
@@ -49,7 +60,7 @@ test "the log limit is capped and a bad limit is a client error" {
 }
 
 test "llms.txt explains the server and lists every endpoint it serves" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let res = http.call(.Get, "/llms.txt")
         assert res.status == 200
         let text = std.bytes.to_str(res.body.as_bytes())?
@@ -67,7 +78,7 @@ test "llms.txt explains the server and lists every endpoint it serves" {
 }
 
 test "a blob reads back byte for byte under the id its upload returned" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let bytes: Vec<u8> = [0, 1, 2, 255, 10, 13]
         let id = api.put_blob(bytes, .None)?
@@ -78,7 +89,7 @@ test "a blob reads back byte for byte under the id its upload returned" {
 }
 
 test "a malformed blob id is a 400 with the reason and an unknown one is a 404" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let bad = http.call(.Get, "/blobs/nope")
         assert bad.status == 400
         let problem = std.json.decode_bytes<bloodline.Problem>(bad.body.as_bytes())?
@@ -97,7 +108,7 @@ test "PUT /blobs and an upload part each take at most one part, the size send_bl
 }
 
 test "a blob corrupted on disk is a server error, not the caller's" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let id = api.put_blob([104, 101, 108, 108, 111], .None)?
         let pack = std.sys.Fs.read("/r/blobs.pack")?
@@ -153,7 +164,7 @@ test "an upload part over 8 MiB is refused before the server reads it" {
 }
 
 test "a missing blob answers 404 and a damaged one 500, each naming the blob" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.None, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let missing = bloodline.hex_id(std.bytes.of_str("never sent"))
         let damaged = bloodline.hex_id(std.bytes.of_str("damaged"))
         let rec = bloodline.pack_record(damaged, "", 0, bloodline.pack_blob(std.bytes.of_str("something else"))).view_of().to_vec()
@@ -174,7 +185,7 @@ test "a missing blob answers 404 and a damaged one 500, each naming the blob" {
 }
 
 test "git fields sent with a commit over HTTP come back in the log, and a gitlink with a blob is a 400" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str("target"), .None)?
         let sub = bloodline.Change { path: "sub", kind: .Some(.Gitlink { commit: std.text.repeat("a", 40) }) }
@@ -190,7 +201,7 @@ test "git fields sent with a commit over HTTP come back in the log, and a gitlin
 }
 
 test "blobs sent in batches over HTTP come back as their ids in the order added, are held only until sent, and each reads back whole" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Identity.Anyone, Audit.Mem, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, Authorized.Of(bloodline.permit.operator("test")), Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let first = api.put_blob(std.bytes.of_str("version 1"), .None)?
         let sent: Vec<Vec<u8>> = [std.bytes.of_str("version 2"), std.bytes.of_str("other"), std.bytes.of_str("version 2"), [0u8 for _ in 0..600_000]]

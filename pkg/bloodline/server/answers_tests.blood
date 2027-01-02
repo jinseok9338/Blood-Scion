@@ -53,7 +53,7 @@ test "a blob answer past one step that does not fit the bound is answered 503 wi
 }
 
 test "a batch answer stops once it passes BATCH_BYTES, holding at most that and one blob" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = bloodline.Repo.open("/r")?
         defer bloodline.Repo.close(move r)
         let ids: Vec<str> = []

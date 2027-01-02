@@ -25,7 +25,7 @@ test "after a power cut at any disk operation of a repository's deletion, a dele
     let past = false
     while !past {
         k += 1
-        provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None } {
+        provide { std.sim.SimDisk(), std.sys.SimFs, RepoBase } {
             let done = delete_with_fault(k)?
             if !done { failed += 1 }
             past = done && failed > 0
@@ -71,7 +71,7 @@ test "after a power cut at any disk operation of deleting default/main, it is wh
     let past = false
     while !past {
         k += 1
-        provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.LogStores.Mem } {
+        provide { std.sim.SimDisk(), std.sys.SimFs, RepoBase, bloodline.LogStores.Mem } {
             let done = delete_first_with_fault(k)?
             if !done { failed += 1 }
             past = done && failed > 0

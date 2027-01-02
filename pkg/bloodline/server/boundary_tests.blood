@@ -204,7 +204,7 @@ test "the request fuzz reaches every route the server answers: each target resol
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.None, Audit.Mem, std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, SignIns.None } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, Bare, Login, GitRoutes.Of, Trails.Of, Exporter.Every, Open, Room.Plenty, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
+        provide { Hosted, Repos.On(lock.hosting(), names), Many("/s"), Bare, Login, GitRoutes.Of, Trails.Of, Exporter.Every, Open, Room.Plenty, Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES), Hardened(counts) } {
             let router = http.compile_exchange()?
             let seen: Set<u64> = Set.new()
             for x in targets() {
