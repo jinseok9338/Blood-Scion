@@ -1,5 +1,5 @@
 /// Agents' write limits: how many lands an hour and bytes a day each has used, in windows that
-/// slide with the clock. No IO.
+/// slide with the clock, kept on disk ([[read_used]]) so a restart keeps them.
 namespace bloodline.server
 
 /// An hour and a day, in milliseconds.
@@ -46,40 +46,90 @@ priv fn Window.take_from(mut w: Window, now: u64, amount: u64, limit: u64, span:
     .Some(span)
 }
 
+/// Whether `at` is in the window of `span` at `now`: no older than `span`.
+priv fn Window.keeps(at: u64, now: u64, span: u64) -> bool { at + span > now }
+
 /// An agent's two windows: lands over the last hour, bytes over the last day.
 pub struct Used {
     priv lands: Window
     priv bytes: Window
 }
 
-/// The agents' windows a server keeps: in memory since it started.
-// shortcut: a restart forgets what agents used; count from the log once records carry server time (step 8).
-pub struct Quotas {
-    priv by_agent: Mutex<Map<str, Used>>
+/// The agents' windows, the used file, and how many takes it holds.
+priv struct Taken {
+    priv by_agent: Map<str, Used>
+    priv file: std.os.Fd
+    priv held: u64
 }
 
-pub fn Quotas.new() -> Quotas { Quotas { by_agent: Mutex.new(Map.new()) } }
+/// The agents' windows a server keeps, and the file of the root every take is synced to first.
+pub struct Quotas {
+    priv kept: Mutex<Taken>
+    priv h: bloodline.hosts.Hosting
+}
 
-/// Lets go of what the agents used.
-pub fn Quotas.close(move q: Quotas) {
-    let Quotas { by_agent } = move q
-    let _ = Mutex.into_inner(move by_agent)
+/// The windows the root `h`'s used file holds.
+pub fn Quotas.open(h: bloodline.hosts.Hosting) -> Quotas needs { std.sys.Fs } fails { std.sys.IoError, bloodline.Broken } {
+    let (takes, file) = read_used(h)?
+    let k = Taken { by_agent: Map.new(), file, held: takes.len() }
+    for t in takes { k.note(t) }
+    Quotas { kept: Mutex.new(k), h: h.clone() }
+}
+
+/// Lets go of what the agents used; the file keeps it.
+pub fn Quotas.close(move q: Quotas) needs { std.sys.Fs } {
+    let Quotas { kept, h: _ } = move q
+    let Taken { by_agent: _, file, held: _ } = Mutex.into_inner(move kept)
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// Puts take `t` back in its agent's windows, as it was taken.
+priv fn Taken.note(mut k: Taken, t: Take) {
+    let u = k.by_agent.get_cloned(t.agent) ?? Used { lands: Window.empty(), bytes: Window.empty() }
+    if t.lands > 0 { u.lands.used.push((t.at, t.lands)) }
+    if t.bytes > 0 { u.bytes.used.push((t.at, t.bytes)) }
+    k.by_agent.insert(t.agent.clone(), u)
+}
+
+/// The takes of `k` still in a window at `now`, oldest first within each agent.
+priv fn Taken.live(k: Taken, now: u64) -> Vec<Take> {
+    let out: Vec<Take> = []
+    for agent in k.by_agent.keys_view() {
+        let .Some(u) = k.by_agent.get_view(agent) else { continue }
+        for (at, n) in u.lands.used { if Window.keeps(at, now, HOUR_MS) { out.push(Take { at, agent: agent.clone(), lands: n, bytes: 0 }) } }
+        for (at, n) in u.bytes.used { if Window.keeps(at, now, DAY_MS) { out.push(Take { at, agent: agent.clone(), lands: 0, bytes: n }) } }
+    }
+    out
 }
 
 /// What request `lands` lands and `bytes` bytes by the agent of `limits` at `now` (ms) may take:
-/// `.None` when taken, or the milliseconds until it would fit.
-pub fn Quotas.take(q: Quotas, agent: str, limits: bloodline.Agency, now: u64, lands: u64, bytes: u64) -> Option<u64> {
-    q.by_agent.with { mut m =>
-        let u = m.get_cloned(agent) ?? Used { lands: Window.empty(), bytes: Window.empty() }
+/// `.None` when taken, or the milliseconds until it would fit. A take is synced to the used file
+/// before this answers; one that fails to be is still counted until a restart.
+pub fn Quotas.take(q: Quotas, agent: str, limits: bloodline.Agency, now: u64, lands: u64, bytes: u64) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } requires agent.len() >= 1 && agent.len() <= bloodline.hosts.MAX_PART {
+    q.kept.with { mut k =>
+        let u = k.by_agent.get_cloned(agent) ?? Used { lands: Window.empty(), bytes: Window.empty() }
         let wait = if lands > 0 { u.lands.take(now, lands, limits.lands_per_hour, HOUR_MS) } else { u.bytes.take(now, bytes, limits.bytes_per_day, DAY_MS) }
-        m.insert(agent.clone(), u)
+        k.by_agent.insert(agent.clone(), u)
+        if wait is .Some(_) || lands + bytes == 0 { return wait }
+        let t = Take { at: now, agent: agent.clone(), lands: if lands > 0 { lands } else { 0 }, bytes: if lands > 0 { 0 } else { bytes } }
+        let live = k.live(now)
+        if k.held >= 2 * live.len() + USED_SLACK {
+            write_used(q.h, live)?
+            let fresh = std.sys.Fs.open(std.path.join(q.h.root(), bloodline.hosts.USED), std.sys.OpenHow.ReadWrite)?
+            std.sys.Fs.close_quiet(std.mem.replace(mut k.file, fresh))
+            k.held = live.len()
+        } else {
+            let _ = std.sys.Fs.write_at(k.file, k.held * TAKE_WIDTH, take_bytes(t).view_of())?
+            std.sys.Fs.sync(k.file, std.os.SyncMode.Stable)?
+            k.held += 1
+        }
         wait
     }
 }
 
 /// What agent `agent` with `limits` has left at `now` (ms).
 pub fn Quotas.left(q: Quotas, agent: str, limits: bloodline.Agency, now: u64) -> bloodline.QuotaLine {
-    let (lands, bytes) = q.by_agent.with { mut m => if m.get_view(agent) is .Some(u) { (u.lands.total(now, HOUR_MS), u.bytes.total(now, DAY_MS)) } else { (0u64, 0u64) } }
+    let (lands, bytes) = q.kept.with { mut k => if k.by_agent.get_view(agent) is .Some(u) { (u.lands.total(now, HOUR_MS), u.bytes.total(now, DAY_MS)) } else { (0u64, 0u64) } }
     bloodline.QuotaLine { lands_per_hour: limits.lands_per_hour, lands_left: if lands < limits.lands_per_hour { limits.lands_per_hour - lands } else { 0 }, bytes_per_day: limits.bytes_per_day, bytes_left: if bytes < limits.bytes_per_day { limits.bytes_per_day - bytes } else { 0 } }
 }
 

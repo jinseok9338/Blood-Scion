@@ -12,16 +12,18 @@ priv struct WinState {
 priv enum WinAct {
     Take { n: u8 },
     Tick { secs: u8 },
+    Restart,
 }
 
-/// A take fits when what the last ten seconds hold and it come to at most 3; time drops the oldest.
+/// A take fits when what the last ten seconds hold and it come to at most 3; time drops the oldest,
+/// and a restart drops nothing.
 @derive(Copy)
 priv struct WinModel {}
 
 impl verify.Model<WinState, WinAct> for WinModel {
     fn init(_m: Self, mut out: Vec<WinState>) { out.push(WinState { ages: [0u8 for _ in 0..10u64], refused: false }) }
     fn actions(_m: Self, _s: WinState, mut out: Vec<WinAct>) {
-        for a in [WinAct.Take { n: 1 }, WinAct.Take { n: 2 }, WinAct.Take { n: 4 }, WinAct.Tick { secs: 1 }, WinAct.Tick { secs: 4 }, WinAct.Tick { secs: 10 }] { out.push(a) }
+        for a in [WinAct.Take { n: 1 }, WinAct.Take { n: 2 }, WinAct.Take { n: 4 }, WinAct.Tick { secs: 1 }, WinAct.Tick { secs: 4 }, WinAct.Tick { secs: 10 }, WinAct.Restart] { out.push(a) }
     }
     fn step(_m: Self, s: WinState, a: WinAct) -> Option<WinState> {
         let next = WinState { ages: s.ages.clone(), refused: false }
@@ -36,6 +38,7 @@ impl verify.Model<WinState, WinAct> for WinModel {
                 for i in 0..10u64 { if i + secs.to_u64() < 10 { aged[i + secs.to_u64()] = s.ages[i] } }
                 next.ages = aged
             },
+            WinAct.Restart => {},
         }
         .Some(next)
     }
@@ -49,29 +52,56 @@ priv struct WinSut {
     acts: Vec<WinAct>
 }
 
+/// A model second: a tenth of the hour an agent's lands are counted over.
+priv const TICK_MS: u64 = 360_000
+
 impl verify.Sut<WinState, WinAct> for WinSut {
     fn reset(mut sut: Self) { sut.acts = [] }
     fn apply(mut sut: Self, a: WinAct) fails { verify.Refused } { sut.acts.push(a) }
-    fn observe(sut: Self) -> WinState {
-        let w = Window.empty()
-        let now: u64 = 100_000
-        let refused = false
-        for a in sut.acts {
-            match a {
-                WinAct.Take { n } => { refused = w.take(now, n.to_u64(), 3, 10_000) is .Some(_) },
-                WinAct.Tick { secs } => {
-                    now += secs.to_u64() * 1000
-                    refused = false
-                },
-            }
-        }
-        let suffix: Vec<u64> = [w.total(now + j * 1000, 10_000) for j in 0..11u64]
-        let ages: Vec<u8> = [(suffix[9 - i] - suffix[10 - i]).to_u8() for i in 0..10u64]
-        WinState { ages, refused }
-    }
+    fn observe(sut: Self) -> WinState { provide { std.sys.MemFs } { win_replay(sut.acts) ?? WinState { ages: [], refused: true } } }
 }
 
-test "an agent's window takes what fits its limit over the last span and drops what ages out, as the model does, every reachable step" {
+/// The windows of agent `bot`, allowed 3 lands an hour, after `acts` on a server root on disk,
+/// each restart closing its [[Quotas]] and opening them again from the used file.
+priv fn win_replay(acts: [WinAct]) -> WinState needs { std.sys.Fs } fails { std.sys.IoError, bloodline.AlreadyOpen, bloodline.Broken } {
+    let lock = bloodline.hosts.RootLock.take("/q")?
+    defer bloodline.hosts.RootLock.release(move lock)
+    let limits = bloodline.Agency { owner: "bo", lands_per_hour: 3, bytes_per_day: 1 }
+    let q = Quotas.open(lock.hosting())?
+    let now: u64 = 1_000 * HOUR_MS
+    let refused = false
+    let broken = false
+    for a in acts {
+        match a {
+            WinAct.Take { n } => {
+                let got: Option<Option<u64>> = try q.take("bot", limits, now, n.to_u64(), 0)
+                if got is .Some(w) { refused = w is .Some(_) } else { broken = true }
+            },
+            WinAct.Tick { secs } => {
+                now += secs.to_u64() * TICK_MS
+                refused = false
+            },
+            WinAct.Restart => {
+                let next: Option<Quotas> = try Quotas.open(lock.hosting())
+                match move next {
+                    .Some(n) => {
+                        Quotas.close(move q)
+                        q = move n
+                    },
+                    .None => { broken = true },
+                }
+                refused = false
+            },
+        }
+        if broken { break }
+    }
+    let suffix: Vec<u64> = [3 - q.left("bot", limits, now + j * TICK_MS).lands_left for j in 0..11u64]
+    Quotas.close(move q)
+    let ages: Vec<u8> = [(suffix[9 - i] - suffix[10 - i]).to_u8() for i in 0..10u64]
+    WinState { ages, refused: refused || broken }
+}
+
+test "an agent's window on disk takes what fits its limit over the last span, drops what ages out and forgets nothing on a restart, as the model does, every reachable step" {
     let sp = verify.spec<WinModel, WinState, WinAct>(WinModel {})
     let space = sp.explore(.{ name: "window" })
     let sut = WinSut { acts: [] }
