@@ -1,10 +1,10 @@
 namespace bl
 
 test "bl repo lists, creates and deletes a server's repositories, and a clone of one finds only its own files" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             assert repo_lines(host, "http://local/", .List, "")? == ["default/main"]
             assert repo_lines(host, "http://local/", .Create, "acme/web")? == ["made acme/web: bl clone http://local/r/acme/web <dir>"]
@@ -27,10 +27,10 @@ test "bl repo lists, creates and deletes a server's repositories, and a clone of
 }
 
 test "a working copy made before a server kept many repositories, naming its bare address, still lands on and pulls from default/main" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.Host.Http.App, bloodline.server.Bare, http.Call.Loopback } {
+        provide { Hosted, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.server.Bare, http.Call.Loopback } {
             let first = bloodline.Api.Http.Client { base: "http://local/r/default/main" }
             seed(first, "a.txt", "a0")?
             State { server: "http://local", base: "", files: [] }.save("/old")?

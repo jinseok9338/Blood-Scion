@@ -1,7 +1,7 @@
 namespace bl
 
 test "after a refused land, rebase keeps your edit as a conflict and the next land succeeds" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "f", "0")?
         clone(api, "/a")?
@@ -27,7 +27,7 @@ test "after a refused land, rebase keeps your edit as a conflict and the next la
 }
 
 test "rebase takes main's other changes and keeps your unrelated work uncommitted" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "f", "0")?
         seed(api, "old", "0")?
@@ -57,7 +57,7 @@ test "on a real disk, after a refused land and a rebase, status shows every edit
         let repo = tmp.join("r")?
         let a = tmp.join("a")?
         let b = tmp.join("b")?
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live(repo), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live(repo) } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             seed(api, "b.txt", "b0")?
             seed(api, "c.txt", "c0")?
@@ -94,7 +94,7 @@ test "on a real disk a rebase over a case-only rename keeps the file under its n
         let repo = tmp.join("r")?
         let a = tmp.join("a")?
         let b = tmp.join("b")?
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live(repo), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live(repo) } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             seed(api, "Readme.md", "hello")?
             clone(api, a)?

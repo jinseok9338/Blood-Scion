@@ -139,7 +139,7 @@ priv fn stack_follows(m: StackModel, acts: [SAct])
 test "random runs of commit, amend, submit, land, a racing writer and rebase keep every edit and land what the model lands" (seed: u64, mut t: std.Tape) {
     let m = StackModel { max_drafts: 4 }
     let (acts, s) = model_walk(m, SState { sent: [], uploads: 0, landed: 0, raced: false, dirty: false }, 40, mut t)
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         stack_follows(m, acts)?
     }
 }

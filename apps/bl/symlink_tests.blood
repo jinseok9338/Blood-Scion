@@ -1,7 +1,7 @@
 namespace bl
 
 test "a symlink bl commits lands as a Symlink change with its target as the blob, and a clone writes it back as a symlink" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "c.txt", "see")?
         clone(api, "/a")?
@@ -28,7 +28,7 @@ test "a symlink bl commits lands as a Symlink change with its target as the blob
 }
 
 test "a symlink that becomes a file, or points elsewhere, is a modification that lands and pulls as such" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "c.txt", "see")?
         clone(api, "/a")?
@@ -54,7 +54,7 @@ test "a symlink that becomes a file, or points elsewhere, is a modification that
 }
 
 test "amending a symlink into a file holding its target keeps the change, and back drops it" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "g", "x")?
         clone(api, "/a")?

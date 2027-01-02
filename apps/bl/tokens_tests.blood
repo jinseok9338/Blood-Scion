@@ -1,10 +1,10 @@
 namespace bl
 
 test "bl token creates, lists and revokes a user's tokens on a server, printing the secret once" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = user_lines(host, .Create, Ask { name: "ada" })?
             let made = token_lines(host, .Create, TokenAsk { user: "ada", scope: "default/main:land, acme:read", days: 30 })?
@@ -39,7 +39,7 @@ test "an operator's token made for 366 days issues a user a 365-day token, where
         let t = bloodline.server.Tokens.parse(file)?
         let (lock, found) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), found), bloodline.server.Roles.Kept, bloodline.server.Identity.FromTokens(t), bloodline.server.Many("/s"), bloodline.Host.Http.App, bloodline.server.Bare, bloodline.server.Gate(t, 1000) } {
+        provide { Hosted, bloodline.server.Repos.On(lock.hosting(), found), bloodline.server.Roles.Kept, bloodline.server.Identity.FromTokens(t), bloodline.server.Many("/s"), bloodline.server.Bare, bloodline.server.Gate(t, 1000) } {
             bloodline.server.Repos.enroll(.User { name: "bo", display: "" }, .None, "", bloodline.permit.operator("test"))?
             let ask = http.TestReq.post("/users/bo/tokens").json(bloodline.NewToken { days: 365, scopes: [bloodline.ScopeAsk { at: "default", role: "read" }] })
             for (secret, want) in [("bl_long", 201u16), ("bl_short", 403)] {
