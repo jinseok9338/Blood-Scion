@@ -1,11 +1,9 @@
 namespace bloodline.server
 
-/// Descriptors kept for the repository's own files (log, pack, uploads, spool) and the server's
-/// poll queue, signals and standard streams, so connections never take the last one a write needs.
+/// Descriptors kept for the files a write opens for a while (uploads, spool, a pack being
+/// replaced) and the server's poll queue, signals and standard streams, so connections never take
+/// the last one a write needs. Open repositories' own files are counted apart ([[REPO_FILES]]).
 pub const SPARE_FDS: u64 = 64
-
-/// The open-file limit assumed where the process cannot read its own: macOS's default.
-pub const DEFAULT_FILES: u64 = 256
 
 /// How many connections a process allowed `files` open descriptors holds at once: all but
 /// [[SPARE_FDS]], or half when the limit is that small. A connection past it is closed at once;
@@ -40,11 +38,35 @@ pub fn busy() -> http.Response {
 pub service Room {
     /// Whether a request on connection `conn` (its [[http.ConnId.raw]]) is turned away.
     fn full(conn: u64) -> bool
+    /// Whether another repository's files fit with [[CONN_ROOM]] connections left before requests
+    /// are turned away ([[room_below]]).
+    fn takes_repo() -> bool
+}
+
+/// Descriptors an open repository holds, rounded up from the 14 measured: its log, pack, blob and
+/// main tables, derived trees, landed drafts and git mirror (#370).
+pub const REPO_FILES: u64 = 16
+
+/// Connections a server keeps room for when it makes a repository: one that would leave fewer
+/// below [[busy_at]] is refused, so repositories never take the descriptors requests need.
+pub const CONN_ROOM: u64 = 64
+
+/// Whether a repository's files fit when `open` descriptors are open and requests are turned away
+/// from `busy_at` on, leaving [[CONN_ROOM]] connections.
+pub fn fits_repo(open: u64, busy_at: u64) -> bool {
+    busy_at >= REPO_FILES + CONN_ROOM && open <= busy_at - REPO_FILES - CONN_ROOM
+}
+
+/// The answer to `POST /repos` when the server's open-file limit leaves no room for another repository.
+pub fn no_room() -> http.Response {
+    let why = "the server's open-file limit leaves no room for another repository's files; raise the limit (ulimit -n, LimitNOFILE=) and restart the server"
+    http.Response.json(507, bloodline.Problem { error: "files", why })
 }
 
 /// Never full: for servers in tests, which open no sockets.
 pub layer Room.Plenty: Room {
     fn full(_conn: u64) -> bool { false }
+    fn takes_repo() -> bool { true }
 }
 
 /// How long one look at the descriptors stands for requests on connections seen before, in
@@ -66,6 +88,7 @@ pub layer Room.Descriptors(busy_at: u64): Room needs { std.sys.Net, std.sys.Cloc
             s.full
         }
     }
+    fn takes_repo() -> bool { busy_at >= REPO_FILES + CONN_ROOM && room_below(REPO_FILES + CONN_ROOM, busy_at) }
 }
 
 /// The connection last seen in each reactor slot, and the last look at the descriptors.
@@ -98,25 +121,19 @@ pub fn lowest_free() -> u64 needs { std.sys.Net } {
     s.borrow().raw_fd().to_u64()
 }
 
-/// This process's soft open-file limit, from `/proc/self/limits` on Linux, else [[DEFAULT_FILES]].
-pub fn open_file_limit() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path = "/proc/self/limits"
-    if !std.sys.Fs.exists(path)? { return DEFAULT_FILES }
-    let text = std.bytes.to_str(std.sys.Fs.read(path)?) ?? return DEFAULT_FILES
-    soft_file_limit(text) ?? DEFAULT_FILES
-}
-
-/// The soft limit on the `Max open files` line of a `/proc/<pid>/limits` text, `.None` when that
-/// line is missing or says `unlimited`.
-pub fn soft_file_limit(limits: str) -> Option<u64> {
-    for line in std.text.lines(limits) {
-        if line.starts_with("Max open files") {
-            let words = std.text.split_whitespace(line[14..line.len()])
-            if words.is_empty() { return .None }
-            return try std.num.parse_u64(words[0])
-        }
+/// Whether `n` more descriptors would all be numbered below `at`: opens up to `n` sockets, stopping
+/// at one refused or numbered `at` or more, and closes them. The kernel gives the lowest free
+/// numbers, so free ones between open descriptors count and open ones below `at` do not.
+pub fn room_below(n: u64, at: u64) -> bool needs { std.sys.Net } {
+    let held: Vec<std.os.Fd> = []
+    defer { for s in move held { std.sys.Net.close(move s) ?? () } }
+    for _ in 0..n {
+        let s = std.sys.Net.socket(.V4, .Stream) catch { std.sys.IoError { .. } => return false }
+        let below = s.borrow().raw_fd().to_u64() < at
+        held.push(move s)
+        if !below { return false }
     }
-    .None
+    true
 }
 
 test "a connection limit leaves room for the repository's files" {
@@ -125,21 +142,15 @@ test "a connection limit leaves room for the repository's files" {
     }
 }
 
-test "the soft open-file limit is read from the Max open files line" {
-    let header = "Limit                     Soft Limit           Hard Limit           Units     \n"
-    let cases: [(str, Option<u64>); 4] = [
-        ("${header}Max cpu time              unlimited            unlimited            seconds   \nMax open files            1024                 524288               files     \n", .Some(1024)),
-        ("${header}Max open files            unlimited            unlimited            files     \n", .None),
-        ("${header}Max processes             63405                63405                processes \n", .None),
-        ("", .None),
-    ]
-    for (text, want) in cases { assert soft_file_limit(text) == want }
-}
-
 test "requests are turned away below the connection cap, a quarter of it at most" {
     for (files, at) in [(1048576u64, 1048496u64), (1024, 944), (256, 176), (128, 48), (10, 4), (2, 1), (1, 1), (0, 1)] {
         assert busy_at(files) == at
     }
+}
+
+test "a repository is made only while its files leave room for connections" {
+    let cases: [(u64, u64, bool); 6] = [(3, 944, true), (864, 944, true), (865, 944, false), (std.u64.MAX, 944, false), (0, 79, false), (0, 80, true)]
+    for (lowest, at, fits) in cases { assert fits_repo(lowest, at) == fits }
 }
 
 test "only requests that go on with an upload already started pass a full server" {
