@@ -6,15 +6,12 @@ namespace bloodline.server
 /// The route id of `GET /audit.jsonl`, past the ids the [[bloodline.Api]] routes take.
 pub const EXPORT_ROUTE: u32 = 1_000_006
 
-/// An export being sent: what it asks for, what it reads with, the logs left to read (`names`
-/// from `next` on), and where the next page of the first of them starts.
+/// An export being sent: what it asks for, what it reads with, and where its read of the trail is.
 priv struct Export {
     priv id: u64
     priv q: AuditQuery
     priv p: bloodline.permit.Permit
-    priv names: Vec<str>
-    priv next: u64
-    priv at: u64
+    priv w: Walk
 }
 
 /// The audit exports a server sends, each under the id of the request that asked for it.
@@ -61,7 +58,7 @@ priv fn export_pull(exports: Mutex<Vec<Export>>, flight: u64, mut out: std.bytes
     if found.is_empty() { return .None }
     let e = found[0].clone()
     let step = export_step(mut e, mut out)
-    exports.with { mut v => for x in mut v { if x.id == flight { x.next = e.next; x.at = e.at } } }
+    exports.with { mut v => for x in mut v { if x.id == flight { x.w = e.w.clone() } } }
     .Some(step)
 }
 
@@ -84,27 +81,18 @@ priv fn export_of(req: http.Request, flight: u64) -> Export needs { Repos, Ident
         }
     }
     let p = audit_permit(q.repo, req.header("authorization"))?
-    let kept = [n.clone() for n in trail_logs() if q.repo.is_empty() || n == q.repo]
-    Export { id: flight, q, p, names: kept, next: 0, at: 0 }
+    let w = walk_of(q, "", 0)
+    Export { id: flight, q, p, w }
 }
 
 /// Adds the lines of the next page of export `e` that match its query to `out` and moves `e` past
 /// that page: [[http.PullStep.Done]] once every log is read, `Abort` when one cannot be.
 priv fn export_step(mut e: Export, mut out: std.bytes.Bytes) -> http.PullStep needs { Repos, Audit, std.sys.Fs } {
-    while e.next < e.names.len() {
-        let name = e.names[e.next].clone()
-        let page = records_of(e.p, name, e.at) catch { http.Answered { .. } => return http.PullStep.Abort }
-        if page.is_empty() {
-            e.next += 1
-            e.at = 0
-            continue
-        }
-        for l in page {
-            let line = bloodline.audit_line(name, l)
-            if e.q.matches(line) { out.push_str("${std.json.encode(line)}\n") }
-        }
-        e.at = next_at(page)
-        return http.PullStep.More
+    let got = walk_page(mut e.w, e.p) catch { http.Answered { .. } => return http.PullStep.Abort }
+    let .Some((name, page)) = got else { return http.PullStep.Done }
+    for l in page {
+        let line = bloodline.audit_line(name, l)
+        if e.q.matches(line) { out.push_str("${std.json.encode(line)}\n") }
     }
-    http.PullStep.Done
+    http.PullStep.More
 }

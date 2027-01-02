@@ -35,34 +35,56 @@ priv fn audit_answer(q: AuditQuery, after: str, limit: u64, authorization: Optio
     if limit == 0 || limit > bloodline.AUDIT_PAGE { fail answer("audit", 400, bloodline.Problem { error: "invalid", why: "limit is 1 to ${bloodline.AUDIT_PAGE}" }) }
     let p = audit_permit(q.repo, authorization)?
     let (from_repo, from_at) = cursor("audit", after)?
-    let names = trail_logs()
+    let w = walk_of(q, from_repo, from_at)
     let out: Vec<bloodline.AuditLine> = []
-    let started = from_repo.is_empty()
-    for name in names {
-        if !started && name != from_repo { continue }
-        let skip = !started
-        started = true
-        if !q.repo.is_empty() && name != q.repo { continue }
-        let at = if skip { from_at } else { 0 }
-        let first = skip
-        loop {
-            let page = records_of(p, name, at)?
-            if page.is_empty() { break }
-            for l in page {
-                if first && l.at == from_at { continue }
-                let line = bloodline.audit_line(name, l)
-                if q.matches(line) { out.push(line) }
-                if out.len() == limit { return out }
-            }
-            at = next_at(page)
-            first = false
+    while walk_page(mut w, p)? is .Some((name, page)) {
+        for l in page {
+            if name == from_repo && l.at == from_at { continue }
+            let line = bloodline.audit_line(name, l)
+            if q.matches(line) { out.push(line) }
+            if out.len() == limit { return out }
         }
     }
     out
 }
 
-/// Where the record after the last of `page` starts: the trail reads on from there.
-priv fn next_at(page: Vec<bloodline.Logged>) -> u64 { page[page.len() - 1].next }
+/// Where a read of the trail is: the logs left to read (`names` from `next` on) and where the
+/// next page of the first of them starts.
+priv struct Walk {
+    priv names: Vec<str>
+    priv next: u64
+    priv at: u64
+}
+
+/// The walk over the trail's logs `q` asks for, from the record at `from_at` of log `from_repo`,
+/// or from the start for "". It reads nothing when the trail has no log `from_repo`.
+priv fn walk_of(q: AuditQuery, from_repo: str, from_at: u64) -> Walk needs { Repos } {
+    let all = trail_logs()
+    let start: u64 = 0
+    if !from_repo.is_empty() {
+        while start < all.len() && all[start] != from_repo { start += 1 }
+    }
+    let names: Vec<str> = [all[i].clone() for i in start..all.len() if q.repo.is_empty() || all[i] == q.repo]
+    let at = if !names.is_empty() && names[0] == from_repo { from_at } else { 0 }
+    Walk { names, next: 0, at }
+}
+
+/// The next page of `w` that has records and the name of its log, read with permit `p`, with `w`
+/// moved past it; `.None` once every log is read.
+priv fn walk_page(mut w: Walk, p: bloodline.permit.Permit) -> Option<(str, Vec<bloodline.Logged>)> needs { Repos, Audit, std.sys.Fs } fails { http.Answered } {
+    while w.next < w.names.len() {
+        let name = w.names[w.next].clone()
+        let page = records_of(p, name, w.at)?
+        if page.is_empty() {
+            w.next += 1
+            w.at = 0
+            continue
+        }
+        w.at = page[page.len() - 1].next
+        return .Some((name, page))
+    }
+    .None
+}
 
 /// A page of records of repository `name` (or the directory) from offset `at`, as permit `p` may read them.
 priv fn records_of(p: bloodline.permit.Permit, name: str, at: u64) -> Vec<bloodline.Logged> needs { Repos, Audit, std.sys.Fs } fails { http.Answered } {

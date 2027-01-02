@@ -37,6 +37,17 @@ test "over HTTP the audit trail finds users' and agents' writes by actor, owner,
                 after = "${got[got.len() - 1].repo}@${got[got.len() - 1].at}"
             }
             assert paged == all
+            let dir = trail("/audit?repo=directory", "bl_root")?
+            let one: Vec<str> = []
+            let from = ""
+            loop {
+                let got = std.json.decode<Vec<bloodline.AuditLine>>(std.bytes.to_str(as_token(http.TestReq.get("/audit?repo=directory&limit=1${if from.is_empty() { "" } else { "&after=$from" }}"), "bl_root").body)?)?
+                if got.is_empty() { break }
+                one.push("${got[0].repo} ${got[0].kind} ${got[0].actor} ${got[0].on_behalf_of}")
+                from = "${got[0].repo}@${got[0].at}"
+            }
+            assert one == dir && dir.len() >= 2
+            assert trail("/audit?after=acme/none@0", "bl_root")?.is_empty()
             for (path, who, want) in [("/audit", "bl_ada", 403u16), ("/audit?repo=acme/web", "bl_bo", 403), ("/audit?limit=0", "bl_root", 400), ("/audit?after=nope", "bl_root", 400), ("/audit?after=acme/web@3", "bl_root", 400)] {
                 assert as_token(http.TestReq.get(path), who).status == want
             }
