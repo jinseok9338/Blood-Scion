@@ -15,7 +15,7 @@ priv fn writable(dir: str) -> bloodline.held.Writable needs { std.sys.Fs } fails
     let log = std.sys.Fs.open(std.path.join(dir, "log"), std.sys.OpenHow.ReadWriteCreate)?
     defer std.sys.Fs.close_quiet(move log)
     try { bloodline.held.Locked.take(log, dir)?.check_format()? } catch {
-        AlreadyOpen { .. } | Unsupported { .. } => fail std.sys.IoError { kind: .Invalid, path: dir.clone() },
+        AlreadyOpen { .. } | Unsupported { .. } => fail stopped(),
         _ => ?,
     }
 }

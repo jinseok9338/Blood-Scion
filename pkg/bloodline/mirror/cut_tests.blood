@@ -37,7 +37,7 @@ priv layer MirrorSweep(every: u64, lag: u64): std.sim.CutSweepTarget needs { Squ
             defer GitMirror.close(move m)
             m.advance(r, r.shown())?
         } catch {
-            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(),
             _ => ?,
         }
     }
@@ -165,7 +165,7 @@ priv layer DeltaSweep(want: Vec<str>): std.sim.CutSweepTarget needs { Squeeze, s
             defer GitMirror.close(move m)
             m.advance(r, r.shown())?
         } catch {
-            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(),
             _ => ?,
         }
     }

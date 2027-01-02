@@ -1,0 +1,8 @@
+namespace bloodline
+
+/// What a test step fails with when the code it runs stops with a failure of its own type, where
+/// only an [[std.sys.IoError]] may pass: a [[std.sim.CutSweepTarget]] step, or a helper such a step
+/// calls. A cut makes the code under test fail in its own types too (a landing cut short is
+/// `Broken`), and the sweep treats this as it does a disk error: the step was cut short. The path
+/// is empty, as no file failed. scripts/check-contracts.sh takes a hand-made IoError in a test only here.
+priv fn stopped() -> std.sys.IoError { std.sys.IoError { kind: .Invalid, path: "" } }

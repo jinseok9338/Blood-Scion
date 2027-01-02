@@ -5,7 +5,9 @@
 # inside a defer or errdefer statement (the statement starts there, or its block is still open).
 # Failures turned into values, `?? <value>` and `try <expr>`, pass only when the compiler says the
 # left side cannot fail (every function of that name in std, the deps and this workspace has no
-# fails) or when scripts/defaults.txt lists the place with a reason.
+# fails) or when scripts/defaults.txt lists the place with a reason. Test files are read for one
+# rule only: no IoError made by hand, except stopped() in stopped_tests.blood and an IoError passed
+# on with the fields it was caught with.
 # Then the rules run on scripts/fixtures/contracts/ (the audit's bypasses), which must all be caught.
 set -u
 cd "$(dirname "$0")/.."
@@ -136,6 +138,8 @@ rules() {
   awk -F '\t' 'match($3, /catch[[:space:]]*\{[[:space:]]*_[[:space:]]*=>[[:space:]]*/) && substr($3, RSTART + RLENGTH) !~ /^(\?|fail([^A-Za-z0-9_]|$))/ { print $1 ": " $3 "\n-> a catch-all arm that turns any failure into a value: name the types, and pass the rest on with _ => ?.\n" }' "$tmp/lines"
   awk -F '\t' '$3 ~ /IoError[[:space:]]*\{[^}]*path:[[:space:]]*"[^"$]* [^"]*"/ { print $1 ": " $3 "\n-> a sentence in IoError.path: the path holds a path. Give the case its own failure type.\n" }' "$tmp/lines"
   awk -F '\t' '$3 ~ /fail[[:space:]]+(std\.sys\.)?IoError[[:space:]]*\{|std\.sys\.io\(/ { print $1 ": " $3 "\n-> an IoError made by hand: IoError is for a disk or network call that failed, passed on as it came. Give other cases their own failure type, or show one cannot happen with ensures.\n" }' "$tmp/lines"
+  find pkg apps -name '*_tests.blood' -not -name 'stopped_tests.blood' | sort | xargs awk -f "$tmp/lines.awk" > "$tmp/tests"
+  awk -F '\t' '$3 ~ /fail[[:space:]]+(std\.sys\.)?IoError[[:space:]]*\{|std\.sys\.io\(/ && $3 !~ /fail[[:space:]]+(std\.sys\.)?IoError[[:space:]]*\{[[:space:]]*(path,[[:space:]]*kind|kind,[[:space:]]*path)[[:space:]]*\}/ { print $1 ": " $3 "\n-> an IoError made by hand in a test: where only an IoError may pass (a CutSweepTarget step), fail with stopped() from stopped_tests.blood; elsewhere let the failure pass as its own type.\n" }' "$tmp/tests"
   awk -F '\t' '$1 ~ /^pkg\/bloodline\/server\/auth\.blood:/ && $3 ~ /name[[:space:]]*(==|!=)[[:space:]]*"/ { print $1 ": " $3 "\n-> access decided by a token name: add an Access variant instead.\n" }' "$tmp/lines"
   awk -v FAILS="$tmp/fails" -f "$tmp/defaults.awk" "$tmp/lines" | sort > "$tmp/found"
   grep -v -E '^(#|$)' "$allow" | awk -F '\t' '{ print $1 "\t" $2 "\t" $3 }' | sort > "$tmp/listed"

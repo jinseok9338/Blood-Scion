@@ -18,21 +18,21 @@ priv fn tval(v: u64) -> Vec<u8> {
 /// The id table `ids` in `dir`, a damaged one reported as an `Invalid` disk error.
 priv fn open_ids(dir: str) -> bloodline.table.IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
     try { bloodline.table.IdTable.open(writable(dir)?, "ids", 8)? } catch {
-        bloodline.table.Corrupt { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: dir.clone() },
+        bloodline.table.Corrupt { .. } | std.os.Errno { .. } => fail stopped(),
         _ => ?,
     }
 }
 
 priv fn get_or_none(t: bloodline.table.IdTable, k: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
     try { t.get(tkey(k))? } catch {
-        bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" },
+        bloodline.table.Corrupt { .. } => fail stopped(),
         _ => ?,
     }
 }
 
 priv fn put_kv(mut t: bloodline.table.IdTable, k: u64, v: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     try { t.put(tkey(k), tval(v))? } catch {
-        bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" },
+        bloodline.table.Corrupt { .. } => fail stopped(),
         _ => ?,
     }
 }
@@ -189,28 +189,28 @@ test "an id table doubles only once more than half its slots are used, and keeps
         let ids = open_ids("/t")?
         defer bloodline.table.IdTable.close(move ids)
         let zeros: Vec<u8> = [0u8 for _ in 0..32]
-        try { ids.put(zeros, tval(7))? } catch { bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        ids.put(zeros, tval(7))?
         for k in 1u64..8 { put_kv(mut ids, k, k)? }
         assert std.sys.Fs.read("/t/ids")?.len() == 64 + 16 * 41
         assert refused_at("/t", 8) == "opened"
         put_kv(mut ids, 8, 8)?
         assert std.sys.Fs.read("/t/ids")?.len() == 64 + 32 * 41
         for k in 9u64..40 { put_kv(mut ids, k, k)? }
-        let kept = try { ids.get(zeros)? } catch { bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        let kept = ids.get(zeros)?
         assert kept == .Some(tval(7)) && ids.len() == 40
     }
 }
 
 test "a new id table keeps its random hash key in its head, and holds values of one byte" {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
-        let t = try { bloodline.table.IdTable.open(writable("/t")?, "ids", 1)? } catch { bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        let t = bloodline.table.IdTable.open(writable("/t")?, "ids", 1)?
         defer bloodline.table.IdTable.close(move t)
         let head = std.sys.Fs.read("/t/ids")?
         assert head[32..48].any({ b => b != 0 })
-        try { t.put(tkey(3), [5u8])? } catch { bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
-        let got = try { t.get(tkey(3))? } catch { bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        t.put(tkey(3), [5u8])?
+        let got = t.get(tkey(3))?
         assert got == .Some([5u8])
-        let wide = try { bloodline.table.IdTable.open(writable("/t")?, "wide", 64)? } catch { bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        let wide = bloodline.table.IdTable.open(writable("/t")?, "wide", 64)?
         defer bloodline.table.IdTable.close(move wide)
         assert wide.width() == 64
     }

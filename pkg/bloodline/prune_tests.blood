@@ -128,13 +128,13 @@ priv layer PruneCut: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys
     fn setup() fails { std.sys.IoError } {
         prune_setup() catch {
             Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } =>
-                fail std.sys.IoError { kind: .Invalid, path: "refused" },
+                fail stopped(),
             _ => ?,
         }
     }
     fn run() fails { std.sys.IoError } {
         let _ = pruned(9 * DAY, 7) catch {
-            Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(),
             _ => ?,
         }
     }

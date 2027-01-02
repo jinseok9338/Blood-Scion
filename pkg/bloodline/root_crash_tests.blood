@@ -30,7 +30,7 @@ priv fn found_after_reboot(want: str) -> Option<Vec<str>> needs { std.sys.Fs, st
 priv layer FirstSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random, BlobStore } {
     fn setup() fails { std.sys.IoError } {}
     fn run() fails { std.sys.IoError } {
-        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(), _ => ? }
     }
     fn verify() -> bool fails { std.sys.IoError } { found_after_reboot("")? == .Some(["default/main"]) }
 }
@@ -38,12 +38,12 @@ priv layer FirstSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random
 /// Gives a stage-2 root with no `directory/` one, cut anywhere: the next start finds it whole.
 priv layer DirectorySweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random, BlobStore } {
     fn setup() fails { std.sys.IoError } {
-        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(), _ => ? }
         std.sys.Fs.remove_tree(directory_dir("/s"))?
         std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/s"))?
     }
     fn run() fails { std.sys.IoError } {
-        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(), _ => ? }
     }
     fn verify() -> bool fails { std.sys.IoError } { found_after_reboot("")? == .Some(["default/main"]) }
 }
@@ -51,14 +51,14 @@ priv layer DirectorySweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Ra
 /// Makes `acme/web`, cut anywhere: the next start finds it whole or not at all.
 priv layer CreateSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random, BlobStore } {
     fn setup() fails { std.sys.IoError } {
-        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(), _ => ? }
     }
     fn run() fails { std.sys.IoError } {
         try {
             let (lock, _) = open_root("/s")?
             defer bloodline.hosts.RootLock.release(move lock)
             create_repo(lock.hosting(), RepoName.of("acme", "web")?)?
-        } catch { Invalid { .. } | NameConflict { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+        } catch { Invalid { .. } | NameConflict { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(), _ => ? }
     }
     fn verify() -> bool fails { std.sys.IoError } {
         let found = found_after_reboot("")?
@@ -74,7 +74,7 @@ priv layer DeleteSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.
             defer bloodline.hosts.RootLock.release(move lock)
             create_repo(lock.hosting(), RepoName.of("acme", "web")?)?
             let _ = land_text(repo_dir("/s", RepoName.of("acme", "web")?), "1")?
-        } catch { Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | NameConflict { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+        } catch { Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | NameConflict { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(), _ => ? }
     }
     fn run() fails { std.sys.IoError } {
         try {
@@ -82,7 +82,7 @@ priv layer DeleteSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.
             defer bloodline.hosts.RootLock.release(move lock)
             doom_repo(lock.hosting(), RepoName.of("acme", "web")?)?
             bury_repo(lock.hosting(), RepoName.of("acme", "web")?)?
-        } catch { Invalid { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+        } catch { Invalid { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(), _ => ? }
     }
     fn verify() -> bool fails { std.sys.IoError } {
         let found = found_after_reboot("1")?
@@ -98,10 +98,10 @@ priv layer MigrateSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std
         try {
             let _ = land_text("/s", "1")?
             let _ = land_text("/s", "2")?
-        } catch { Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+        } catch { Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(), _ => ? }
     }
     fn run() fails { std.sys.IoError } {
-        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" }, _ => ? }
+        let _ = names_at_start() catch { Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } => fail stopped(), _ => ? }
     }
     fn verify() -> bool fails { std.sys.IoError } {
         if found_after_reboot("")? != .Some(["default/main"]) { return false }
