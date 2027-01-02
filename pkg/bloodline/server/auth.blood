@@ -151,7 +151,7 @@ pub layer Gate(t: Tokens, rate: u64): http.HeadGate needs { std.sys.Clock, Audit
                     http.HeadVerdict.for_head(req.head)
                 } else {
                     Audit.record(Event { event: "refused", who: name.clone(), method: method.clone(), route: route.clone(), status: 429, detail: "rate limit" })
-                    http.HeadVerdict.Reply(http.Response.json(429, bloodline.Problem { error: "rate_limited", why: "this user sent more than $rate requests a second" }).with_header("retry-after", "1"))
+                    http.HeadVerdict.Reply(rate_limited("this user sent more than $rate requests a second", 1))
                 }
             },
             Access.Unauthenticated => {

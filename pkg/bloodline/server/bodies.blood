@@ -100,7 +100,7 @@ pub fn body_bytes(req: http.Request) -> u64 ensures { n => n <= CHUNKED_HOLD } {
 /// [[SHARE_BYTES]], now.
 pub fn too_many_bytes() -> http.Response {
     let why = "the server holds as many request bodies as it may, or as this user may; try again after Retry-After seconds"
-    http.Response.json(503, bloodline.Problem { error: "busy", why }).with_header("retry-after", "1").with_header("connection", "close")
+    busy_answer(why, true)
 }
 
 /// The bodies a server holds, under one bound.

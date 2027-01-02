@@ -69,9 +69,7 @@ priv fn git_upload_in(flights: Mutex<Vec<Flight>>, meta: http.RequestMeta, req: 
         return http.Outcome.Reply(answer)
     }
     flights.with { mut v => v.push(Flight { id: meta.request_id, served: move s }) }
-    let head = http.ResponseHead.new(200)
-    let _ = set_fixed(mut head, "content-type", "application/x-git-upload-pack-result")
-    http.Outcome.Pull { head, flight: http.FlightId.new(meta.request_id) }
+    pulled(meta.request_id, "application/x-git-upload-pack-result")
 }
 
 /// A hold on the repository pack `flight` comes from, or `.None` once it is dropped.

@@ -139,7 +139,7 @@ priv fn limited(p: bloodline.permit.Permit, method: http.Method, pattern: str, l
     let .Some(ms) = taken else { return .None }
     let secs = (ms + 999) / 1000
     Audit.record(Event { event: "refused", who: actor.clone(), route: pattern.clone(), status: 429, detail: "write limit" })
-    .Some(http.Response.json(429, bloodline.Problem { error: "rate_limited", why: "this user is over its ${if lands > 0 { "lands an hour" } else { "bytes a day" }}: try again in $secs seconds" }).with_header("retry-after", "$secs"))
+    .Some(rate_limited("this user is over its ${if lands > 0 { "lands an hour" } else { "bytes a day" }}: try again in $secs seconds", secs))
 }
 
 /// User `name`'s limits and what is left, for the operator, the user or an agent's owner.

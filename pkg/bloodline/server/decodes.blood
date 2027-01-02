@@ -36,7 +36,7 @@ pub fn decodes_changesets(pattern: str) -> bool {
 /// The answer to a changeset turned away while others are being decoded.
 pub fn decoding_busy() -> http.Response {
     let why = "the server is decoding as many changesets as it may at once; try again after Retry-After seconds"
-    http.Response.json(503, bloodline.Problem { error: "busy", why }).with_header("retry-after", "1")
+    busy_answer(why, false)
 }
 
 /// The changeset JSON the workers decode, under one bound.

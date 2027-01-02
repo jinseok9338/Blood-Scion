@@ -114,13 +114,30 @@ pub fn held_answer(request: u64, pattern: str, move answer: http.Response) -> ht
     }
 }
 
+/// A 200 whose body of type `content_type` the server sends in steps, as flight `flight`.
+pub fn pulled(flight: u64, content_type: str) -> http.Outcome {
+    let head = http.ResponseHead.new(200)
+    let _ = set_fixed(mut head, "content-type", content_type)
+    http.Outcome.Pull { head, flight: http.FlightId.new(flight) }
+}
+
+/// The 503 `busy` of a request the server has no room for now, `why`: try again after a second,
+/// on a new connection when `close`.
+pub fn busy_answer(why: str, close: bool) -> http.Response {
+    let r = http.Response.json(503, bloodline.Problem { error: "busy", why: why.clone() }).with_header("retry-after", "1")
+    if close { r.with_header("connection", "close") } else { r }
+}
+
+/// The 429 `rate_limited` of a user over a limit, `why`, with `Retry-After: secs`.
+pub fn rate_limited(why: str, secs: u64) -> http.Response {
+    http.Response.json(429, bloodline.Problem { error: "rate_limited", why: why.clone() }).with_header("retry-after", "$secs")
+}
+
 /// `bytes`, the answer to request `request`, sent in steps once they fit under the bound.
 priv fn in_steps(request: u64, move bytes: Vec<u8>) -> http.Outcome needs { Answers } {
     if !Answers.take(request, move bytes) {
         let why = "the server holds as many blob answers as it may; try again after Retry-After seconds"
-        return http.Outcome.Reply(http.Response.json(503, bloodline.Problem { error: "busy", why }).with_header("retry-after", "1"))
+        return http.Outcome.Reply(busy_answer(why, false))
     }
-    let head = http.ResponseHead.new(200)
-    let _ = set_fixed(mut head, "content-type", "application/octet-stream")
-    http.Outcome.Pull { head, flight: http.FlightId.new(request) }
+    pulled(request, "application/octet-stream")
 }
