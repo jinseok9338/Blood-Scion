@@ -31,17 +31,14 @@ priv fn login_answer(l: bloodline.OidcLogin) -> bloodline.IssuedToken needs { Si
     }
     let p = login_permit(claim) ?? fail answer(op, 403, bloodline.Problem { error: "forbidden", why: "this sign-in is linked to no standing user" })
     let user = p.actor()
-    if l.days == 0 || l.days > MAX_TOKEN_DAYS { fail answer(op, 400, bloodline.Invalid { kind: .BadToken, paths: ["${l.days} days"] }.problem()) }
+    token_days(op, l.days)?
     let scopes: Vec<bloodline.Scope> = []
     for ask in l.scopes {
         let s = scope_of(op, ask)?
         if !bloodline.at_least(Repos.role(user, s.org, s.repo), .Some(s.role)) { fail answer(op, 403, bloodline.Problem { error: "forbidden", why: "a token may not do more than its user may", paths: ["${s.org}/${s.repo}"] }) }
         scopes.push(s)
     }
-    let secret = new_token() catch { std.os.Errno { .. } => fail internal(op, "no entropy for a token") }
-    let id = token_id(secret)
-    let e = Repos.issue_for(l.key, .Issue { id: id.clone(), hash: token_hash(secret), user: user.clone(), expires: now + l.days * 86_400, scopes })
+    let (secret, e) = fresh_issue(op, user, l.days, scopes, l.key, now)?
     enroll_as(op, e, p, .Some(bloodline.Provenance { actor: user.clone(), time: .Some(now) }), l.key)?
-    let issued = Repos.token(id) ?? fail internal(op, "an issued token is not in the directory")
-    bloodline.IssuedToken { token: secret, issued }
+    issued_answer(op, secret, user)?
 }
