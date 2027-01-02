@@ -53,7 +53,7 @@ pub struct Refused {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToAmend, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadTokenDays, BadTokenScope, BadListing, BadTeamName, BadRolePlace, LoginRefused }
+pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToAmend, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadTokenDays, BadTokenScope, BadListing, BadTeamName, BadRolePlace, LoginRefused, BadState }
 
 pub fn Refused.why(e: Refused) -> str {
     match e.kind {
@@ -73,6 +73,7 @@ pub fn Refused.why(e: Refused) -> str {
         .BadTokenDays => "a token lasts 1 to ${bloodline.server.MAX_TOKEN_DAYS} days, not ${e.name}",
         .BadTeamName => "a team is named org/team, such as acme/eng, not `${e.name}`",
         .LoginRefused => "the server refused the login: ${e.name}",
+        .BadState => "${e.name}: the working copy's .bl/state.json names a path that could leave it or a blob that is not an id; it was not written by bl. Clone again",
         .BadRolePlace => "bl role takes an org or a user, such as acme, or one repository, such as acme/web, not `${e.name}`",
     }
 }
@@ -94,7 +95,26 @@ pub fn find_root(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, 
 priv fn load_state(dir: str) -> State needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Refused } {
     let path = state_path(dir)
     if !std.sys.Fs.exists(path)? { fail Refused { kind: .NotAWorkingCopy, name: dir.clone() } }
-    std.json.decode<State>(std.sys.Fs.read_text(path)?)?
+    let s = std.json.decode<State>(std.sys.Fs.read_text(path)?)?
+    s.check()?
+    s
+}
+
+/// Refuses a state that names a file path that could leave the working copy, or a blob that is
+/// not an id, in its files or its drafts: bl joins those paths to the working copy to write, read
+/// and remove files, and the blob ids to `.bl/blobs`.
+pub fn State.check(s: State) fails { Refused } {
+    let files: Vec<bloodline.File> = s.files.clone()
+    for d in s.drafts { for f in d.was { files.push(f.clone()) } }
+    for f in files {
+        let blob = if f.gitlink.is_empty() { bloodline.is_id(f.blob) } else { f.blob.is_empty() && bloodline.is_git_sha(f.gitlink) }
+        if !bloodline.is_safe_path(f.path) || !blob { fail Refused { kind: .BadState, name: f.path.clone() } }
+    }
+    for d in s.drafts {
+        for ch in d.set.changes {
+            if !bloodline.is_safe_path(ch.path) || !(ch.blob.is_empty() || bloodline.is_id(ch.blob)) { fail Refused { kind: .BadState, name: ch.path.clone() } }
+        }
+    }
 }
 
 pub fn State.save(s: State, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
