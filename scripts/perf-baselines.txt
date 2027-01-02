@@ -1,0 +1,20 @@
+# p50 and p90 (ms) of scripts/perf.py, each the median of 12 runs on separate runners of the
+# runner below (pull request #416, current main). scripts/check-perf.sh fails when a metric is
+# slower than baseline * (1 + margin%) + floor in two runs in a row. A PR that changes a line needs
+# `perf: <metric> <old> -> <new>, <reason>` in its body (scripts/check-perf-baselines.sh).
+# Known slow on this main: the user-token dir.*.user reads (#412) and dir.roles.operator, which also
+# copies the directory; upload.* (#413). Their fixes lower these lines.
+runner github ubuntu-24.04, 4 vCPU x86-64
+users 10000
+margin 40 60
+floor 0.15
+dir.user.operator 0.144 0.163
+dir.roles.operator 5.214 5.386
+dir.user.user 10.368 10.897
+dir.roles.user 7.296 7.514
+dir.users.user 10.209 10.650
+upload.4k 0.935 1.106
+upload.256k 2.915 3.168
+land 0.552 0.670
+head 0.136 0.170
+move 0.506 0.597
