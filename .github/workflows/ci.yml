@@ -64,6 +64,15 @@ jobs:
       - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: ./scripts/check-resources.sh
 
+  perf:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+      - run: ./scripts/install-blood.sh && echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: ./scripts/check-perf.sh
+
   git:
     runs-on: ubuntu-24.04
     steps:
@@ -85,7 +94,7 @@ jobs:
 
   check:
     if: always()
-    needs: [test, scripts, resources, git]
+    needs: [test, scripts, resources, git, perf]
     runs-on: ubuntu-24.04
     steps:
       - env:
