@@ -7,6 +7,8 @@ namespace bloodline.git
 pub const PKT_DATA: u64 = 65516
 /// The most one sideband pkt-line carries after its band byte.
 pub const BAND_DATA: u64 = 65515
+/// The most bytes [[Refused.line]] gives, so its ERR line always fits one pkt-line.
+pub const LINE_MAX: u64 = 256
 
 /// A protocol request refused: what was wrong with it, and the line or id at fault.
 pub struct Refused {
@@ -17,8 +19,20 @@ pub struct Refused {
 @derive(Copy, Eq, Show)
 pub enum Refused.Kind { Framing, Command, Argument, Unsupported, NotOurs }
 
-/// The text of the `ERR` line that tells the client about `e`.
-pub fn Refused.line(e: Refused) -> str {
+/// The most bytes of the request [[Refused.line]] repeats: the client's line may be 64 KiB.
+pub const SHOWN_MAX: u64 = 200
+
+/// `s`, or its first [[SHOWN_MAX]] bytes or fewer, cut where a character starts, then `...`.
+pub fn shown(s: str) -> str ensures { r => r.len() <= SHOWN_MAX + 3 } {
+    if s.len() <= SHOWN_MAX { return s.clone() }
+    let n = SHOWN_MAX
+    while n > 0 && s.byte(n) >= 0x80 && s.byte(n) < 0xc0 { n -= 1 }
+    let head = s[0..n].clone()
+    "$head..."
+}
+
+/// The text of the `ERR` line that tells the client about `e`, the request's part cut to fit.
+pub fn Refused.line(e: Refused) -> str ensures { r => r.len() <= LINE_MAX } {
     let why = match e.kind {
         .Framing => "malformed pkt-line",
         .Command => "unknown command",
@@ -26,7 +40,7 @@ pub fn Refused.line(e: Refused) -> str {
         .Unsupported => "not supported by this server",
         .NotOurs => "not our ref",
     }
-    if e.what.is_empty() { why } else { "$why: ${e.what}" }
+    if e.what.is_empty() { why } else { "$why: ${shown(e.what)}" }
 }
 
 /// One packet of a request.
