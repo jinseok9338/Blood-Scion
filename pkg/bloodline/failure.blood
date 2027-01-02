@@ -8,7 +8,7 @@ pub struct Invalid {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha, BadName, NoReason, BadTime, BadGitMode, BadRepoName, BadPrincipal, BadFrames, BadRole, BadKey, BadToken, BadAgent, BadIdentity }
+pub enum Invalid.Kind { EmptyChangeset, BadPath, BadBlobId, DuplicatePath, TooLarge, BlobNotUploaded, NotADraft, BadAuthor, LongMessage, TooManyUploads, WrongOffset, TooManyIds, TooManyFiles, Redacted, BadGitHeader, BadKind, BadZone, BadCommitter, BadGitOrigin, BadGitSha, BadName, NoReason, BadTime, BadGitMode, BadRepoName, BadPrincipal, BadFrames, BadRole, BadKey, BadToken, BadAgent, BadIdentity, NotAnImport }
 
 /// The permit a request carries does not let it change this. Answers 403. The auth layer minted
 /// the permit for the route, so a store refusing one means a handler asked for more than its route.
@@ -125,6 +125,7 @@ pub fn Invalid.problem(e: Invalid) -> Problem {
         .BadRole => "a role is read, submit, land or admin, given to users or teams",
         .BadRepoName => "a repository is named org/name, each part 1 to ${bloodline.hosts.MAX_PART} bytes of a-z, 0-9, -, _ and ., starting with a letter or digit",
         .BadTime => "signed_time is only for a time before 1970: negative, with time 0",
+        .NotAnImport => "only the operator token imports from git: send the changeset without committer and git",
         .BadGitOrigin => "git origin needs 40-hex SHAs, at most $MAX_DROPPED dropped parents, and headers git does not write itself, at most $MAX_HEADERS bytes, and raw_message and raw_headers in even lowercase hex, raw_headers being author, committer and other header lines git fsck takes",
     }
     Problem { error: "invalid", why, paths: e.paths.clone() }

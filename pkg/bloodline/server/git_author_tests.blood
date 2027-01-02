@@ -13,19 +13,58 @@ priv fn recorded(claimed: str, git: Option<bloodline.GitOrigin>, authorization: 
     }
 }
 
+/// The statuses `POST /changesets` and `POST /changesets/many` answer for a changeset with
+/// `committer` and `git` sent with `authorization`, 0 when stored, and the drafts stored after.
+priv fn sent_status(committer: Option<bloodline.Committer>, git: Option<bloodline.GitOrigin>, authorization: Option<str>) -> (u16, u16, u64) needs { bloodline.Squeeze, std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit, std.sys.Random } fails { std.os.Errno, std.sys.IoError, http.ClientError, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported } {
+    provide { Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let blob = api.put_blob(std.bytes.of_str("x"), .None)?
+        let c = bloodline.Changeset { parent: "", author: "Ann <ann@example.com>", message: "m", time: 1, changes: [bloodline.Change { path: "f", blob }], committer: committer.clone(), git: git.clone() }
+        let one = try { let _ = api.commit(c, authorization)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
+        let many = try { let _ = api.commit_many([c], authorization)?; 0u16 } catch { http.ClientError.Response { status, .. } => status, _ => ? }
+        (one, many, bloodline.LogStore.read_from(0)?.len())
+    }
+}
+
 test "an admin token keeps the git author of a changeset with a git origin and is recorded as who imported it; any other keeps the token's name" {
     let t = Tokens.parse(token_line("bl_imp", "importer", 9_999_999_999))?
     let origin: Option<bloodline.GitOrigin> = .Some(bloodline.GitOrigin { sha: std.text.repeat("a", 40) })
     let cases: Vec<(str, Option<bloodline.GitOrigin>, str, str)> = [
         ("bl_imp", origin.clone(), "Ann <ann@example.com>", "importer"),
         ("bl_imp", .None, "importer", "importer"),
-        ("bl_alice", origin.clone(), "alice", "alice"),
         ("bl_alice", .None, "alice", "alice"),
     ]
     for (token, git, author, actor) in cases {
         provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Given([("bl_alice", "alice", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem } {
             let (got, by) = recorded("Ann <ann@example.com>", git, .Some("Bearer $token"))?
             assert got == author && by == .Some(bloodline.Provenance { actor: actor.clone(), token_id: token_id(token), role: if token == "bl_imp" { "admin" } else { "" }, time: .Some(wall_secs()) })
+        }
+    }
+}
+
+test "a user token that sends a committer, a git origin, raw git headers or a gpgsig is refused with 400 and nothing is stored; the admin token and a server without tokens keep them" {
+    let t = Tokens.parse(token_line("bl_imp", "importer", 9_999_999_999))?
+    let linus: Option<bloodline.Committer> = .Some(bloodline.Committer { name: "Linus Torvalds <torvalds@linux-foundation.org>", time: 1 })
+    let lines = "author Linus Torvalds <torvalds@linux-foundation.org> 1 +0000\ncommitter Linus Torvalds <torvalds@linux-foundation.org> 1 +0000\n"
+    let raw = ""
+    std.enc.push_hex(mut raw, std.bytes.of_str(lines), lines.len())
+    let forged: Vec<(Option<bloodline.Committer>, Option<bloodline.GitOrigin>)> = [
+        (linus, .None),
+        (.None, .Some(bloodline.GitOrigin { sha: std.text.repeat("0", 40), raw_headers: raw.clone() })),
+        (.None, .Some(bloodline.GitOrigin { sha: std.text.repeat("0", 40), headers: [bloodline.GitHeader { name: "gpgsig", value: "-----BEGIN PGP SIGNATURE-----\n fake" }] })),
+        (.None, .Some(bloodline.GitOrigin { sha: std.text.repeat("0", 40), dropped: [std.text.repeat("1", 40)] })),
+    ]
+    for (committer, git) in forged {
+        let tokens: Vec<(Option<str>, u16)> = [(.Some("Bearer bl_alice"), 400), (.Some("Bearer bl_imp"), 0)]
+        for (auth, refused) in tokens {
+            provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Roles.Given([("bl_alice", "alice", bloodline.Role.Land)]), Identity.FromTokens(t), Audit.Mem } {
+                let (one, many, drafts) = sent_status(committer, git, auth)?
+                assert one == refused && many == refused && (drafts == 0) == (refused == 400)
+            }
+        }
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Identity.Anyone, Audit.Mem } {
+            let (one, many, drafts) = sent_status(committer, git, .None)?
+            assert one == 0 && many == 0 && drafts > 0
         }
     }
 }
