@@ -245,7 +245,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
         let token = std.sys.Env.var_non_empty("BL_TOKEN") ?? ""
         provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch), std.sys.Threads.Live, bloodline.Squeeze.Lane } {
-            provide { Sender(token) } { run(cmd)? }
+            provide { Sender(token), bloodline.server.Rlimit } { run(cmd)? }
         }
         0
     } catch {

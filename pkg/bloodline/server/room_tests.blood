@@ -3,6 +3,7 @@ namespace bloodline.server
 /// A server whose descriptors are full while `full` holds.
 priv layer Switched(full: std.sync.Shared<std.sync.Atomic<bool>>): Room {
     fn full(_conn: u64) -> bool { full.with { a => a.load(.SeqCst) } }
+    fn takes_repo() -> bool { !full.with { a => a.load(.SeqCst) } }
 }
 
 priv fn header_in(r: http.TestRes, name: str) -> str {

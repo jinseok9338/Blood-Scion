@@ -1,0 +1,86 @@
+namespace bloodline.server
+
+/// How many open files the server asks the system for at start: enough for about 4,000
+/// repositories at [[REPO_FILES]] each, with room for connections, where the hard limit allows.
+pub const WANT_FILES: u64 = 65_536
+
+/// macOS's `OPEN_MAX`: the most a soft limit may be set to there when the hard limit is unlimited.
+pub const DARWIN_OPEN_MAX: u64 = 10_240
+
+/// A process's open-file limits, `struct rlimit` of the C library: `rlim_t` is 64 bits on every
+/// target the server builds for.
+@repr(C) @derive(Copy)
+pub struct FileLimits {
+    pub soft: u64 = 0
+    pub hard: u64 = 0
+}
+
+/// `getrlimit` and `setrlimit` of the C library. Blood 0.0.26 reads the soft open-file limit
+/// (`std.os.nofile_soft_limit`) but offers no way to raise it.
+pub extern service Rlimit {
+    fn get(resource: i32, mut l: FileLimits) -> i32 fails { std.os.Errno } = "getrlimit"
+    fn set(resource: i32, l: FileLimits) -> i32 fails { std.os.Errno } = "setrlimit"
+}
+
+/// `RLIMIT_NOFILE`: 7 on Linux, 8 on macOS and the BSDs.
+priv fn nofile() -> i32 { if std.os.linux() { 7 } else { 8 } }
+
+/// This process's open-file limits.
+pub fn file_limits() -> FileLimits needs { Rlimit } fails { std.os.Errno } {
+    let l = FileLimits {}
+    let _ = Rlimit.get(nofile(), mut l)?
+    l
+}
+
+/// The soft limits to ask for, in order, to reach `want` under limits `l`: `want` capped at the
+/// hard limit, then, where the system refuses that, [[DARWIN_OPEN_MAX]] if it is lower. None when
+/// the soft limit is already there.
+pub fn raises(l: FileLimits, want: u64) -> Vec<u64> ensures { r => all_above(r, l.soft) && all_at_most(r, l.hard) } {
+    let top = std.num.min(want, l.hard)
+    let out: Vec<u64> = []
+    if top > l.soft { out.push(top) }
+    if DARWIN_OPEN_MAX < top && DARWIN_OPEN_MAX > l.soft { out.push(DARWIN_OPEN_MAX) }
+    out
+}
+
+priv fn all_above(r: Vec<u64>, n: u64) -> bool { for x in r { if x <= n { return false } }; true }
+priv fn all_at_most(r: Vec<u64>, n: u64) -> bool { for x in r { if x > n { return false } }; true }
+
+/// Raises this process's soft open-file limit toward [[WANT_FILES]], as far as the hard limit and
+/// the system allow, and answers the soft limit in effect afterwards. A raise the system refuses
+/// leaves the limit as it was.
+pub fn raise_file_limit() -> u64 needs { Rlimit } fails { std.os.Errno } ensures { n => n > 0 } {
+    let l = file_limits()?
+    for soft in raises(l, WANT_FILES) {
+        let set = try { let _ = Rlimit.set(nofile(), FileLimits { soft, hard: l.hard })?; true } catch { std.os.Errno { .. } => false }
+        if set { break }
+    }
+    std.num.max(file_limits()?.soft, 1)
+}
+
+test "the soft limit is raised toward the wanted one, no higher than the hard limit" {
+    let cases: [(u64, u64, u64, [u64]); 5] = [
+        (256, std.u64.MAX, 65_536, [65_536, DARWIN_OPEN_MAX]),
+        (1024, 524_288, 65_536, [65_536, DARWIN_OPEN_MAX]),
+        (1024, 4096, 65_536, [4096]),
+        (65_536, 65_536, 65_536, []),
+        (100_000, std.u64.MAX, 65_536, []),
+    ]
+    for (soft, hard, want, asks) in cases { assert raises(FileLimits { soft, hard }, want) == asks.to_vec() }
+}
+
+test "the bounds on the asked limits fail for an ask at the soft limit or past the hard one" {
+    assert all_above([3u64, 4].to_vec(), 2) && !all_above([2u64, 4].to_vec(), 2) && all_above([], 9)
+    assert all_at_most([3u64, 4].to_vec(), 4) && !all_at_most([3u64, 5].to_vec(), 4)
+}
+
+test "raising the open-file limit never lowers it and stays within the hard limit" {
+    provide { Rlimit } { raised_within_hard()? }
+}
+
+priv fn raised_within_hard() needs { Rlimit } fails { std.os.Errno } {
+    let before = file_limits()?
+    let after = raise_file_limit()?
+    assert after >= before.soft && after <= before.hard
+    assert file_limits()?.soft == after
+}

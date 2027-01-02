@@ -2,7 +2,7 @@
 namespace bl
 
 pub fn run(cmd: Command)
-    needs { bloodline.Squeeze, http.Call, http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, std.sys.Process }
+    needs { bloodline.server.Rlimit, bloodline.Squeeze, http.Call, http.Client, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, std.sys.Process }
     fails {
         NotImported,
         http.ClientError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, Refused, bloodline.Invalid,
