@@ -94,7 +94,7 @@ pub fn Repo.open_with(dir: str, every: u64, mark_every: u64 = MARK_EVERY) -> Rep
     errdefer close_state(move state)
     open_tree(log, mut state)?
     catch_up(log, mut state)?
-    let upto = Shown { main: state.index.main_ids.len(), end: state.end }
+    let upto = durable.Shown { main: state.index.main_ids.len(), end: state.end }
     let (shown, on_disk) = durable.sync(log, upto)?
     save_derived(mut state, move on_disk, upto, opened.gen == 0 && state.count > 0)?
     show(mut state, shown)
@@ -171,7 +171,7 @@ priv fn wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys.IoEr
         if done < end {
             let (upto, head) = r.state.with { mut s => {
                 if s.broken { fail Broken { kind: .WriteFailed } }
-                (Shown { main: s.index.main_ids.len(), end: s.end }, s.index.main_ids.last())
+                (durable.Shown { main: s.index.main_ids.len(), end: s.end }, s.index.main_ids.last())
             } }
             let (proof, on_disk) = durable.sync(r.log, upto) catch { e => { r.state.with { mut s => s.broken = true }; fail e } }
             r.state.with { mut s => {

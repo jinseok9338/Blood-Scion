@@ -5,7 +5,7 @@ namespace bloodline
 priv fn landing_seen(r: Repo, d: str, past: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     r.state.with { mut s =>
         let .Some(pos) = s.index.landed_at(d)? else { return false }
-        let v = Shown { main: s.index.main_ids.len(), end: s.index.main_ids.place(pos)?.at + past }
+        let v = durable.Shown { main: s.index.main_ids.len(), end: s.index.main_ids.place(pos)?.at + past }
         let c: Option<Chain> = try s.index.chain_in(d, v)
         c.is_some()
     }
