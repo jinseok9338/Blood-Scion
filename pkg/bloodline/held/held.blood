@@ -36,11 +36,27 @@ pub fn Locked.check_format(move l: Locked) -> Writable needs { std.sys.Fs } fail
         if found == 0 || found > bloodline.NEWEST_FORMAT { fail bloodline.Unsupported { found: text.trim(), supported: bloodline.NEWEST_FORMAT } }
         return Writable { dir }
     }
+    write_format(dir, bloodline.FORMAT)?
+    Writable { dir }
+}
+
+/// Raises the repository to format `n` before a record only builds reading `n` understand is
+/// written, so an older build refuses it with `Unsupported` before changing anything, where it
+/// would have met the record as a corrupt log. A repository in `n` or newer is left as it is.
+/// Once this returns the raised format is on disk, whatever power cut follows.
+pub fn Writable.require_format(w: Writable, n: u64) needs { std.sys.Fs } fails { std.sys.IoError } requires n >= bloodline.FORMAT && n <= bloodline.NEWEST_FORMAT {
+    let text = std.bytes.to_str(std.sys.Fs.read(std.path.join(w.dir, bloodline.FORMAT_FILE))?) ?? ""
+    if bloodline.parse_format(text) < n { write_format(w.dir, n)? }
+}
+
+/// Writes [[bloodline.FORMAT_FILE]] of the repository in `dir` as format `n`, synced beside its
+/// final name and renamed over it, so a cut leaves the old file or the new one whole.
+priv fn write_format(dir: str, n: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, bloodline.FORMAT_FILE)
     let fresh = "$path.new"
-    std.sys.Fs.write_durable(fresh, std.bytes.of_str(bloodline.format_line(bloodline.FORMAT)), std.os.SyncMode.Stable)?
+    std.sys.Fs.write_durable(fresh, std.bytes.of_str(bloodline.format_line(n)), std.os.SyncMode.Stable)?
     std.sys.Fs.rename(fresh, path)?
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
-    Writable { dir }
 }
 
 pub fn Writable.dir(w: Writable) -> str { w.dir.clone() }

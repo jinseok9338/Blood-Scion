@@ -74,3 +74,19 @@ test "a replaced table or pack keeps its new bytes through a crash" (seed: u64) 
         assert std.sys.Fs.read("/h/t")? == [7u8] && std.sys.Fs.read("/h/blobs.pack")? == [8u8]
     }
 }
+
+test "raising a repository's format puts it on disk before returning, and never lowers it" (seed: u64) {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        {
+            let w = held_dir()?
+            w.require_format(FORMAT)?
+            assert std.sys.Fs.read("/h/$FORMAT_FILE")? == std.bytes.of_str(format_line(FORMAT))
+            w.require_format(NEWEST_FORMAT)?
+            w.require_format(FORMAT)?
+        }
+        std.sim.Disk.crash(seed)
+        assert std.sys.Fs.read("/h/$FORMAT_FILE")? == std.bytes.of_str(format_line(NEWEST_FORMAT))
+        assert !std.sys.Fs.exists("/h/$FORMAT_FILE.new")?
+        assert held_dir()?.dir() == "/h"
+    }
+}
