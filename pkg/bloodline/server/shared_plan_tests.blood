@@ -1,0 +1,111 @@
+namespace bloodline.server
+
+/// A path route `pattern` takes, each parameter filled with `a`.
+priv fn filled(pattern: str) -> str {
+    let out = ""
+    for part in std.text.split(pattern, "/") {
+        if part.is_empty() { continue }
+        if part.starts_with("{") || part.starts_with("*") { out.push("/a") } else { out.push("/$part") }
+    }
+    if out.is_empty() { "/" } else { out }
+}
+
+/// The route `router` matches for a `method` request of `path`, and its plan, or none.
+priv fn matched(router: http.Router, method: http.Method, path: str) -> Option<(u64, http.BodyPlan)> {
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0, len: 0 }; 16]
+    if router.match_target_bytes(method, std.bytes.of_str(path), mut spans) is http.TargetMatch.Found { index, policy, .. } { return .Some((index, policy.body_plan)) }
+    .None
+}
+
+/// The most body bytes route policy `p` takes: a worker's plan carries its own cap.
+priv fn cap_of(p: http.PolicySummary) -> Option<u64> {
+    if p.body_plan is http.BodyPlan.Worker { max_bytes } { return max_bytes }
+    p.max_body
+}
+
+/// Every route of the server of root `/s` and each one's match in `router`, as `(method, path, pattern)`.
+priv fn every_route() -> Vec<(http.Method, str, str)> {
+    let out: Vec<(http.Method, str, str)> = []
+    for ep in bloodline.Host.Http.contract().endpoints { out.push((ep.method, filled(ep.path), ep.path.clone())) }
+    for ep in bloodline.Api.Http.contract().endpoints { if !host_owns(ep.path) { out.push((ep.method, filled(ep.path), ep.path.clone())) } }
+    out
+}
+
+/// The routes of the server of root `/s`, compiled with log stores that are `shared` or not.
+priv fn routers() -> (http.Router, http.Router) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, bloodline.Squeeze, Identity, Audit } fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict } {
+    let (lock, names) = bloodline.open_root("/s")?
+    defer bloodline.hosts.RootLock.release(move lock)
+    let alone = provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names.clone()), Many("/s"), bloodline.Host.Http.App, Bare } { http.compile_app()? }
+    let shared = provide { bloodline.LogStores.Mem, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, Bare } { http.compile_app()? }
+    (alone, shared)
+}
+
+test "with a log store other servers write, every route of a repository runs on a worker, and without one its reads stay on the read thread" {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, Identity.Anyone, Audit.Mem } {
+        let (alone, shared) = routers()?
+        let on_reactor: u64 = 0
+        for (method, path, pattern) in every_route() {
+            let .Some((_, plan)) = matched(shared, method, path) else { assert false; continue }
+            let repository = pattern.starts_with("/r/") || !bloodline.Host.Http.contract().endpoints.any({ ep => ep.path == pattern })
+            if repository { assert plan is http.BodyPlan.Worker { .. } }
+            if matched(alone, method, path) is .Some((_, p)) && !(p is http.BodyPlan.Worker { .. }) && repository { on_reactor += 1 }
+        }
+        assert on_reactor >= 19
+    }
+}
+
+test "with a log store other servers write, every route matches the same route id and pattern as without one, with the same byte cap" {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, Identity.Anyone, Audit.Mem } {
+        let (alone, shared) = routers()?
+        assert alone.len() == shared.len()
+        for (method, path, _) in every_route() {
+            let .Some((a, _)) = matched(alone, method, path) else { assert false; continue }
+            let .Some((s, _)) = matched(shared, method, path) else { assert false; continue }
+            assert a == s
+            assert (alone.route_pattern(a.to_u32()) ?? "") == (shared.route_pattern(s.to_u32()) ?? "")
+            assert cap_of(alone.policy(a.to_u32()) ?? http.PolicySummary {}) == cap_of(shared.policy(s.to_u32()) ?? http.PolicySummary {})
+        }
+    }
+}
+
+test "with a log store other servers write, reads of main on every path answer what another server sharing it landed" {
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, Identity.Anyone, Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.Mem, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, Bare } {
+            let first = provide { bloodline.LogStore.In(""), bloodline.BlobStore.None } {
+                let a = bloodline.Repo.open("/a")?
+                defer bloodline.Repo.close(move a)
+                landed_edit(a, "", "x.txt", "from a")?
+            }
+            for base in ["/r/default/main", ""] {
+                let head = http.call(.Get, "$base/head")
+                assert head.status == 200 && std.bytes.to_str(head.body.as_bytes())? == first
+                let list = http.call(.Get, "$base/list/main")
+                assert list.status == 200 && std.bytes.to_str(list.body.as_bytes())?.contains("\"x.txt\"")
+                let file = http.call(.Get, "$base/files/main/x.txt")
+                assert file.status == 200 && std.bytes.to_str(file.body.as_bytes())?.contains("\"x.txt\"")
+                let log = http.call(.Get, "$base/log")
+                assert log.status == 200 && std.bytes.to_str(log.body.as_bytes())?.contains(first)
+                let env = http.call(.Get, "$base/env")
+                assert env.status == 200 && std.bytes.to_str(env.body.as_bytes())? == "[]"
+            }
+        }
+    }
+}
+
+test "with a log store other servers write, the git refs of a repository and at the root run on a worker, and without one on the read thread" {
+    for shared in [false, true] {
+        let b = http.RouterBuilder.new()
+        git_routes(mut b, REPO_PREFIX, shared)?
+        let router = b.compile()?
+        let .Some((_, plan)) = matched(router, .Get, "/r/a/a/info/refs") else { assert false; continue }
+        assert (plan is http.BodyPlan.Worker { .. }) == shared
+    }
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, Identity.Anyone, Audit.Mem } {
+        let (alone, shared) = routers()?
+        let .Some((_, before)) = matched(alone, .Get, "/info/refs") else { assert false; return }
+        let .Some((_, after)) = matched(shared, .Get, "/info/refs") else { assert false; return }
+        assert !(before is http.BodyPlan.Worker { .. }) && after is http.BodyPlan.Worker { .. }
+    }
+}

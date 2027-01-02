@@ -23,12 +23,22 @@ pub fn is_bare(id: u32) -> bool { id >= BARE_BASE && id - BARE_BASE < bloodline.
 /// [[bloodline.Host]] answers itself (`/health`, `/llms.txt`): those keep the server's answer.
 pub fn host_owns(path: str) -> bool { path == "/health" || path == "/llms.txt" }
 
+/// How a route of a repository with plan `plan` and byte cap `max_body` runs: on a worker when the
+/// log is `shared` ([[bloodline.LogStores.enabled]]), since a read of main asks that store what other
+/// servers landed and so may wait on the network, and the read thread must not; as declared otherwise.
+pub fn repository_plan(plan: http.BodyPlan, max_body: Option<u64>, shared: bool) -> http.BodyPlan {
+    if !shared || plan is http.BodyPlan.Worker { .. } { return plan }
+    http.BodyPlan.Worker { max_bytes: max_body }
+}
+
 /// Adds the [[bloodline.Api]] endpoints and git at the server's root, as aliases of the first
-/// repository's, around the inner [[http.App]] (the [[bloodline.Host]] routes).
-pub layer Bare: http.App needs { http.App, bloodline.Host } {
+/// repository's, around the inner [[http.App]] (the [[bloodline.Host]] routes). With a shared
+/// log store every route of a repository runs on a worker ([[repository_plan]]).
+pub layer Bare: http.App needs { http.App, bloodline.Host, bloodline.LogStores } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        http.App.routes(mut b)?
-        bare_routes(mut b)?
+        let shared = bloodline.LogStores.enabled()
+        if shared { host_routes(mut b)? } else { http.App.routes(mut b)? }
+        bare_routes(mut b, shared)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -42,14 +52,25 @@ pub layer Bare: http.App needs { http.App, bloodline.Host } {
     }
 }
 
-/// Adds each [[bloodline.Api]] endpoint at the root under [[BARE_BASE]] plus its place in the
-/// API, in the order the derived table lays them out, and git at the root.
-priv fn bare_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+/// Adds each [[bloodline.Host]] endpoint under its place in the API, in the order the derived table
+/// lays them out, as the derived router does, with the routes of a repository on a worker.
+priv fn host_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     let k: u32 = 0
-    for ep in bloodline.Api.Http.contract().endpoints {
-        if !host_owns(ep.path) { let _ = http.internal.register_leaf(mut b, ep.method, ep.path, BARE_BASE + k, ep.route_kind, ep.encoding, ep.max_body, ep.body_plan)? }
+    for ep in bloodline.Host.Http.contract().endpoints {
+        let repository = ep.path.starts_with("$REPO_PREFIX/")
+        let _ = http.internal.register_leaf(mut b, ep.method, ep.path, k, ep.route_kind, ep.encoding, ep.max_body, repository_plan(ep.body_plan, ep.max_body, repository))?
         k += 1
     }
-    b.add(http.Method.Get, "/info/refs", BARE_REFS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
+}
+
+/// Adds each [[bloodline.Api]] endpoint at the root under [[BARE_BASE]] plus its place in the
+/// API, in the order the derived table lays them out, and git at the root, on a worker when `shared`.
+priv fn bare_routes(mut b: http.RouterBuilder, shared: bool) fails { http.RouteConflict } {
+    let k: u32 = 0
+    for ep in bloodline.Api.Http.contract().endpoints {
+        if !host_owns(ep.path) { let _ = http.internal.register_leaf(mut b, ep.method, ep.path, BARE_BASE + k, ep.route_kind, ep.encoding, ep.max_body, repository_plan(ep.body_plan, ep.max_body, shared))? }
+        k += 1
+    }
+    b.add(http.Method.Get, "/info/refs", BARE_REFS_ROUTE, http.RoutePolicy { max_body: .Some(0), body_plan: repository_plan(.Buffer {}, .Some(0), shared) })?
     b.add(http.Method.Post, "/git-upload-pack", BARE_UPLOAD_ROUTE, http.RoutePolicy { max_body: .Some(GIT_UPLOAD_BODY), body_plan: .Worker { max_bytes: .Some(GIT_UPLOAD_BODY) } })?
 }
