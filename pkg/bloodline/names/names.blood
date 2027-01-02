@@ -45,13 +45,16 @@ pub struct Untagged {
 
 /// The names the log holds so far, keyed with a per-process secret like the index's drafts: tags,
 /// each pointer's moves oldest first, and the offsets of the records that made them, oldest first.
+/// `held` finds a pointer's first move to a position, and to a position with a request key
+/// ([[held_key]]), by its place in the pointer's moves.
 pub struct Names {
     priv tags: std.SecureMap<str, Tagged>
     priv pointers: std.SecureMap<str, Vec<Moved>>
+    priv held: std.SecureMap<str, u64>
     priv records: Vec<u64>
 }
 
-pub fn Names.new(key: std.crypto.SipKey) -> Names { Names { tags: std.SecureMap.with_key(key), pointers: std.SecureMap.with_key(key), records: [] } }
+pub fn Names.new(key: std.crypto.SipKey) -> Names { Names { tags: std.SecureMap.with_key(key), pointers: std.SecureMap.with_key(key), held: std.SecureMap.with_key(key), records: [] } }
 
 /// Offsets of the log records that changed the names, oldest first: what a restart point keeps
 /// so a restart reads them again.
@@ -151,9 +154,11 @@ priv fn Names.apply_from(mut x: Names, n: Naming, by: Option<Provenance>, at: u6
             x.tags.insert(name.clone(), Tagged { gone: .Some(Untagged { by: by.clone(), why: why.clone(), at }), ..t })
         },
         Naming.Move { name, pos, why } => {
-            let moves = x.pointers.get_cloned(name) ?? []
-            moves.push(Moved { pos, from: pointer_at(x, name), by: by.clone(), why: why.clone(), at, key: key.clone() })
-            x.pointers.insert(name.clone(), moves)
+            let from = pointer_at(x, name)
+            let moves = x.pointers.remove(name) ?? []
+            for k in [held_key(name, pos, ""), held_key(name, pos, key)] { if !x.held.contains(k) { x.held.insert(k.clone(), moves.len()) } }
+            moves.push(Moved { pos, from, by: by.clone(), why: why.clone(), at, key: key.clone() })
+            x.pointers.insert(name.clone(), move moves)
         },
     }
     x.records.push(at)

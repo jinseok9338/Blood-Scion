@@ -27,21 +27,23 @@ priv fn pointer_at(x: Names, name: str) -> u64 {
     moves[moves.len() - 1].pos
 }
 
+/// The key of [[Names]]' `held` for the first move of pointer `name` to `pos` sent with request
+/// key `key` ("" for the first move there with any key). A ref name holds no byte under 33.
+priv fn held_key(name: str, pos: u64, key: str) -> str { "$name\u{0}$pos\u{0}$key" }
+
 /// The move of pointer `name` to `pos` sent with request key `key`, when `key` is not "".
-priv fn keyed_move(x: Names, name: str, pos: u64, key: str) -> Option<Moved> {
+priv fn keyed_move(x: Names, name: str, pos: u64, key: str) -> Option<Moved> ensures { m => m is .None || m is .Some(v) && v.pos == pos && v.key == key } {
     if key.is_empty() { return .None }
+    let .Some(i) = x.held.get_cloned(held_key(name, pos, key)) else { return .None }
     let .Some(moves) = x.pointers.get_view(name) else { return .None }
-    for m in moves { if m.key == key && m.pos == pos { return .Some(m.clone()) } }
-    .None
+    .Some(moves[i].clone())
 }
 
 /// Whether pointer `name` may move to `pos`: anywhere on its first move, then forward along main or
 /// back to a position it held before.
 priv fn may_move(x: Names, name: str, pos: u64) -> bool {
     let .Some(moves) = x.pointers.get_view(name) else { return true }
-    if pos > moves[moves.len() - 1].pos { return true }
-    for m in moves { if m.pos == pos { return true } }
-    false
+    pos > moves[moves.len() - 1].pos || x.held.contains(held_key(name, pos, ""))
 }
 
 /// The moves of pointer `name` a read that sees the log before offset `end` finds, oldest first.
@@ -50,12 +52,20 @@ pub fn Names.moves(x: Names, name: str, end: u64) -> Vec<Moved> {
     [m.clone() for m in moves if (m.at < end)]
 }
 
-/// The pointers a read that sees the log before offset `end` finds, by name.
+/// Pointer `name` as a read that sees the log before offset `end` finds it: from its last move
+/// before `end`, found from the newest, so only moves not synced yet are stepped over.
+pub fn Names.pointer(x: Names, name: str, end: u64) -> Option<Pointer> ensures { p => p is .None || p is .Some(q) && q.name == name } {
+    let .Some(moves) = x.pointers.get_view(name) else { return .None }
+    let n = moves.len()
+    while n > 0 && moves[n - 1].at >= end { n -= 1 }
+    if n == 0 { .None } else { .Some(Pointer { name: name.clone(), pos: moves[n - 1].pos }) }
+}
+
+/// The pointers a read that sees the log before offset `end` finds, by name, as [[Names.pointer]] finds each.
 pub fn Names.pointers(x: Names, end: u64) -> Vec<Pointer> {
     let out: Vec<Pointer> = []
     for k in x.pointers.keys_view() {
-        let moves = x.moves(k, end)
-        if !moves.is_empty() { out.push(Pointer { name: k.clone(), pos: moves[moves.len() - 1].pos }) }
+        if x.pointer(k, end) is .Some(p) { out.push(p) }
     }
     out.sort_by { a, b => a.name.cmp(b.name) }
     out

@@ -136,8 +136,10 @@ priv fn pointers_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit) -> V
 priv fn pointer_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, name: str) -> bloodline.Pointer needs { std.sys.Fs, bloodline.LogStore, Audit } fails { http.Answered } {
     on(s, p, 1, { repo, _ => try {
         fresh(repo, "pointer")?
-        let moves = moves_answer(repo, "pointer", name)?
-        bloodline.Pointer { name: name.clone(), pos: moves[moves.len() - 1].pos }
+        repo.pointer(name) catch {
+            bloodline.Invalid { kind, paths } => fail answer("pointer", 400, bloodline.Invalid { kind, paths }.problem()),
+            bloodline.Missing { kind, name: missing } => fail answer("pointer", 404, bloodline.Missing { kind, name: missing }.problem()),
+        }
     } })?
 }
 
