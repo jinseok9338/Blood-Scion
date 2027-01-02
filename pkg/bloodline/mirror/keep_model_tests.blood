@@ -98,14 +98,6 @@ test "the kept export names main once it falls behind by the lag, with whole dis
 }
 
 test "long random runs of landings, export steps, reopens and power cuts keep the export whole and where the model says" (seed: u64, mut t: std.Tape) {
-    let s = KeptState { main: 0, at: 0, whole: true }
-    let acts: Vec<KeptAct> = []
-    for _ in 0..16 {
-        let options: Vec<KeptAct> = []
-        verify.Model.actions(KeptModel {}, s, mut options)
-        let a = options[t.pick(options.len())]
-        acts.push(a)
-        s = verify.Model.step(KeptModel {}, s, a) ?? s
-    }
+    let (acts, s) = model_walk(KeptModel {}, KeptState { main: 0, at: 0, whole: true }, 16, mut t)
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { kept_follows(acts)? }
 }

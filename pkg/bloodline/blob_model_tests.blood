@@ -220,14 +220,6 @@ test "two blobs put, written, waited on, marked, reopened, named by a draft, rep
 
 test "random runs of puts, writes, waits, marks, reopens, names, repacks and sweeps of three blobs read back as the model says" (seed: u64, mut t: std.Tape) {
     let m = BlobModel { n: 3, gc: true }
-    let s = BState { held: [ABSENT, ABSENT, ABSENT], waiting: [] }
-    let acts: Vec<BAct> = []
-    for _ in 0..16 {
-        let options: Vec<BAct> = []
-        verify.Model.actions(m, s, mut options)
-        let a = options[t.pick(options.len())]
-        acts.push(a)
-        s = verify.Model.step(m, s, a) ?? s
-    }
+    let (acts, s) = model_walk(m, BState { held: [ABSENT, ABSENT, ABSENT], waiting: [] }, 16, mut t)
     assert blobs_after(3, acts) == s
 }

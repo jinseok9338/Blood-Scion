@@ -92,15 +92,7 @@ test "every main position keeps exactly one commit, its own, after every act fro
 }
 
 test "long random runs of landings, reopens, power cuts, rebuilds, lost id tables and older object files keep every position's one commit" (seed: u64, mut t: std.Tape) {
-    let s = MirrorState { main: 0, agrees: true }
-    let acts: Vec<MirrorAct> = []
-    for _ in 0..16 {
-        let options: Vec<MirrorAct> = []
-        verify.Model.actions(MirrorModel {}, s, mut options)
-        let a = options[t.pick(options.len())]
-        acts.push(a)
-        s = verify.Model.step(MirrorModel {}, s, a) ?? s
-    }
+    let (acts, s) = model_walk(MirrorModel {}, MirrorState { main: 0, agrees: true }, 16, mut t)
     let lag = if t.pick(2) == 0 { 1 } else { GIT_TABLE_LAG }
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } { mirror_follows(acts, lag)? }
 }

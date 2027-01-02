@@ -111,14 +111,6 @@ test "repositories are made, marked deleted and buried as the model says, after 
 @tag("slow")
 @tag("slow-1")
 test "long random runs of making, deleting, burying, restarts and power cuts keep the root where the model says" (seed: u64, mut t: std.Tape) {
-    let s = RootState { a: .Absent, b: .Absent }
-    let acts: Vec<RootAct> = []
-    for _ in 0..16 {
-        let options: Vec<RootAct> = []
-        verify.Model.actions(RootModel {}, s, mut options)
-        let a = options[t.pick(options.len())]
-        acts.push(a)
-        s = verify.Model.step(RootModel {}, s, a) ?? s
-    }
+    let (acts, s) = model_walk(RootModel {}, RootState { a: .Absent, b: .Absent }, 16, mut t)
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, LogStores.None } { root_follows(acts)? }
 }
