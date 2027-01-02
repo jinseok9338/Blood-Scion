@@ -18,7 +18,7 @@ test "two repositories on one server each keep their own main, under their own p
         provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             assert host.make_repo(bloodline.RepoName { org: "acme", name: "web" }, .None)?.text() == "acme/web"
-            assert [n.text() for n in host.repos()?] == ["acme/web", "default/main"]
+            assert [n.text() for n in host.repos(.None)?] == ["acme/web", "default/main"]
             let web = land_over("http://local/r/acme/web", "1")?
             let first = land_over("http://local/r/default/main", "2")?
             assert bloodline.Api.Http.Client { base: "http://local/r/acme/web" }.head()? == web
@@ -58,7 +58,7 @@ test "a deleted repository answers 404 at once, and its files go when the last r
                 defer Served.release(move held)
                 assert host.delete_repo("acme", "web", .None)?.text() == "acme/web"
                 assert http.call(.Get, "/r/acme/web/head").status == 404
-                assert [n.text() for n in host.repos()?] == ["default/main"]
+                assert [n.text() for n in host.repos(.None)?] == ["default/main"]
                 assert std.sys.Fs.exists(dir)?
                 assert http.call(.Post, "/repos", "", std.json.encode(web)).status == 409
             }

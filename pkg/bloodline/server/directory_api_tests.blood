@@ -24,12 +24,12 @@ test "users, orgs and nested teams are made, joined, left and disabled over HTTP
             assert host.join("acme", "web", "ada", .Some("k1"), by)?.members.is_empty()
             assert http.call_req(http.TestReq.put("/orgs/acme/teams/web/members/ada?key=a%20b").header("authorization", "Bearer $admin")).status == 400
             assert host.disable_user("ada", "left", by)?.disabled is .Some(d) && d.why == "left"
-            assert [u.name.clone() for u in host.users()?] == ["ada"]
-            assert [o.name.clone() for o in host.orgs()?] == ["acme", "default"]
-            assert [x.name.clone() for x in host.teams("acme")?] == ["eng", "web"]
-            assert host.team("acme", "web")?.made.by is .Some(p) && p.actor == "root"
-            assert host.org("acme")?.disabled is .None
-            assert host.user("ada")?.disabled is .Some(_)
+            assert [u.name.clone() for u in host.users(by)?] == ["ada"]
+            assert [o.name.clone() for o in host.orgs(by)?] == ["acme", "default"]
+            assert [x.name.clone() for x in host.teams("acme", by)?] == ["eng", "web"]
+            assert host.team("acme", "web", by)?.made.by is .Some(p) && p.actor == "root"
+            assert host.org("acme", by)?.disabled is .None
+            assert host.user("ada", by)?.disabled is .Some(_)
         }
     }
 }

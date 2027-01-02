@@ -142,3 +142,40 @@ test "a permit is granted only when the role meets the need, covers only its own
     assert !bloodline.permit.any("bo").covers(1, "acme", "web")
     assert rank_of(.None) == 0 && rank_of(.Some(bloodline.Role.Land)) == 3
 }
+
+/// The answer to `GET path` sent with token `secret`, as `status body`.
+priv fn seen_as(path: str, secret: str) -> http.TestRes needs { http.App, http.HeadGate } { http.call_gated(http.TestReq.get(path).header("authorization", "Bearer $secret"), http.Config {}) }
+
+test "over HTTP a token lists only the repositories, orgs, teams, roles and users it may read, a token scoped to one repository only that one and its org, and the operator everything" {
+    let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+            permit_world()?
+            Repos.enroll(hand("bl_cyapi", "cy", [bloodline.Scope { org: "acme", repo: "api", role: .Read }]), .None, "", bloodline.permit.operator("test"))?
+            for (who, repos, orgs, users) in [
+                ("root", "acme/api acme/web default/main other/api", "acme default other", "ada bo cy dee eve"),
+                ("bo", "acme/api acme/web", "acme", "bo"),
+                ("cyapi", "acme/api", "acme", "cy"),
+                ("dee", "", "", "dee"),
+            ] {
+                let r = std.json.decode<Vec<bloodline.RepoName>>(std.bytes.to_str(seen_as("/repos", "bl_$who").body)?)?
+                let o = std.json.decode<Vec<bloodline.Org>>(std.bytes.to_str(seen_as("/orgs", "bl_$who").body)?)?
+                let u = std.json.decode<Vec<bloodline.User>>(std.bytes.to_str(seen_as("/users", "bl_$who").body)?)?
+                assert "$who ${std.text.join([n.text() for n in r], " ")} | ${std.text.join([x.name.clone() for x in o], " ")} | ${std.text.join([x.name.clone() for x in u], " ")}" == "$who $repos | $orgs | $users"
+            }
+            for (who, path, want) in [
+                ("bo", "/orgs/other", 404u16), ("bo", "/orgs/other/roles", 404), ("bo", "/orgs/acme/teams", 200), ("bo", "/orgs/acme/teams/eng", 200),
+                ("bo", "/users/cy", 404), ("bo", "/users/bo", 200), ("cyapi", "/orgs/acme", 200), ("cyapi", "/orgs/acme/teams", 404), ("cyapi", "/orgs/acme/teams/eng", 404),
+                ("dee", "/orgs/other", 404), ("root", "/orgs/other/roles", 200), ("root", "/users/cy", 200), ("bo", "/orgs/nosuch", 404),
+            ] { assert "$who $path ${seen_as(path, "bl_$who").status}" == "$who $path $want" }
+            for (who, want) in [("root", "  api web"), ("bo", "  api web"), ("cyapi", "  api")] {
+                let g = std.json.decode<Vec<bloodline.Granted>>(std.bytes.to_str(seen_as("/orgs/acme/roles", "bl_$who").body)?)?
+                let on = [x.repo.clone() for x in g]
+                on.sort_by { a, b => a.cmp(b) }
+                assert "$who ${std.text.join(on, " ")}" == "$who $want"
+            }
+        }
+    }
+}

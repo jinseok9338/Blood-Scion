@@ -77,9 +77,10 @@ pub struct IssuedToken {
 
 @derive(http.Api)
 pub shareable service Host {
-    /// The repositories this server keeps, sorted by name.
+    /// The repositories this server keeps that the token may read, sorted by name: all of them for the operator.
     @http.get(path: "/repos", max_body: 0)
-    fn repos() -> Vec<RepoName> fails { http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn repos(authorization: Option<str>) -> Vec<RepoName> fails { http.Answered }
 
     /// Makes the empty repository `r`, sent as JSON (`{"org": "acme", "name": "web"}`), and answers
     /// its name. Its org is made first when no org or user has that name; under a user's name the
@@ -101,9 +102,10 @@ pub shareable service Host {
     @http.get(path: "/health", max_body: 0)
     fn health() -> str
 
-    /// The users, by name.
+    /// The users, by name: all for the operator, else the token's own user and its agents.
     @http.get(path: "/users", max_body: 0)
-    fn users() -> Vec<User> fails { http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn users(authorization: Option<str>) -> Vec<User> fails { http.Answered }
 
     /// Makes user `u`, sent as JSON (`{"name": "ada", "display": "Ada"}`; `display` may be left
     /// out). A user made the same way already writes nothing; a name an org or user holds is refused (409).
@@ -112,9 +114,10 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn make_user(u: NewPrincipal, authorization: Option<str>) -> User fails { http.Answered }
 
-    /// User `name`, 404 when there is none.
+    /// User `name`, 404 when there is none or `GET /users` would not list it.
     @http.get(path: "/users/{name}", max_body: 0)
-    fn user(name: str) -> User fails { http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn user(name: str, authorization: Option<str>) -> User fails { http.Answered }
 
     /// Disables user `name` for reason `why`: the record and the name stay, it joins no team.
     @http.post(path: "/users/{name}/disable", max_body: 0, body_plan: .Worker)
@@ -122,9 +125,10 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn disable_user(name: str, why: str, authorization: Option<str>) -> User fails { http.Answered }
 
-    /// The orgs, by name.
+    /// The orgs, by name: all for the operator, else those the token may read all of or a repository of.
     @http.get(path: "/orgs", max_body: 0)
-    fn orgs() -> Vec<Org> fails { http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn orgs(authorization: Option<str>) -> Vec<Org> fails { http.Answered }
 
     /// Makes org `o`, sent like a user; orgs and users share one namespace.
     @http.post(path: "/orgs", status: 201, max_body: 4096, body_plan: .Worker)
@@ -132,9 +136,10 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn make_org(o: NewPrincipal, authorization: Option<str>) -> Org fails { http.Answered }
 
-    /// Org `org`, 404 when there is none.
+    /// Org `org`, 404 when there is none or `GET /orgs` would not list it.
     @http.get(path: "/orgs/{org}", max_body: 0)
-    fn org(org: str) -> Org fails { http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn org(org: str, authorization: Option<str>) -> Org fails { http.Answered }
 
     /// Disables org `org` for reason `why`: it takes no new repositories, teams or members.
     @http.post(path: "/orgs/{org}/disable", max_body: 0, body_plan: .Worker)
@@ -142,9 +147,10 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn disable_org(org: str, why: str, authorization: Option<str>) -> Org fails { http.Answered }
 
-    /// The teams of org `org`, by name.
+    /// The teams of org `org`, by name; 404 unless the token is the operator's or may read every repository of the org.
     @http.get(path: "/orgs/{org}/teams", max_body: 0)
-    fn teams(org: str) -> Vec<Team> fails { http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn teams(org: str, authorization: Option<str>) -> Vec<Team> fails { http.Answered }
 
     /// Makes team `t` in org `org`, sent as JSON (`{"name": "eng", "parent": "", "display": ""}`),
     /// under team `parent` of the org or at the top; the parent is set now and never changes.
@@ -153,9 +159,10 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn make_team(org: str, t: NewTeam, authorization: Option<str>) -> Team fails { http.Answered }
 
-    /// Team `team` of org `org`, 404 when there is none.
+    /// Team `team` of org `org`, 404 when there is none or the token may not read the org's teams.
     @http.get(path: "/orgs/{org}/teams/{team}", max_body: 0)
-    fn team(org: str, team: str) -> Team fails { http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn team(org: str, team: str, authorization: Option<str>) -> Team fails { http.Answered }
 
     /// Disables team `team` of org `org` for reason `why`: it takes no new members or child teams.
     @http.post(path: "/orgs/{org}/teams/{team}/disable", max_body: 0, body_plan: .Worker)
@@ -242,9 +249,11 @@ pub shareable service Host {
     fn audit(actor: Option<str>, behalf: Option<str>, repo: Option<str>, since: Option<u64>, until: Option<u64>, after: Option<str>, limit: Option<u64>, authorization: Option<str>) -> Vec<AuditLine> fails { http.Answered }
 
     /// The roles given on the repositories of org or user `org`: those on all of them first, then
-    /// by repository and grantee. 404 when no org or user has the name.
+    /// by repository and grantee. 404 when no org or user has the name, or `GET /orgs` would not
+    /// list it; a token not the operator's sees those on all of them and on the repositories it may read.
     @http.get(path: "/orgs/{org}/roles", max_body: 0)
-    fn roles(org: str) -> Vec<Granted> fails { http.Answered }
+    @http.headers(authorization: "Authorization")
+    fn roles(org: str, authorization: Option<str>) -> Vec<Granted> fails { http.Answered }
 
     /// Gives `role` (`read`, `submit`, `land` or `admin`) on every repository of `org` to user
     /// `name` (`kind` `users`) or team `name` of the org (`kind` `teams`), in place of the role it

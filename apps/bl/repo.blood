@@ -8,7 +8,7 @@ pub enum RepoAction { List, Create, Delete }
 /// What `bl repo <action> <server> [name]` prints, a line each: the repositories, or the one made
 /// or deleted. `name` is `org/repo`.
 pub fn repo_lines(host: bloodline.Host.Http.Client, server: str, action: RepoAction, name: str) -> Vec<str> needs { http.Call } fails { http.ClientError, bloodline.Invalid } {
-    if action == .List { return [n.text() for n in host.repos()?] }
+    if action == .List { return [n.text() for n in host.repos(.None)?] }
     let n = bloodline.RepoName.parse(name)?
     if action == .Create {
         let made = host.make_repo(n, .None)?

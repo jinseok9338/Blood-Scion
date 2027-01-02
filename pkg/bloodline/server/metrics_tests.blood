@@ -47,8 +47,8 @@ test "random requests are each counted once, under their route and status, in ev
     assert c.text().split("\n").filter { l => l.starts_with("bloodline_request_seconds_count") }.len() == c.tallies.len()
 }
 
-test "every answered request is one log line and counted for /metrics, which needs a token like any read" {
-    let t = Tokens.parse("")?
+test "every answered request is one log line and counted for /metrics, which only the operator reads" {
+    let t = Tokens.parse(token_line("scn_ops-root", "ops", 9_999_999_999))?
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Test, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
@@ -61,7 +61,8 @@ test "every answered request is one log line and counted for /metrics, which nee
             assert http.call_exchange(http.TestReq.post("/land/$theirs").header("authorization", w)).status == 200
             assert http.call_exchange(http.TestReq.post("/land/$mine").header("authorization", w)).status == 409
             assert http.call_exchange(http.TestReq.get("/metrics")).status == 401
-            let m = http.call_exchange(http.TestReq.get("/metrics").header("authorization", "Bearer scn_ops-reader"))
+            assert http.call_exchange(http.TestReq.get("/metrics").header("authorization", "Bearer scn_ops-reader")).status == 403
+            let m = http.call_exchange(http.TestReq.get("/metrics").header("authorization", "Bearer scn_ops-root"))
             assert m.status == 200
             let text = std.bytes.to_str(m.body)?
             for want in [
@@ -72,7 +73,7 @@ test "every answered request is one log line and counted for /metrics, which nee
             assert !text.contains(mine) && !text.contains("scrape")
         }
         let requests = Audit.recorded().filter { e => e.event == "request" }
-        assert ["${e.who} ${e.method} ${e.route} ${e.status}" for e in requests] == ["w POST /land/{id} 200", "w POST /land/{id} 409", " GET /metrics 401", "scrape GET /metrics 200"]
+        assert ["${e.who} ${e.method} ${e.route} ${e.status}" for e in requests] == ["w POST /land/{id} 200", "w POST /land/{id} 409", " GET /metrics 401", "scrape GET /metrics 403", "ops GET /metrics 200"]
         for e in requests { assert e.took_us >= 1000 }
     }
 }

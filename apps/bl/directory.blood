@@ -23,8 +23,8 @@ pub struct Ask {
 /// What `bl user <action> <server> [name]` prints, a line each: the users, or the one shown, made or disabled.
 pub fn user_lines(host: bloodline.Host.Http.Client, action: PrincipalAction, a: Ask) -> Vec<str> needs { http.Call } fails { http.ClientError } {
     let u = match action {
-        .List => return [principal_line(u.name, u.display, u.disabled) for u in host.users()?],
-        .Show => host.user(a.name)?,
+        .List => return [principal_line(u.name, u.display, u.disabled) for u in host.users(.None)?],
+        .Show => host.user(a.name, .None)?,
         .Create => host.make_user(bloodline.NewPrincipal { name: a.name.clone(), display: a.display.clone() }, .None)?,
         .Disable => host.disable_user(a.name, a.why, .None)?,
     }
@@ -34,8 +34,8 @@ pub fn user_lines(host: bloodline.Host.Http.Client, action: PrincipalAction, a: 
 /// What `bl org <action> <server> [name]` prints, a line each: the orgs, or the one shown, made or disabled.
 pub fn org_lines(host: bloodline.Host.Http.Client, action: PrincipalAction, a: Ask) -> Vec<str> needs { http.Call } fails { http.ClientError } {
     let o = match action {
-        .List => return [principal_line(o.name, o.display, o.disabled) for o in host.orgs()?],
-        .Show => host.org(a.name)?,
+        .List => return [principal_line(o.name, o.display, o.disabled) for o in host.orgs(.None)?],
+        .Show => host.org(a.name, .None)?,
         .Create => host.make_org(bloodline.NewPrincipal { name: a.name.clone(), display: a.display.clone() }, .None)?,
         .Disable => host.disable_org(a.name, a.why, .None)?,
     }
@@ -45,13 +45,13 @@ pub fn org_lines(host: bloodline.Host.Http.Client, action: PrincipalAction, a: A
 /// What `bl team <action> <server> <org/team | org> [user]` prints, a line each: the org's teams,
 /// or the one shown, made, disabled, or with `user` added or removed.
 pub fn team_lines(host: bloodline.Host.Http.Client, action: TeamAction, a: Ask) -> Vec<str> needs { http.Call } fails { http.ClientError, Refused } {
-    if action == .List { return [team_line(t) for t in host.teams(a.name)?] }
+    if action == .List { return [team_line(t) for t in host.teams(a.name, .None)?] }
     let parts = a.name.split("/")
     if parts.len() != 2 { fail Refused { kind: .BadTeamName, name: a.name.clone() } }
     let org = parts[0].clone()
     let team = parts[1].clone()
     let t = match action {
-        .List | .Show => host.team(org, team)?,
+        .List | .Show => host.team(org, team, .None)?,
         .Create => host.make_team(org, bloodline.NewTeam { name: team.clone(), parent: a.parent.clone(), display: a.display.clone() }, .None)?,
         .Disable => host.disable_team(org, team, a.why, .None)?,
         .Add => host.join(org, team, a.user, .Some(a.key.clone()), .None)?,
@@ -99,7 +99,7 @@ pub fn role_lines(host: bloodline.Host.Http.Client, action: RoleAction, a: RoleA
     let repo = if parts.len() == 2 { parts[1].clone() } else { "" }
     let kind = if a.team { "teams" } else { "users" }
     let got = match action {
-        .List => host.roles(org)?,
+        .List => host.roles(org, .None)?,
         .Grant => if repo.is_empty() { host.grant_org(org, kind, a.who, a.role, .Some(a.key.clone()), .None)? } else { host.grant_repo(org, repo, kind, a.who, a.role, .Some(a.key.clone()), .None)? },
         .Revoke => if repo.is_empty() { host.revoke_org(org, kind, a.who, .Some(a.key.clone()), .None)? } else { host.revoke_repo(org, repo, kind, a.who, .Some(a.key.clone()), .None)? },
     }
