@@ -1,0 +1,5 @@
+namespace bloodline.server
+
+pub fn zz_locked_elsewhere(fd: std.os.Fd) -> str needs { std.sys.Fs } fails { std.sys.IoError, bloodline.AlreadyOpen, bloodline.Unsupported } {
+    bloodline.held.Locked.take(fd, "/some/other/repo")?.check_format()?.dir()
+}

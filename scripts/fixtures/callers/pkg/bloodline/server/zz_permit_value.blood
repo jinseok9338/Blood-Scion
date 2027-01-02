@@ -1,0 +1,6 @@
+namespace bloodline.server
+
+pub fn zz_permit_value(a: str) -> str {
+    let mint: fn(str) -> bloodline.permit.Permit = bloodline.permit.any
+    mint(a).actor()
+}

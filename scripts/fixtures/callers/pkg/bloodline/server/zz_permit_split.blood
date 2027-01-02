@@ -1,0 +1,6 @@
+namespace bloodline.server
+
+pub fn zz_permit_split(a: str) -> bloodline.permit.Permit {
+    bloodline.permit
+        .operator(a)
+}

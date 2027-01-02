@@ -1,0 +1,9 @@
+namespace bloodline
+
+pub fn zz_rename_split(a: str, b: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs
+        .rename(
+            a,
+            b,
+        )?
+}

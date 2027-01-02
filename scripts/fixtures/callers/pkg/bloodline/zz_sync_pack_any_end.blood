@@ -1,0 +1,5 @@
+namespace bloodline
+
+pub fn zz_sync_pack_any_end(fd: std.os.Fd) -> bloodline.saved.PackSynced needs { std.sys.Fs } fails { std.sys.IoError } {
+    bloodline.saved.sync_pack(fd, 999999999)?
+}
