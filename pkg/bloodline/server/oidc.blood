@@ -35,7 +35,7 @@ pub fn oidc_from_env(vars: Vec<(str, str)>) -> Option<OidcConfig> fails { BadCon
 }
 
 /// Checks the ID tokens sign-ins send.
-pub service SignIns {
+pub shareable service SignIns {
     /// The issuer and subject ID token `token` signs in as at `now` (unix seconds).
     fn check(token: str, now: u64) -> IdentityClaim fails { BadIdToken, IssuerFailed }
 }
@@ -62,14 +62,14 @@ priv fn KeyCache.close(move c: KeyCache) {
 
 /// Checks ID tokens against provider `c`: its key set is fetched when first needed, and again when
 /// a token names a key it lacks, at most once every [[KEYS_REFETCH_SECS]].
-pub layer SignIns.Oidc(c: OidcConfig): SignIns needs { http.Call } {
+pub layer SignIns.Oidc(c: OidcConfig): SignIns needs { http.Client } {
     let keys: KeyCache = KeyCache { held: Mutex.new(Keys { jwks: Jwks { keys: [] }, at: 0 }) }
     defer KeyCache.close(move keys)
     fn check(token: str, now: u64) -> IdentityClaim fails { BadIdToken, IssuerFailed } {
         let kid = (jwt.peek_raw_header_with(token) catch { _ => fail BadIdToken { kind: .Malformed } }).kid ?? ""
         let held = keys.held.with { k => Keys { jwks: k.jwks.clone(), at: k.at } }
         let jwks = if key_for(held.jwks, kid) is .None && (held.at == 0 || now >= held.at + KEYS_REFETCH_SECS) {
-            let fresh = fetch_jwks(c.issuer)?
+            let fresh = provide { http.Call.FromClient } { fetch_jwks(c.issuer)? }
             keys.held.with { mut k => { k.jwks = fresh.clone(); k.at = now } }
             fresh
         } else { held.jwks }

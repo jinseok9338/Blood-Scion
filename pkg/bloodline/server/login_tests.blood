@@ -1,15 +1,12 @@
 namespace bloodline.server
 
 /// A provider at `http://issuer.test` serving its discovery document and the test key set.
-priv layer TestIssuer: http.App {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(http.Method.Get, "/.well-known/openid-configuration", 1, http.RoutePolicy { max_body: .Some(0) })?
-        b.add(http.Method.Get, "/jwks", 2, http.RoutePolicy { max_body: .Some(0) })?
-    }
-    fn handle(mut req: http.Request) -> http.Response {
-        if req.route_id() == 1 { return http.Response.text(200, "{\"issuer\":\"http://issuer.test\",\"jwks_uri\":\"http://issuer.test/jwks\"}") }
-        http.Response.json(200, test_jwks())
-    }
+priv fn test_issuer() -> http.ClientStubConfig {
+    let doc = "{\"issuer\":\"http://issuer.test\",\"jwks_uri\":\"http://issuer.test/jwks\"}"
+    http.ClientStubConfig { routes: [
+        http.StubRoute { method: .Some(.Get), matcher: .Url { url: "http://issuer.test/.well-known/openid-configuration" }, reply: .Ok { status: 200, body: std.bytes.of_str(doc) } },
+        http.StubRoute { method: .Some(.Get), matcher: .Url { url: "http://issuer.test/jwks" }, reply: .Ok { status: 200, body: std.bytes.of_str(std.json.encode(test_jwks())) } },
+    ] }
 }
 
 priv fn login_req(id_token: str, scope: str) -> http.TestReq {
@@ -17,7 +14,7 @@ priv fn login_req(id_token: str, scope: str) -> http.TestReq {
 }
 
 test "the provider's key set is fetched from its discovery document" {
-    provide { TestIssuer, http.Call.Loopback } {
+    provide { http.Client.Stub(test_issuer()), http.Call.FromClient } {
         let got = fetch_jwks("http://issuer.test")?
         assert got == test_jwks()
         assert try { let _ = fetch_jwks("http://other.test")?; false } catch { IssuerFailed { .. } => true }
@@ -27,7 +24,7 @@ test "the provider's key set is fetched from its discovery document" {
 test "over HTTP an ID token of a linked sign-in logs in as its user, with a token no stronger than the user; unlinked, forged, foreign or disabled ones are refused" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
     let good = test_id_token("ES256", "ec", "{\"iss\":\"http://issuer.test\",\"aud\":\"bloodline\",\"sub\":\"s-1\",\"exp\":9999999999}")
-    provide { TestIssuer, http.Call.Loopback } {
+    provide { http.Client.Stub(test_issuer()) } {
         provide { SignIns.Oidc(OidcConfig { issuer: "http://issuer.test", audience: "bloodline" }) } {
             provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
                 let (lock, found) = bloodline.open_root("/s")?
@@ -47,6 +44,50 @@ test "over HTTP an ID token of a linked sign-in logs in as its user, with a toke
                     for bad in [tampered, foreign, unknown_key, "not.a.token"] { assert http.call_gated(login_req(bad, "read"), http.Config {}).status == 401 }
                     Repos.enroll(.Disable { who: .User { name: "ada" }, why: "left" }, .None, "", op)?
                     assert http.call_gated(login_req(good, "read"), http.Config {}).status == 403
+                }
+            }
+        }
+    }
+}
+
+/// What `POST /login/oidc` answers over a socket, asking for `scope` with ID token `id_token`,
+/// once the server at `base` answers its health.
+priv fn login_over_socket(base: str, id_token: str, scope: str) -> u16 needs { http.Call, std.sys.Clock } {
+    for _ in 0..200u64 {
+        if try { http.Call.execute(http.ClientRequest.get("$base/health"))?.status == 200 } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => false } { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    let ask = bloodline.OidcLogin { id_token: id_token.clone(), days: 1, scopes: [bloodline.ScopeAsk { at: "default", role: scope.clone() }] }
+    try { http.Call.execute(http.ClientRequest.post("$base/login/oidc").with_json(ask))?.status } catch { http.ClientError.Request { .. } => 0, http.ClientError.Response { status, .. } => status }
+}
+
+test "a served login, answered by the worker pool like every worker route, trades an ID token of a linked sign-in for a token" {
+    let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
+    let good = test_id_token("ES256", "ec", "{\"iss\":\"http://issuer.test\",\"aud\":\"bloodline\",\"sub\":\"s-1\",\"exp\":9999999999}")
+    let fetch = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(fetch) } {
+        let r = std.sys.Random.bytes(2)?
+        let port = (20_000 + (r[0].to_u64() * 256 + r[1].to_u64()) % 20_000).to_u16()
+        provide { http.Client.Stub(test_issuer()) } {
+            provide { SignIns.Oidc(OidcConfig { issuer: "http://issuer.test", audience: "bloodline" }) } {
+                provide { std.sys.MemFs, std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStores.None, bloodline.LogStores.None, Audit.Mem } {
+                    let (lock, found) = bloodline.open_root("/s")?
+                    defer bloodline.hosts.RootLock.release(move lock)
+                    provide { Repos.On(lock.hosting(), found) } {
+                        let op = bloodline.permit.operator("root")
+                        for e in [bloodline.Enrollment.User { name: "ada", display: "" }, .Grant { to: .User { name: "ada" }, org: "default", repo: "", role: .Land }, .Link { user: "ada", issuer: "http://issuer.test", subject: "s-1" }] { Repos.enroll(e, .None, "", op)? }
+                        scope {
+                            let server = fork { try { open_to("/s", port, .Some(AccessConfig { tokens: t.clone(), rate: 1000 }))?; true } catch {
+                                std.sys.IoError { .. } | http.WorkerLimitExceeded { .. } | http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
+                                    | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => false,
+                            } }
+                            defer std.tasks.Task.cancel(move server)
+                            provide { http.ClientFetch(fetch), http.Call.FromClient } {
+                                assert login_over_socket("http://127.0.0.1:$port", good, "land") == 201
+                                assert login_over_socket("http://127.0.0.1:$port", good, "admin") == 403
+                            }
+                        }
+                    }
                 }
             }
         }
