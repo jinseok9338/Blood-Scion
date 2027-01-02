@@ -58,6 +58,16 @@ pub fn Repo.token(r: Repo, id: str) -> Option<Issued> ensures { t => t is .None 
 /// Team `name` of org `org` as reads see the log, read in place.
 pub fn Repo.team(r: Repo, org: str, name: str) -> Option<Team> ensures { t => t is .None || t is .Some(v) && v.org == org && v.name == name } { r.state.with { mut s => s.index.seen().team(org, name) } }
 
+/// What viewer `v` sees of the directory as reads see the log, read in place: no copy of the
+/// directory ([[Directory.repos_for]], [[Directory.users_for]], [[Directory.user_for]],
+/// [[Directory.orgs_for]], [[Directory.org_for]], [[Directory.grants_for]]).
+pub fn Repo.repos_for(r: Repo, v: Viewer, names: Vec<RepoName>) -> Vec<RepoName> { r.state.with { mut s => s.index.seen().repos_for(v, names) } }
+pub fn Repo.users_for(r: Repo, v: Viewer) -> Vec<User> { r.state.with { mut s => s.index.seen().users_for(v) } }
+pub fn Repo.user_for(r: Repo, v: Viewer, name: str) -> Option<User> ensures { u => u is .None || u is .Some(w) && w.name == name } { r.state.with { mut s => s.index.seen().user_for(v, name) } }
+pub fn Repo.orgs_for(r: Repo, v: Viewer, names: Vec<RepoName>) -> Vec<Org> { r.state.with { mut s => s.index.seen().orgs_for(v, names) } }
+pub fn Repo.org_for(r: Repo, v: Viewer, org: str, names: Vec<RepoName>, whole: bool) -> bool { r.state.with { mut s => s.index.seen().org_for(v, org, names, whole) } }
+pub fn Repo.grants_for(r: Repo, v: Viewer, org: str, names: Vec<RepoName>) -> Option<Vec<Granted>> { r.state.with { mut s => s.index.seen().grants_for(v, org, names) } }
+
 /// Whether a user named `name` is on record, disabled or not, once its record is written, synced or not.
 pub fn Repo.has_user(r: Repo, name: str) -> bool { r.state.with { mut s => s.index.directory.user(name) is .Some(_) } }
 
