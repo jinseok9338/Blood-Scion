@@ -1,0 +1,35 @@
+/// What a token that is not the operator sees of the directory: only what it may read.
+namespace bloodline
+
+/// Whether the token whose secret hashes to `hash` may read repository `org/repo`, or every
+/// repository of `org` when `repo` is "", at `now` ([[Directory.token_role]]).
+pub fn Directory.token_reads(x: Directory, hash: str, org: str, repo: str, now: u64) -> bool {
+    if !bloodline.hosts.is_part(org) || !(repo.is_empty() || bloodline.hosts.is_part(repo)) { return false }
+    x.token_role(hash, org, repo, now) is .Some(_)
+}
+
+/// The repositories of `names` that token may read.
+pub fn Directory.repos_seen(x: Directory, hash: str, names: Vec<RepoName>, now: u64) -> Vec<RepoName> {
+    [n.clone() for n in names if x.token_reads(hash, n.org, n.name, now)]
+}
+
+/// Whether that token sees org or user `org`: it may read every repository of it, or one of `names` in it.
+pub fn Directory.org_seen(x: Directory, hash: str, org: str, names: Vec<RepoName>, now: u64) -> bool {
+    if x.token_reads(hash, org, "", now) { return true }
+    for n in names { if n.org == org && x.token_reads(hash, org, n.name, now) { return true } }
+    false
+}
+
+/// The roles given in `org` that token sees: none unless it sees the org, then those on every
+/// repository of it and those on the repositories it may read.
+pub fn Directory.grants_seen(x: Directory, hash: str, org: str, names: Vec<RepoName>, now: u64) -> Vec<Granted> {
+    if !x.org_seen(hash, org, names, now) { return [] }
+    [g.clone() for g in x.grants(org) if g.repo.is_empty() || x.token_reads(hash, org, g.repo, now)]
+}
+
+/// The users that token sees: while it is live and its user stands, that user and the agents it owns.
+pub fn Directory.users_seen(x: Directory, hash: str, now: u64) -> Vec<User> {
+    let .Some(t) = x.token_by_hash(hash) else { return [] }
+    if !t.live(now) || !x.standing(t.user) { return [] }
+    [u.clone() for u in x.users() if u.name == t.user || (u.agency is .Some(a) && a.owner == t.user)]
+}

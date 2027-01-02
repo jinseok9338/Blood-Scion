@@ -92,3 +92,54 @@ priv fn repo_kept(op: str, org: str, repo: str) needs { Repos, Audit, std.sys.Fs
     let .Some(s) = Repos.find(n) else { fail answer(op, 404, bloodline.Missing { kind: .Repository, name: n.text() }.problem()) }
     Served.release(move s)
 }
+
+/// The hash of the token `authorization` carries when it is not the operator's, whose view of the
+/// directory is cut to what it may read ([[bloodline.Directory.repos_seen]]); none for the operator, who sees it all.
+priv fn viewer(authorization: Option<str>) -> Option<str> needs { Identity } {
+    if Identity.permit(authorization, Need.Operator) is .Some(_) { return .None }
+    .Some(token_hash(bearer_secret(authorization)))
+}
+
+/// The repositories the token in `authorization` may read.
+priv fn repos_seen(authorization: Option<str>) -> Vec<bloodline.RepoName> needs { Repos, Identity, std.sys.Clock } {
+    let names = Repos.names()
+    let .Some(h) = viewer(authorization) else { return names }
+    Repos.directory().repos_seen(h, names, wall_secs())
+}
+
+/// The users the token in `authorization` sees.
+priv fn users_seen(authorization: Option<str>) -> Vec<bloodline.User> needs { Repos, Identity, std.sys.Clock } {
+    let .Some(h) = viewer(authorization) else { return Repos.directory().users() }
+    Repos.directory().users_seen(h, wall_secs())
+}
+
+/// User `name`, or the 404 of one the token in `authorization` does not see.
+priv fn user_seen(op: str, name: str, authorization: Option<str>) -> bloodline.User needs { Repos, Identity, Audit, std.sys.Clock } fails { http.Answered } {
+    if viewer(authorization) is .Some(_) && ![u.name.clone() for u in users_seen(authorization)].contains(name) { fail answer(op, 404, bloodline.Missing { kind: .User, name: name.clone() }.problem()) }
+    user_of(op, name)?
+}
+
+/// The orgs the token in `authorization` sees.
+priv fn orgs_seen(authorization: Option<str>) -> Vec<bloodline.Org> needs { Repos, Identity, std.sys.Clock } {
+    let x = Repos.directory()
+    let .Some(h) = viewer(authorization) else { return x.orgs() }
+    let names = Repos.names()
+    [o.clone() for o in x.orgs() if x.org_seen(h, o.name, names, wall_secs())]
+}
+
+/// Nothing when the token in `authorization` sees org or user `org` (with `whole`, may read
+/// every repository of it), the 404 of an org that is not there else.
+priv fn org_seen(op: str, org: str, whole: bool, authorization: Option<str>) needs { Repos, Identity, Audit, std.sys.Clock } fails { http.Answered } {
+    let .Some(h) = viewer(authorization) else { return }
+    let x = Repos.directory()
+    let sees = if whole { x.token_reads(h, org, "", wall_secs()) } else { x.org_seen(h, org, Repos.names(), wall_secs()) }
+    if !sees { fail answer(op, 404, bloodline.Missing { kind: .Org, name: org.clone() }.problem()) }
+}
+
+/// The roles of org or user `org` the token in `authorization` sees, or its 404.
+priv fn roles_seen(op: str, org: str, authorization: Option<str>) -> Vec<bloodline.Granted> needs { Repos, Identity, Audit, std.sys.Clock } fails { http.Answered } {
+    let all = roles_of(op, org)?
+    let .Some(h) = viewer(authorization) else { return all }
+    org_seen(op, org, false, authorization)?
+    Repos.directory().grants_seen(h, org, Repos.names(), wall_secs())
+}

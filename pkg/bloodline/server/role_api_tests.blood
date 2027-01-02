@@ -23,7 +23,7 @@ test "roles are given on one repository or all of an org's or a user's, replaced
             assert host.revoke_repo("default", "main", "users", "ada", .None, by)?.len() == 1
             assert host.revoke_org("default", "teams", "eng", .None, by)?.is_empty()
             let _ = host.grant_org("ada", "users", "ada", "read", .None, by)?
-            assert host.roles("ada")?.len() == 1 && host.roles("default")?.is_empty()
+            assert host.roles("ada", by)?.len() == 1 && host.roles("default", by)?.is_empty()
         }
     }
 }

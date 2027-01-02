@@ -110,7 +110,26 @@ priv fn tok_seen(x: Directory, late: bool) -> TokState {
     }
     let now: u64 = if late { 101 } else { 100 }
     if role_rank(x.token_role(tok_secret_hash(), "o", "r", now)) != tok_spec(s, true) || role_rank(x.token_role(tok_secret_hash(), "o", "s", now)) != tok_spec(s, false) { return bad }
+    if tok_sees(x, now) != tok_sees_spec(s) { return bad }
     s
+}
+
+/// What the token sees of the directory at `now`: the names of the repositories `o/r` and `o/s`
+/// it lists, whether it sees org `o`, its teams (reading all of `o`), and the users it lists.
+priv fn tok_sees(x: Directory, now: u64) -> (Vec<str>, bool, bool, Vec<str>) {
+    let names: Vec<RepoName> = [RepoName { org: "o", name: "r" }, RepoName { org: "o", name: "s" }]
+    let h = tok_secret_hash()
+    ([n.text() for n in x.repos_seen(h, names, now)], x.org_seen(h, "o", names, now), x.token_reads(h, "o", "", now), [u.name.clone() for u in x.users_seen(h, now)])
+}
+
+/// A token lists a repository, and sees its org, where it may read; it reads the teams of `o`
+/// where it may read all of `o`; it lists its own user while it is live and the user stands.
+priv fn tok_sees_spec(s: TokState) -> (Vec<str>, bool, bool, Vec<str>) {
+    let repos: Vec<str> = []
+    if tok_spec(s, true) > 0 { repos.push("o/r") }
+    if tok_spec(s, false) > 0 { repos.push("o/s") }
+    let users: Vec<str> = if s.token >= 1 && s.token <= 2 && !s.late && !s.off { ["a"] } else { [] }
+    (repos.clone(), !repos.is_empty(), tok_spec(s, false) > 0, users)
 }
 
 /// The directory every run starts from: user `a`, org `o`.
