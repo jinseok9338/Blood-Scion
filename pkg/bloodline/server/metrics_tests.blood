@@ -61,8 +61,8 @@ test "every answered request is one log line and counted for /metrics, which onl
             assert http.call_exchange(http.TestReq.post("/land/$theirs").header("authorization", w)).status == 200
             assert http.call_exchange(http.TestReq.post("/land/$mine").header("authorization", w)).status == 409
             assert http.call_exchange(http.TestReq.get("/metrics")).status == 401
-            assert http.call_exchange(http.TestReq.get("/metrics").header("authorization", "Bearer scn_ops-reader")).status == 403
-            let m = http.call_exchange(http.TestReq.get("/metrics").header("authorization", "Bearer scn_ops-root"))
+            assert exchange_as(http.TestReq.get("/metrics"), "scn_ops-reader").status == 403
+            let m = exchange_as(http.TestReq.get("/metrics"), "scn_ops-root")
             assert m.status == 200
             let text = std.bytes.to_str(m.body)?
             for want in [

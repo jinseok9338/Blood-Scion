@@ -9,17 +9,17 @@ test "over HTTP an owner's token makes its agent and changes its limits, no one 
             let op = bloodline.permit.operator("root")
             for u in ["bo", "ada"] {
                 Repos.enroll(.User { name: u.clone(), display: "" }, .None, "", op)?
-                Repos.enroll(.Issue { id: token_id("bl_$u"), hash: token_hash("bl_$u"), user: u.clone(), expires: 9_999_999_999, scopes: [bloodline.Scope { org: "default", role: .Admin }] }, .None, "", op)?
+                Repos.enroll(hand("bl_$u", u, [bloodline.Scope { org: "default", role: .Admin }]), .None, "", op)?
             }
             let make = http.TestReq.post("/agents").json(bloodline.NewAgent { name: "bot", owner: "bo" })
-            assert http.call_gated(make.clone().header("authorization", "Bearer bl_ada"), http.Config {}).status == 403
-            assert http.call_gated(make.header("authorization", "Bearer bl_bo"), http.Config {}).status == 201
+            assert as_token(make, "bl_ada").status == 403
+            assert as_token(make, "bl_bo").status == 201
             assert Repos.directory().user("bot") is .Some(b) && b.agency == .Some(bloodline.Agency { owner: "bo", lands_per_hour: bloodline.AGENT_LANDS_PER_HOUR, bytes_per_day: bloodline.AGENT_BYTES_PER_DAY })
             let limits = http.TestReq.put("/users/bot/limits").json(bloodline.AgentLimits { lands_per_hour: 5, bytes_per_day: 100 })
-            assert http.call_gated(limits.clone().header("authorization", "Bearer bl_ada"), http.Config {}).status == 403
-            assert http.call_gated(limits.header("authorization", "Bearer bl_bo"), http.Config {}).status == 200
-            assert http.call_gated(http.TestReq.put("/users/bo/limits").json(bloodline.AgentLimits { lands_per_hour: 5, bytes_per_day: 100 }).header("authorization", "Bearer bl_root"), http.Config {}).status == 400
-            Repos.enroll(.Issue { id: token_id("bl_bot"), hash: token_hash("bl_bot"), user: "bot", expires: 9_999_999_999, scopes: [bloodline.Scope { org: "default", role: .Land }] }, .None, "", op)?
+            assert as_token(limits, "bl_ada").status == 403
+            assert as_token(limits, "bl_bo").status == 200
+            assert as_token(http.TestReq.put("/users/bo/limits").json(bloodline.AgentLimits { lands_per_hour: 5, bytes_per_day: 100 }), "bl_root").status == 400
+            Repos.enroll(hand("bl_bot", "bot", [bloodline.Scope { org: "default", role: .Land }]), .None, "", op)?
             assert Identity.who(.Some("Bearer bl_bot")) is .Some(p) && p.actor == "bot" && p.on_behalf_of == "bo"
             assert Identity.who(.Some("Bearer bl_bo")) is .Some(q) && q.on_behalf_of == ""
             assert Repos.role("bot", "default", "main") is .None
@@ -32,6 +32,9 @@ test "over HTTP an owner's token makes its agent and changes its limits, no one 
 /// `req` sent through the gate with token `secret`.
 priv fn as_token(req: http.TestReq, secret: str) -> http.TestRes needs { http.App, http.HeadGate } { http.call_gated(req.clone().header("authorization", "Bearer $secret"), http.Config {}) }
 
+/// `req` sent to the server's exchange with token `secret`.
+priv fn exchange_as(req: http.TestReq, secret: str) -> http.TestRes needs { http.Exchange } { http.call_exchange(req.clone().header("authorization", "Bearer $secret")) }
+
 test "over HTTP an agent over its lands an hour or bytes a day gets 429 with Retry-After before the store, and is let through once that long has passed, a restart forgiving nothing" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Test, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
@@ -40,7 +43,7 @@ test "over HTTP an agent over its lands an hour or bytes a day gets 429 with Ret
         provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
             let op = bloodline.permit.operator("root")
             for e in [bloodline.Enrollment.User { name: "bo", display: "" }, .User { name: "ada", display: "" }, .Grant { to: .User { name: "bo" }, org: "default", repo: "", role: .Land }, .Agent { name: "bot", owner: "bo", display: "", lands_per_hour: 1, bytes_per_day: 5 }, .Grant { to: .User { name: "bot" }, org: "default", repo: "", role: .Land }] { Repos.enroll(e, .None, "", op)? }
-            for u in ["bo", "ada", "bot"] { Repos.enroll(.Issue { id: token_id("bl_$u"), hash: token_hash("bl_$u"), user: u.clone(), expires: 9_999_999_999, scopes: [bloodline.Scope { org: "default", role: .Admin }] }, .None, "", op)? }
+            for u in ["bo", "ada", "bot"] { Repos.enroll(hand("bl_$u", u, [bloodline.Scope { org: "default", role: .Admin }]), .None, "", op)? }
             assert as_token(http.TestReq.put("/r/default/main/blobs").body_text("abc"), "bl_bot").status == 200
             let over = as_token(http.TestReq.put("/r/default/main/blobs").body_text("xyz"), "bl_bot")
             assert over.status == 429 && over.header("retry-after") == .Some("86400")
@@ -76,7 +79,7 @@ test "over HTTP an agent's owner issues, lists and withdraws the agent's tokens 
             let lands = bloodline.AGENT_LANDS_PER_HOUR
             let bytes = bloodline.AGENT_BYTES_PER_DAY
             for e in [bloodline.Enrollment.User { name: "bo", display: "" }, .User { name: "ada", display: "" }, .Grant { to: .User { name: "bo" }, org: "default", repo: "", role: .Land }, .Grant { to: .User { name: "ada" }, org: "default", repo: "", role: .Admin }, .Agent { name: "bot", owner: "bo", display: "", lands_per_hour: lands, bytes_per_day: bytes }, .Agent { name: "cy", owner: "ada", display: "", lands_per_hour: lands, bytes_per_day: bytes }] { Repos.enroll(e, .None, "", op)? }
-            for u in ["bo", "ada", "cy"] { Repos.enroll(.Issue { id: token_id("bl_$u"), hash: token_hash("bl_$u"), user: u.clone(), expires: 9_999_999_999, scopes: [bloodline.Scope { org: "default", role: .Admin }] }, .None, "", op)? }
+            for u in ["bo", "ada", "cy"] { Repos.enroll(hand("bl_$u", u, [bloodline.Scope { org: "default", role: .Admin }]), .None, "", op)? }
             for s in ["bl_ada", "bl_cy"] { assert as_token(bot_token("land"), s).status == 403 && as_token(http.TestReq.get("/users/bot/tokens"), s).status == 403 }
             assert as_token(bot_token("admin"), "bl_bo").status == 403
             let made = as_token(bot_token("land"), "bl_bo")
@@ -92,7 +95,7 @@ test "over HTTP an agent's owner issues, lists and withdraws the agent's tokens 
             for s in ["bl_ada", "bl_cy"] { assert as_token(gone, s).status == 403 }
             assert as_token(gone, "bl_bo").status == 200
             assert as_token(http.TestReq.put("/r/default/main/blobs").body_text("abc"), one.token).status == 401
-            let forged = bloodline.Enrollment.Issue { id: token_id("bl_x"), hash: token_hash("bl_x"), user: "bot", expires: 9_999_999_999, scopes: [bloodline.Scope { org: "default", role: .Read }] }
+            let forged = hand("bl_x", "bot", [bloodline.Scope { org: "default", role: .Read }])
             let refused = try { Repos.enroll(forged, .None, "", bloodline.permit.any("ada"))?; false } catch { bloodline.Forbidden { .. } => true, _ => ? }
             assert refused && Repos.directory().token(token_id("bl_x")) is .None
             let by_root = std.json.decode<bloodline.IssuedToken>(std.bytes.to_str(as_token(bot_token("land"), "bl_root").body)?)?
@@ -109,7 +112,7 @@ test "over HTTP a user who is no agent gets 429 past its bytes a day, which only
         provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
             let op = bloodline.permit.operator("root")
             for e in [bloodline.Enrollment.User { name: "bo", display: "" }, .User { name: "ada", display: "" }, .User { name: "root", display: "" }, .Grant { to: .User { name: "bo" }, org: "default", repo: "", role: .Land }, .Grant { to: .User { name: "ada" }, org: "default", repo: "", role: .Submit }] { Repos.enroll(e, .None, "", op)? }
-            for u in ["bo", "ada"] { Repos.enroll(.Issue { id: token_id("bl_$u"), hash: token_hash("bl_$u"), user: u.clone(), expires: 9_999_999_999, scopes: [bloodline.Scope { org: "default", role: .Admin }] }, .None, "", op)? }
+            for u in ["bo", "ada"] { Repos.enroll(hand("bl_$u", u, [bloodline.Scope { org: "default", role: .Admin }]), .None, "", op)? }
             let first = std.json.decode<bloodline.QuotaLine>(std.bytes.to_str(as_token(http.TestReq.get("/users/bo/quota"), "bl_bo").body)?)?
             assert first == bloodline.QuotaLine { lands_per_hour: 0, lands_left: 0, bytes_per_day: bloodline.USER_BYTES_PER_DAY, bytes_left: bloodline.USER_BYTES_PER_DAY }
             let five = http.TestReq.put("/users/bo/limits").json(bloodline.AgentLimits { lands_per_hour: 0, bytes_per_day: 5 })

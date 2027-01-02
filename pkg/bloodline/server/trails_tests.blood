@@ -1,8 +1,5 @@
 namespace bloodline.server
 
-/// `req` sent to the server's exchange with token `secret`.
-priv fn exchange_as(req: http.TestReq, secret: str) -> http.TestRes needs { http.Exchange } { http.call_exchange(req.clone().header("authorization", "Bearer $secret")) }
-
 /// The lines `/audit.jsonl?<query>` answers to `secret`, as `repo@at kind actor` lines.
 priv fn exported(query: str, secret: str) -> Vec<str> needs { http.Exchange } fails { std.Malformed, std.json.Bad } {
     let res = exchange_as(http.TestReq.get("/audit.jsonl?$query"), secret)
@@ -27,7 +24,7 @@ test "the JSON-lines export sends, page by page, the same lines as the paged tra
             let op = bloodline.permit.operator("root")
             for n in ["web", "api"] { Repos.make(bloodline.RepoName { org: "acme", name: n.clone() }, .None, op)? }
             for e in [bloodline.Enrollment.User { name: "bo", display: "" }, .Grant { to: .User { name: "bo" }, org: "acme", repo: "", role: .Land }] { Repos.enroll(e, .None, "", op)? }
-            Repos.enroll(.Issue { id: token_id("bl_bo"), hash: token_hash("bl_bo"), user: "bo", expires: 9_999_999_999, scopes: [bloodline.Scope { org: "acme", role: .Land }] }, .None, "", op)?
+            Repos.enroll(hand("bl_bo", "bo", [bloodline.Scope { org: "acme", role: .Land }]), .None, "", op)?
             let long = std.text.repeat("m", bloodline.MAX_MESSAGE - 8)
             for (repo, n) in [("web", 9u64), ("api", 2)] {
                 let blob = std.bytes.to_str(exchange_as(http.TestReq.put("/r/acme/$repo/blobs").body_text("b"), "bl_bo").body)?.trim_matches("\"")
