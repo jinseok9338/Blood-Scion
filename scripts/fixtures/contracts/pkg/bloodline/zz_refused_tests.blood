@@ -1,0 +1,5 @@
+namespace bloodline
+
+priv fn zz_refused(b: [u8]) -> str fails { std.sys.IoError } {
+    try { std.bytes.to_str(b)? } catch { std.Malformed { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" } }
+}

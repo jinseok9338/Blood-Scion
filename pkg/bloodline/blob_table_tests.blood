@@ -8,7 +8,7 @@ priv fn mark_now(r: Repo) needs { std.sys.Fs, BlobStore, LogStore } fails { std.
 /// The blob table of the repository in `dir`, opened as a repository open on it would.
 priv fn open_blob_table(dir: str) -> bloodline.table.IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
     try { bloodline.table.IdTable.open(writable(dir)?, BLOBS_TABLE, BLOB_WIDTH)? } catch {
-        bloodline.table.Corrupt { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: dir.clone() },
+        bloodline.table.Corrupt { .. } | std.os.Errno { .. } => fail stopped(),
         _ => ?,
     }
 }
@@ -72,7 +72,7 @@ test "a pack or mark that no longer agree are read again from the pack's start" 
             if end != 0 {
                 let t = open_blob_table("/r")?
                 defer bloodline.table.IdTable.close(move t)
-                try { t.put(mark_key(), mark_bytes(end, last).view_of())? } catch { bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: name.clone() }, _ => ? }
+                t.put(mark_key(), mark_bytes(end, last).view_of())?
             }
             let r = Repo.open_with("/r", ROOT_EVERY, 0)?
             defer Repo.close(move r)
@@ -116,7 +116,7 @@ test "a blob table is ordered whole only while the proof names it at the length 
         let p = bloodline.saved.tables_ordered(move synced, [t.order()?])
         defer bloodline.saved.unused(move p)
         assert ordered_whole(t, p)
-        try { keep_entry(mut t, hex_id([]), PackEntry { offset: 0, len: 0, base: "", depth: 0 })? } catch { Broken { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" }, _ => ? }
+        keep_entry(mut t, hex_id([]), PackEntry { offset: 0, len: 0, base: "", depth: 0 })?
         assert !ordered_whole(t, p)
     }
 }
@@ -124,10 +124,7 @@ test "a blob table is ordered whole only while the proof names it at the length 
 test "a table just made is whole after a power cut" (seed: u64) {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
         {
-            let t = try { bloodline.table.IdTable.make(writable("/t")?, "ids", 8)? } catch {
-                bloodline.table.Corrupt { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "make" },
-                _ => ?,
-            }
+            let t = bloodline.table.IdTable.make(writable("/t")?, "ids", 8)?
             bloodline.table.IdTable.close(move t)
         }
         std.sim.Disk.crash(seed)
@@ -139,10 +136,7 @@ test "a table just made is whole after a power cut" (seed: u64) {
 
 test "a table of one-byte values can be made" {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
-        let t = try { bloodline.table.IdTable.make(writable("/t")?, "one", 1)? } catch {
-            bloodline.table.Corrupt { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "make" },
-            _ => ?,
-        }
+        let t = bloodline.table.IdTable.make(writable("/t")?, "one", 1)?
         defer bloodline.table.IdTable.close(move t)
         assert t.len() == 0 && t.width() == 1
     }

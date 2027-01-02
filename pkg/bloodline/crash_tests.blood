@@ -6,7 +6,7 @@ priv layer Sweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Ra
     fn run() fails { std.sys.IoError } {
         two_landings() catch {
             Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | std.os.Errno { .. } =>
-                fail std.sys.IoError { kind: .Invalid, path: "refused" },
+                fail stopped(),
             _ => ?,
         }
     }

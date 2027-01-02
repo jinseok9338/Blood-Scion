@@ -3,7 +3,7 @@ namespace bloodline
 /// The value `t` holds for key `k`, a damaged table reported as an `Invalid` disk error.
 priv fn bulk_get(t: bloodline.table.IdTable, k: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
     try { t.get(k)? } catch {
-        bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" },
+        bloodline.table.Corrupt { .. } => fail stopped(),
         _ => ?,
     }
 }
@@ -11,7 +11,7 @@ priv fn bulk_get(t: bloodline.table.IdTable, k: [u8]) -> Option<Vec<u8>> needs {
 /// Puts `v` for `k` in `t`, a damaged table reported as an `Invalid` disk error.
 priv fn bulk_put(mut t: bloodline.table.IdTable, k: [u8], v: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     try { t.put(k, tval(v))? } catch {
-        bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" },
+        bloodline.table.Corrupt { .. } => fail stopped(),
         _ => ?,
     }
 }
@@ -19,7 +19,7 @@ priv fn bulk_put(mut t: bloodline.table.IdTable, k: [u8], v: u64) needs { std.sy
 /// Settles `t`, a damaged table reported as an `Invalid` disk error.
 priv fn bulk_settle(mut t: bloodline.table.IdTable) needs { std.sys.Fs } fails { std.sys.IoError } {
     try { t.settle()? } catch {
-        bloodline.table.Corrupt { .. } => fail std.sys.IoError { kind: .Invalid, path: "corrupt" },
+        bloodline.table.Corrupt { .. } => fail stopped(),
         _ => ?,
     }
 }

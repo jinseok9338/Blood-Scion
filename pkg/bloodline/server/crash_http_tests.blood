@@ -41,7 +41,7 @@ priv layer HttpSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random,
             }
         } catch {
             http.ClientError.Request { .. } | http.ClientError.Response { .. } | bloodline.Broken { .. } | bloodline.AlreadyOpen { .. } | bloodline.Unsupported { .. } | std.os.Errno { .. } =>
-                fail std.sys.IoError { kind: .Invalid, path: "http" },
+                fail stopped(),
             _ => ?,
         }
     }

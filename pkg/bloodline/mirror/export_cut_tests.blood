@@ -41,7 +41,7 @@ priv layer ExportSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.
             let run: Option<PackRun> = .None
             while r.export_step(mut m, mut run, "/x", 1, SWEEP_OBJECTS, 1, 2)? != .Idle {}
         } catch {
-            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | NotExported { .. } | std.os.Errno { .. } => fail std.sys.IoError { kind: .Invalid, path: "refused" },
+            Invalid { .. } | Missing { .. } | Conflict { .. } | Damaged { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | NotExported { .. } | std.os.Errno { .. } => fail stopped(),
             _ => ?,
         }
     }
