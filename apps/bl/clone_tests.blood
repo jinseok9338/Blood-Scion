@@ -1,5 +1,16 @@
 namespace bl
 
+/// The layers a test's repository runs on beside its disk: live threads, the compression lane,
+/// fixed randomness and no remote blob or log store.
+priv bundle RepoBase = { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None }
+
+/// One repository served to a loopback client: anyone may call, requests are audited in memory,
+/// and the repository opens fresh.
+priv bundle OneRepo = { bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.Api.Http.App, http.Call.Loopback }
+
+/// A server of many repositories with no remote blob or log stores, answering over HTTP.
+priv bundle Hosted = { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.Host.Http.App }
+
 priv fn seed(api: bloodline.Api.Http.Client, path: str, text: str) needs { http.Call } fails { http.ClientError } {
     let blob = api.put_blob(std.bytes.of_str(text), .None)?
     let draft = api.commit(bloodline.Changeset {
@@ -14,7 +25,7 @@ test "the command line names the subcommand and its arguments" {
 }
 
 test "clone writes main's files and remembers where they came from" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "README.md", "hello")?
         seed(api, "src/a/b.txt", "deep")?
@@ -28,7 +39,7 @@ test "clone writes main's files and remembers where they came from" {
 }
 
 test "an empty repository clones to an empty working copy, and cloning twice is refused" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         clone(api, "/w")?
         assert load_state("/w")?.base == ""
@@ -38,7 +49,7 @@ test "an empty repository clones to an empty working copy, and cloning twice is 
 }
 
 test "a path that would leave the working copy is never written" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str("x"), .None)?
         let refused = try { write_files("http://local", "/w", [bloodline.File { path: "../escape", blob }])?; false } catch { Refused { kind, .. } => kind == .UnsafePath, _ => ? }
@@ -55,7 +66,7 @@ test "a refusal from the server is shown by its reason" {
 }
 
 test "commands find the working copy from any folder inside it, and say how to make one" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         clone(api, "/w")?
         std.sys.Fs.make_dir_all("/w/src/deep")?
@@ -74,14 +85,14 @@ test "serve takes a folder and an optional port" {
 }
 
 test "a blob over the generated client's 8 MiB cap still downloads whole" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let big: Vec<u8> = Vec.filled(9 * 1024 * 1024, 7)
         let id = {
             let r = bloodline.Repo.open("/r")?
             defer bloodline.Repo.close(move r)
             r.put_blob(big, "")?
         }
-        provide { bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
             write_files("http://local", "/w", [bloodline.File { path: "big.bin", blob: id.clone() }, bloodline.File { path: "copy/big.bin", blob: id }])?
             assert std.sys.Fs.read("/w/big.bin")? == big && std.sys.Fs.read("/w/copy/big.bin")? == big
         }
@@ -93,7 +104,7 @@ test "files are created executable or not, never anything else" {
 }
 
 test "more files than one batch request may name arrive over several requests" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let files: Vec<bloodline.File> = []
         {
             let r = bloodline.Repo.open("/r")?
@@ -101,7 +112,7 @@ test "more files than one batch request may name arrive over several requests" {
             for i in 0..10 { files.push(bloodline.File { path: "f/$i", blob: r.put_blob(std.bytes.of_str("$i"), "")? }) }
         }
         files.push(bloodline.File { path: "again/0", blob: files[0].blob.clone() })
-        provide { bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
             write_files_by("http://local", "/w", files, 3)?
             for i in 0..10 { assert std.sys.Fs.read_text("/w/f/$i")? == "$i" }
             assert std.sys.Fs.read_text("/w/again/0")? == "0"
@@ -131,7 +142,7 @@ test "ids from the server are shortened to 12 characters only when they are long
 }
 
 test "a listing asked for in pages of any size is the whole listing" (seed: u64, mut t: std.Tape) {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         for i in 0..t.pick(12) + 1 {
             let dir = t.pick(3)
@@ -144,7 +155,7 @@ test "a listing asked for in pages of any size is the whole listing" (seed: u64,
 }
 
 test "a clone leaves out a gitlink on main, so status does not see it deleted" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "README.md", "hello")?
         let link = bloodline.Change { path: "sub", kind: .Some(.Gitlink { commit: std.text.repeat("a", 40) }) }
@@ -187,7 +198,7 @@ priv layer AsReader(user: str): http.Call needs { http.Call } {
 }
 
 test "a read-only token clones: every request clone sends is a read" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "README.md", "hello")?
         provide { AsReader("ci") } { clone(api, "/w")? }
@@ -196,7 +207,7 @@ test "a read-only token clones: every request clone sends is a read" {
 }
 
 test "a path git refuses to check out is never written, refused naming it, and the rest of the files are not written either" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         let blob = api.put_blob(std.bytes.of_str("x"), .None)?
         for (path, link) in [(".git./config", false), ("a/git~1/config", false), (".gitmodules", true), ("b/${std.text.repeat("z", 256)}", false)] {

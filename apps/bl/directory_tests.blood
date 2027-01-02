@@ -1,10 +1,10 @@
 namespace bl
 
 test "bl user, org and team make, show, list, nest, add, remove and disable a server's users, orgs and teams, a line each" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             assert user_lines(host, .Create, Ask { name: "ada", display: "Ada L" })? == ["ada (Ada L)"]
             assert org_lines(host, .Create, Ask { name: "acme" })? == ["acme"]
@@ -34,10 +34,10 @@ test "bl user, org and team make, show, list, nest, add, remove and disable a se
 }
 
 test "bl role grants, lists and revokes roles on one repository or all of an org's, to users and teams, a line each" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = user_lines(host, .Create, Ask { name: "ada" })?
             let _ = team_lines(host, .Create, Ask { name: "default/eng" })?
@@ -58,10 +58,10 @@ test "bl role grants, lists and revokes roles on one repository or all of an org
 }
 
 test "bl agent makes an agent for a user and changes its limits, or a user's bytes a day, a line each" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = user_lines(host, .Create, Ask { name: "ada" })?
             assert agent_lines(host, .Create, AgentAsk { name: "bot", owner: "ada", lands: 10 })? == ["bot for ada: 10 lands an hour, 2147483648 bytes a day"]
@@ -73,10 +73,10 @@ test "bl agent makes an agent for a user and changes its limits, or a user's byt
 }
 
 test "bl audit prints the server's trail, a line per recorded change, filtered by repository" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.Host.Http.App, http.Call.Loopback } {
+        provide { Hosted, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), http.Call.Loopback } {
             let host = bloodline.Host.Http.Client { base: "http://local" }
             let _ = user_lines(host, .Create, Ask { name: "ada" })?
             let lines = audit_lines(host, AuditAsk { repo: "directory" })?
@@ -88,10 +88,10 @@ test "bl audit prints the server's trail, a line per recorded change, filtered b
 }
 
 test "bl login sends the ID token to the server's login, and a server taking none refuses it" {
-    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.SignIns.None } {
+    provide { std.sys.Clock.Fixed, RepoBase, std.sys.MemFs, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.SignIns.None } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.Host.Http.App, bloodline.server.Login, http.Call.Loopback } {
+        provide { Hosted, bloodline.server.Repos.On(lock.hosting(), names), bloodline.server.Many("/s"), bloodline.server.Login, http.Call.Loopback } {
             let got = try { let _ = login_lines("http://local", "a.b.c", "default:read", 1, "k1")?; "" } catch { Refused { kind, name } => if kind == .LoginRefused { name } else { "" }, _ => ? }
             assert got.starts_with("401 ")
         }

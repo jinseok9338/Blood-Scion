@@ -1,7 +1,7 @@
 namespace bl
 
 test "two working copies edit different files and both land without a rebase" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "a.txt", "a0")?
         seed(api, "b.txt", "b0")?
@@ -23,7 +23,7 @@ test "two working copies edit different files and both land without a rebase" {
 }
 
 test "the second land of the same file is a 409 and changes nothing" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "f", "0")?
         clone(api, "/a")?
@@ -42,7 +42,7 @@ test "the second land of the same file is a 409 and changes nothing" {
 }
 
 test "pull refuses unlanded drafts and local edits main also changed, and applies deletions" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "f", "0")?
         seed(api, "g", "0")?
@@ -77,7 +77,7 @@ test "a land the server answers unknown keeps the drafts, and land after a power
     for cut in 0..8u64 {
         provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed } {
             let sent = {
-                provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+                provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
                     seed(bloodline.Api.Http.Client { base: "http://local" }, "f", "0")?
                     clone(bloodline.Api.Http.Client { base: "http://local" }, "/w")?
                     write("/w/f", "1")?
@@ -92,7 +92,7 @@ test "a land the server answers unknown keeps the drafts, and land after a power
                     sent
                 }
             }
-            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+            provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
                 let (landed, _) = land("/w")?
                 assert [l.draft.clone() for l in landed.landed] == [sent.clone()] && landed.landed[0].id == landed.head
                 assert load_state("/w")?.drafts.is_empty() && std.sys.Fs.read_text("/w/f")? == "1"
@@ -108,7 +108,7 @@ test "on a real disk a pull of a case-only rename keeps the file under its new n
         let repo = tmp.join("r")?
         let a = tmp.join("a")?
         let b = tmp.join("b")?
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live(repo), bloodline.Api.Http.App, http.Call.Loopback } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, bloodline.BlobStore.None, bloodline.LogStore.None, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live(repo) } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             seed(api, "Readme.md", "hello")?
             clone(api, a)?

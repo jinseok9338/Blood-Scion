@@ -33,7 +33,7 @@ test "amend refuses without a draft, and when the draft would be left with no ch
 }
 
 test "an amended submitted draft is local again, and the next submit sends only it, once" {
-    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+    provide { RepoBase, std.sys.MemFs, OneRepo, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r") } {
         let api = bloodline.Api.Http.Client { base: "http://local" }
         seed(api, "f", "0")?
         clone(api, "/w")?
