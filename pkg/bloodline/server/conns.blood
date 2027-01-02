@@ -31,7 +31,7 @@ pub fn continues_upload(route: str) -> bool { repo_route(route).starts_with("/up
 /// The answer to a request turned away while the server is near its open-file limit.
 pub fn busy() -> http.Response {
     let why = "the server holds as many connections as it can; try again after Retry-After seconds"
-    http.Response.json(503, bloodline.Problem { error: "busy", why }).with_header("retry-after", "1").with_header("connection", "close")
+    busy_answer(why, true)
 }
 
 /// Whether the process is so near its open-file limit that new requests are turned away.

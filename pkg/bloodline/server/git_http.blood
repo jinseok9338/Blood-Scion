@@ -71,9 +71,7 @@ pub fn git_body(kind: str, move b: Vec<u8>) -> http.Response {
 /// What `POST /git-upload-pack` gets: the whole answer, or the head of a pack sent in steps.
 pub fn upload_pack(meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { GitRead } {
     if GitRead.upload(meta.request_id, req.body_bytes(), req.header("content-encoding") ?? "") is .Some(answer) { return http.Outcome.Reply(answer) }
-    let head = http.ResponseHead.new(200)
-    let _ = set_fixed(mut head, "content-type", "application/x-git-upload-pack-result")
-    http.Outcome.Pull { head, flight: http.FlightId.new(meta.request_id) }
+    pulled(meta.request_id, "application/x-git-upload-pack-result")
 }
 
 /// The next part of pack `flight`.

@@ -23,13 +23,19 @@ priv fn cursor(op: str, after: str) -> (str, u64) needs { Audit } fails { http.A
     (parts[0].clone(), at)
 }
 
+/// The logs the trail reads, in its order: each repository's, then the directory's.
+priv fn trail_logs() -> Vec<str> needs { Repos } {
+    let names: Vec<str> = [n.text() for n in Repos.names()]
+    names.push("directory")
+    names
+}
+
 /// The trail's lines matching `q` after `after`, at most `limit`, for a request sent with `authorization`.
 priv fn audit_answer(q: AuditQuery, after: str, limit: u64, authorization: Option<str>) -> Vec<bloodline.AuditLine> needs { Repos, Identity, Audit, std.sys.Fs } fails { http.Answered } {
     if limit == 0 || limit > bloodline.AUDIT_PAGE { fail answer("audit", 400, bloodline.Problem { error: "invalid", why: "limit is 1 to ${bloodline.AUDIT_PAGE}" }) }
     let p = audit_permit(q.repo, authorization)?
     let (from_repo, from_at) = cursor("audit", after)?
-    let names: Vec<str> = [n.text() for n in Repos.names()]
-    names.push("directory")
+    let names = trail_logs()
     let out: Vec<bloodline.AuditLine> = []
     let started = from_repo.is_empty()
     for name in names {

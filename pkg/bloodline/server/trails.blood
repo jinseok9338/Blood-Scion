@@ -53,9 +53,7 @@ priv fn close_exports(move exports: Mutex<Vec<Export>>) { let _ = Mutex.into_inn
 priv fn export_start(exports: Mutex<Vec<Export>>, req: http.Request, flight: u64) -> http.Outcome needs { Repos, Identity, Audit } {
     let e = export_of(req, flight) catch { http.Answered { answer } => return http.Outcome.Reply(answer) }
     exports.with { mut v => v.push(move e) }
-    let head = http.ResponseHead.new(200)
-    let _ = set_fixed(mut head, "content-type", "application/x-ndjson")
-    http.Outcome.Pull { head, flight: http.FlightId.new(flight) }
+    pulled(flight, "application/x-ndjson")
 }
 
 priv fn export_pull(exports: Mutex<Vec<Export>>, flight: u64, mut out: std.bytes.Bytes) -> Option<http.PullStep> needs { Repos, Audit, std.sys.Fs } {
@@ -86,9 +84,7 @@ priv fn export_of(req: http.Request, flight: u64) -> Export needs { Repos, Ident
         }
     }
     let p = audit_permit(q.repo, req.header("authorization"))?
-    let names: Vec<str> = [n.text() for n in Repos.names()]
-    names.push("directory")
-    let kept = [n.clone() for n in names if q.repo.is_empty() || n == q.repo]
+    let kept = [n.clone() for n in trail_logs() if q.repo.is_empty() || n == q.repo]
     Export { id: flight, q, p, names: kept, next: 0, at: 0 }
 }
 
