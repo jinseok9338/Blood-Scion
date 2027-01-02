@@ -1,0 +1,51 @@
+namespace bloodline.server
+
+test "held bodies stay under the bound, a new head on a connection ends its earlier hold, and a hold past its time is dropped" {
+    let h = Held.empty()
+    assert h.take(1, 10, 60, 0, 100) && h.take(2, 11, 40, 5, 100) && h.total() == 100
+    assert !h.take(3, 12, 1, 6, 100) && h.take(4, 12, 0, 6, 100) && h.total() == 100
+    assert h.take(5, 10, 30, 7, 100) && h.total() == 70
+    h.give(2)
+    assert h.total() == 30 && h.take(6, 13, 70, 8, 100)
+    assert !h.take(7, 14, 1, 7 + HOLD_MS - 1, 100) && h.take(8, 14, 100, 8 + HOLD_MS, 100) && h.total() == 100
+    h.give(8)
+    h.give(99)
+    assert h.total() == 0
+}
+
+test "random takes and gives never hold more than the bound, and hold exactly the bodies of live requests" (seed: u64, mut t: std.Tape) {
+    let h = Held.empty()
+    let live: Vec<Hold> = []
+    let now: u64 = seed % 7
+    for request in 0..300u64 {
+        now += t.pick(20_000)
+        if t.pick(4) == 0 && !live.is_empty() {
+            let gone = live[t.pick(live.len())].request
+            h.give(gone)
+            live = [l for l in live if l.request != gone]
+            continue
+        }
+        let conn = t.pick(7)
+        let bytes = t.pick(60)
+        let fits = h.take(request, conn, bytes, now, 100)
+        live = [l for l in live if l.conn != conn && l.at + HOLD_MS > now]
+        assert fits == (sum(live) + bytes <= 100)
+        if fits && bytes > 0 { live.push(Hold { request, conn, bytes, at: now }) }
+        assert h.total() == sum(live) && h.total() <= 100
+    }
+}
+
+test "the head of a body over what the server may hold is answered 503 with Retry-After before the body is read, and a chunked one counts as the largest" {
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone, Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Trails.None, Open, Room.Plenty, Bodies.Bounded(16), Hardened(counts) } {
+            let big = http.call_exchange(http.TestReq.put("/blobs").body_text("seventeen bytes!!"))
+            assert big.status == 503 && big.closed && header_in(big, "retry-after") == "1"
+            assert http.call_exchange(http.TestReq.put("/blobs").body_text("sixteen bytes!!!")).status == 200
+            assert http.call_exchange(http.TestReq.put("/blobs").body_text("sixteen bytes!!!")).status == 200
+            assert http.call_exchange(http.TestReq.put("/blobs").header("transfer-encoding", "chunked").body_text("1")).status == 503
+            assert http.call_exchange(http.TestReq.get("/head")).status == 200
+        }
+    }
+}

@@ -1,0 +1,103 @@
+/// A server-wide bound on the bytes of request bodies held in memory: arriving, waiting for a
+/// worker or being answered. Blood buffers each body whole and bounds only how many requests
+/// wait (`WRITE_QUEUE`), not their bytes, so without it 64 `/changesets` bodies hold 4 GiB (#316).
+namespace bloodline.server
+
+/// The most body bytes held at once: four of the largest body a route takes (`/changesets`, 64 MiB).
+pub const HELD_BYTES: u64 = 268_435_456
+
+/// What a body sent in chunks, whose length is not known at its head, is held as: the largest a route takes.
+pub const CHUNKED_HOLD: u64 = 67_108_864
+
+/// How long a hold stands, in milliseconds, with no close of its request: a whole request must
+/// arrive within `http.Config.idle_ms` (60 s), so a hold this old belongs to one that failed
+/// while its body arrived, which Blood 0.0.26 does not report (`on_close` is not called).
+pub const HOLD_MS: u64 = 90_000
+
+/// One body held: the request, its connection, its bytes and when its head came (ms).
+@derive(Copy, Eq, Show)
+pub struct Hold {
+    pub request: u64
+    pub conn: u64
+    pub bytes: u64
+    pub at: u64
+}
+
+/// The bodies held and their total.
+pub struct Held {
+    priv holds: Vec<Hold>
+    priv total: u64
+}
+
+pub fn Held.empty() -> Held { Held { holds: [], total: 0 } }
+
+/// The bytes held.
+pub fn Held.total(h: Held) -> u64 { h.total }
+
+/// Holds `bytes` for request `request` on connection `conn` at `now` (ms) when they fit under
+/// `cap` with what is held; answers whether they did. First drops the holds of earlier requests
+/// on `conn`, which are over once a new head comes on it, and holds [[HOLD_MS]] old.
+pub fn Held.take(mut h: Held, request: u64, conn: u64, bytes: u64, now: u64, cap: u64) -> bool requires bytes <= cap ensures { _ => h.total <= cap && h.total == sum(h.holds) } {
+    let kept = [x for x in h.holds if x.conn != conn && x.at + HOLD_MS > now]
+    h.holds = kept
+    h.total = sum(h.holds)
+    if h.total + bytes > cap { return false }
+    if bytes > 0 {
+        h.holds.push(Hold { request, conn, bytes, at: now })
+        h.total += bytes
+    }
+    true
+}
+
+/// Lets go of request `request`'s hold, if any.
+pub fn Held.give(mut h: Held, request: u64) ensures { _ => h.total == sum(h.holds) } {
+    let kept = [x for x in h.holds if x.request != request]
+    h.holds = kept
+    h.total = sum(h.holds)
+}
+
+/// The bytes of `holds`.
+pub fn sum(holds: [Hold]) -> u64 {
+    let out: u64 = 0
+    for x in holds { out += x.bytes }
+    out
+}
+
+/// What the body `req`'s head announces may hold: its `content-length`, or for one sent in
+/// chunks or of a length that is no number, the largest a route takes ([[CHUNKED_HOLD]]), which
+/// also bounds a longer length, since Blood refuses it 413 once that much has come.
+pub fn body_bytes(req: http.Request) -> u64 ensures { n => n <= CHUNKED_HOLD } {
+    if req.header("content-length") is .Some(n) {
+        let got: Option<u64> = try std.num.parse_u64(n.trim())
+        return std.num.min(got ?? CHUNKED_HOLD, CHUNKED_HOLD)
+    }
+    if req.header("transfer-encoding") is .Some(_) { CHUNKED_HOLD } else { 0 }
+}
+
+/// The answer to a request whose body does not fit in [[HELD_BYTES]] now.
+pub fn too_many_bytes() -> http.Response {
+    let why = "the server holds as many request bodies as it may; try again after Retry-After seconds"
+    http.Response.json(503, bloodline.Problem { error: "busy", why }).with_header("retry-after", "1").with_header("connection", "close")
+}
+
+/// The bodies a server holds, under one bound.
+pub shareable service Bodies {
+    /// Holds the body of request `request` on connection `conn`, of `bytes` bytes: whether it fits.
+    fn take(request: u64, conn: u64, bytes: u64) -> bool
+    /// Lets go of the body of request `request`.
+    fn give(request: u64)
+}
+
+/// At most `cap` bytes of bodies at once, with the clock for holds that outlive their request.
+pub layer Bodies.Bounded(cap: u64): Bodies needs { std.sys.Clock } {
+    let held: Mutex<Held> = Mutex.new(Held.empty())
+    defer close_held(move held)
+    fn take(request: u64, conn: u64, bytes: u64) -> bool {
+        if bytes > cap { return false }
+        let now = std.sys.Clock.now() / 1_000_000
+        held.with { mut h => h.take(request, conn, bytes, now, cap) }
+    }
+    fn give(request: u64) { held.with { mut h => h.give(request) } }
+}
+
+priv fn close_held(move held: Mutex<Held>) { let _ = Mutex.into_inner(move held) }

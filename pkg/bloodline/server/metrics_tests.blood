@@ -53,7 +53,7 @@ test "every answered request is one log line and counted for /metrics, which nee
     defer std.sync.Shared.release_mutex(move counts)
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Test, bloodline.BlobStore.Mem, bloodline.LogStore.Mem, Audit.Mem } {
         std.sys.Clock.TestControl.set_step(std.time.millis(1))
-        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Given([("scn_ops-writer", "w", bloodline.Role.Land), ("scn_ops-reader", "scrape", bloodline.Role.Read)]), Identity.FromTokens(t), Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Trails.None, Gate(t, 50), Room.Plenty, Hardened(counts), http.Call.Loopback } {
+        provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, Roles.Given([("scn_ops-writer", "w", bloodline.Role.Land), ("scn_ops-reader", "scrape", bloodline.Role.Read)]), Identity.FromTokens(t), Opener.Fresh, Authorized.Of(bloodline.permit.operator("test")), Live("/r"), bloodline.Api.Http.App, GitRoutes.One, Trails.None, Gate(t, 50), Room.Plenty, Bodies.Bounded(HELD_BYTES), Hardened(counts), http.Call.Loopback } {
             let api = bloodline.Api.Http.Client { base: "http://local" }
             let mine = draft_over_http(api, "", "f", "mine")?
             let theirs = draft_over_http(api, "", "f", "theirs")?
