@@ -1,0 +1,77 @@
+/// What agents used, on disk: every take that let a request in, appended and synced to the root's
+/// [[bloodline.hosts.USED]] file before the request goes on, so a restart keeps the windows.
+namespace bloodline.server
+
+/// The bytes of one take on disk: time, lands, bytes, the agent's name (length and 64 bytes),
+/// padding, and the first 8 bytes of the SHA-256 of all that.
+pub const TAKE_WIDTH: u64 = 104
+
+/// Takes the file may hold past twice the live ones before it is written again with only them.
+pub const USED_SLACK: u64 = 4096
+
+/// One take: agent `agent` used `lands` lands and `bytes` bytes at `at` (unix ms).
+@derive(Eq, Show)
+pub struct Take {
+    pub at: u64
+    pub agent: str
+    pub lands: u64
+    pub bytes: u64
+}
+
+/// Take `t` as the file holds it.
+pub fn take_bytes(t: Take) -> std.bytes.Bytes requires t.agent.len() >= 1 && t.agent.len() <= bloodline.hosts.MAX_PART ensures { b => b.len() == TAKE_WIDTH } {
+    let b = std.bytes.Bytes.with_capacity(TAKE_WIDTH)
+    b.push_u64_le(t.at)
+    b.push_u64_le(t.lands)
+    b.push_u64_le(t.bytes)
+    b.push_byte(t.agent.len().to_u8())
+    b.push_str(t.agent)
+    for _ in 0..(TAKE_WIDTH - 8 - 25 - t.agent.len()) { b.push_byte(0) }
+    let sum = std.crypto.sha256(b.view_of())
+    b.push_bytes(sum[0..8])
+    b
+}
+
+/// The take `v` holds, or `.None` when its sum does not match: written in part, or damaged.
+pub fn take_of(v: [u8]) -> Option<Take> requires v.len() == TAKE_WIDTH {
+    let sum = std.crypto.sha256(v[0..TAKE_WIDTH - 8])
+    for i in 0..8u64 { if sum[i] != v[TAKE_WIDTH - 8 + i] { return .None } }
+    let n = v[24].to_u64()
+    if n == 0 || n > bloodline.hosts.MAX_PART { return .None }
+    let agent = std.bytes.to_str(v[25..25 + n]) catch { std.Malformed { .. } => return .None }
+    .Some(Take { at: std.bytes.load_u64_le(v, 0), agent: agent.clone(), lands: std.bytes.load_u64_le(v, 8), bytes: std.bytes.load_u64_le(v, 16) })
+}
+
+/// The takes the bytes of a used file hold, oldest first, and whether a torn tail followed them:
+/// a power cut can tear only the last take, so a bad take before a good one is damage.
+pub fn takes_in(data: [u8]) -> (Vec<Take>, bool) fails { bloodline.Broken } {
+    let out: Vec<Take> = []
+    let n = data.len() / TAKE_WIDTH
+    for i in 0..n {
+        let .Some(t) = take_of(data[i * TAKE_WIDTH..(i + 1) * TAKE_WIDTH]) else {
+            if i + 1 < n { fail bloodline.Broken { kind: .CorruptRecord, at: i * TAKE_WIDTH, detail: "a take in the agents file does not read back" } }
+            return (out, true)
+        }
+        out.push(t)
+    }
+    (out, data.len() % TAKE_WIDTH != 0)
+}
+
+/// The takes of the root `h`'s used file, a missing one none. When it is missing or ends torn, it is
+/// written again with only the good takes before it is opened, so appends go after them.
+pub fn read_used(h: bloodline.hosts.Hosting) -> (Vec<Take>, std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError, bloodline.Broken } {
+    let path = std.path.join(h.root(), bloodline.hosts.USED)
+    let here = std.sys.Fs.exists(path)?
+    let (takes, torn): (Vec<Take>, bool) = if here { takes_in(std.sys.Fs.read(path)?)? } else { ([], true) }
+    if torn { write_used(h, takes)? }
+    (takes, std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?)
+}
+
+/// Replaces the root `h`'s used file with one holding `takes`, synced: a cut leaves the old file or the new.
+pub fn write_used(h: bloodline.hosts.Hosting, takes: [Take]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(takes.len() * TAKE_WIDTH)
+    for t in takes { b.push_bytes(take_bytes(t).view_of()) }
+    std.sys.Fs.make_dir_all(std.path.join(h.root(), bloodline.hosts.STAGING))?
+    std.sys.Fs.write_durable(std.path.join(std.path.join(h.root(), bloodline.hosts.STAGING), bloodline.hosts.USED), b.view_of(), std.os.SyncMode.Stable)?
+    h.replace_used()?
+}

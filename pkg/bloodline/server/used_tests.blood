@@ -1,0 +1,87 @@
+namespace bloodline.server
+
+/// Opens the windows of the root `h` and sends agent `bot` `n` takes of one land and one byte in
+/// turn until one fails: how many answered, and how many were sent.
+priv fn send_takes(h: bloodline.hosts.Hosting, n: u64) -> (u64, u64) needs { std.sys.Fs } {
+    let opened: Option<Quotas> = try Quotas.open(h)
+    let .Some(q) = move opened else { return (0, 0) }
+    let limits = bloodline.Agency { owner: "bo", lands_per_hour: 100, bytes_per_day: 100 }
+    let (answered, sent) = (0u64, 0u64)
+    while sent < n {
+        sent += 1
+        let got: Option<Option<u64>> = try q.take("bot", limits, 1_000 + sent, sent % 2, 1 - sent % 2)
+        if !(got is .Some(.None)) { break }
+        answered += 1
+    }
+    Quotas.close(move q)
+    (answered, sent)
+}
+
+/// Lands and bytes agent `bot` has used at time 2,000 ms by the windows of the root `h`.
+priv fn used_now(h: bloodline.hosts.Hosting) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, bloodline.Broken } {
+    let q = Quotas.open(h)?
+    let left = q.left("bot", bloodline.Agency { owner: "bo", lands_per_hour: 100, bytes_per_day: 100 }, 2_000)
+    Quotas.close(move q)
+    200 - left.lands_left - left.bytes_left
+}
+
+test "after a power cut at any disk operation, a restart keeps every take that was answered and never more than were sent" {
+    let k: u64 = 0
+    let past = false
+    while !past {
+        k += 1
+        provide { std.sim.SimDisk(), std.sys.SimFs } {
+            let lock = bloodline.hosts.RootLock.take("/q")?
+            defer bloodline.hosts.RootLock.release(move lock)
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 1 << 40 })
+            let (answered, sent) = send_takes(lock.hosting(), 6)
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
+            past = answered == 6
+            std.sim.Disk.crash(k)
+            let used = used_now(lock.hosting())?
+            assert answered <= used && used <= sent
+            let (more, _) = send_takes(lock.hosting(), 2)
+            assert more == 2 && used_now(lock.hosting())? == used + 2
+        }
+    }
+    assert k > 10
+}
+
+test "the used file reads back its takes, drops a torn last take, and refuses one damaged before a good one" {
+    let t = Take { at: 7, agent: "bot", lands: 1, bytes: 0 }
+    let u = Take { at: 9, agent: "bot2", lands: 0, bytes: 512 }
+    let one = take_bytes(t).view_of().to_vec()
+    let two = take_bytes(u).view_of().to_vec()
+    assert take_of(one) == .Some(t.clone()) && takes_in([])?.1 == false
+    let both = one.clone()
+    for b in two { both.push(b) }
+    assert takes_in(both)? == ([t.clone(), u.clone()], false)
+    let cut = both[0..TAKE_WIDTH + 40].to_vec()
+    assert takes_in(cut)? == ([t.clone()], true)
+    let bad_last = both.clone()
+    bad_last[TAKE_WIDTH + 3] ^= 1
+    assert takes_in(bad_last)? == ([t.clone()], true)
+    let bad_first = both.clone()
+    bad_first[3] ^= 1
+    assert try { let _ = takes_in(bad_first)?; false } catch { bloodline.Broken { kind, .. } => kind == .CorruptRecord }
+}
+
+test "once the used file holds more than twice its live takes and the slack, it is written again with only those, which a restart reads" {
+    provide { std.sys.MemFs } {
+        let lock = bloodline.hosts.RootLock.take("/q")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        let limits = bloodline.Agency { owner: "bo", lands_per_hour: 1, bytes_per_day: 1 << 40 }
+        {
+            let q = Quotas.open(lock.hosting())?
+            defer Quotas.close(move q)
+            for i in 0..USED_SLACK + 2 { assert q.take("bot", limits, i, 0, 1)? is .None }
+            assert std.sys.Fs.read("/q/${bloodline.hosts.USED}")?.len() == (USED_SLACK + 2) * TAKE_WIDTH
+            assert q.take("bot", limits, DAY_MS + 5000, 0, 5)? is .None
+            assert std.sys.Fs.read("/q/${bloodline.hosts.USED}")?.len() == TAKE_WIDTH
+            assert q.take("bot", limits, DAY_MS + 5001, 0, 3)? is .None
+        }
+        let again = Quotas.open(lock.hosting())?
+        defer Quotas.close(move again)
+        assert again.left("bot", limits, DAY_MS + 5001).bytes_left == (1 << 40) - 8 && std.sys.Fs.read("/q/${bloodline.hosts.USED}")?.len() == 2 * TAKE_WIDTH
+    }
+}

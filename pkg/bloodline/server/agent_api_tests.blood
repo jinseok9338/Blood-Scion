@@ -32,7 +32,7 @@ test "over HTTP an owner's token makes its agent and changes its limits, no one 
 /// `req` sent through the gate with token `secret`.
 priv fn as_token(req: http.TestReq, secret: str) -> http.TestRes needs { http.App, http.HeadGate } { http.call_gated(req.clone().header("authorization", "Bearer $secret"), http.Config {}) }
 
-test "over HTTP an agent over its lands an hour or bytes a day gets 429 with Retry-After before the store, and is let through once that long has passed" {
+test "over HTTP an agent over its lands an hour or bytes a day gets 429 with Retry-After before the store, and is let through once that long has passed, a restart forgiving nothing" {
     let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
     provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Test, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
         let (lock, found) = bloodline.open_root("/s")?
@@ -53,6 +53,12 @@ test "over HTTP an agent over its lands an hour or bytes a day gets 429 with Ret
             assert as_token(http.TestReq.get("/users/bot/quota"), "bl_ada").status == 403 && as_token(http.TestReq.get("/users/bot/quota"), "bl_bot").status == 200
             std.sys.Clock.TestControl.advance(std.time.seconds(3600))
             assert as_token(http.TestReq.post("/r/default/main/land/x"), "bl_bot").status != 429
+        }
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t), Many("/s"), bloodline.Host.Http.App, Bare, Gate(t, 1000) } {
+            let after = as_token(http.TestReq.post("/r/default/main/land/x"), "bl_bot")
+            assert after.status == 429 && after.header("retry-after") == .Some("3600")
+            let q = std.json.decode<bloodline.QuotaLine>(std.bytes.to_str(as_token(http.TestReq.get("/users/bot/quota"), "bl_bo").body)?)?
+            assert q == bloodline.QuotaLine { lands_per_hour: 1, lands_left: 0, bytes_per_day: 5, bytes_left: 2 }
         }
     }
 }
