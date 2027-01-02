@@ -49,6 +49,15 @@ pub fn check_listed(files: [bloodline.File]) fails { Refused } {
     }
 }
 
+/// Refuses `files` when one has a path that could leave the working copy, or one git refuses to
+/// check out ([[bloodline.is_checkout_path]]): bl writes neither. The server refuses to store the
+/// second kind, so a repository holds one only from before it did (issue #387).
+pub fn check_checkout(files: [bloodline.File]) fails { Refused } {
+    for f in files {
+        if !bloodline.is_checkout_path(f.path, f.is_symlink()) { fail Refused { kind: if bloodline.is_safe_path(f.path) { .GitRefusesPath } else { .UnsafePath }, name: f.path.clone() } }
+    }
+}
+
 /// Fetches the blobs of `files` a batch at a time, checks each against its id, and writes every
 /// file under `dir`. Working files are not synced one by one: the server can always send them again.
 pub fn write_files(server: str, dir: str, files: Vec<bloodline.File>) needs { http.Call, std.sys.Fs } fails { http.ClientError, std.sys.IoError, Refused } {
@@ -63,8 +72,8 @@ pub fn write_files_by(server: str, dir: str, files: Vec<bloodline.File>, per_req
 {
     let wanted: Map<str, Vec<bloodline.File>> = Map.new()
     let order: Vec<str> = []
+    check_checkout(files)?
     for f in files {
-        if !bloodline.is_safe_path(f.path) { fail Refused { kind: .UnsafePath, name: f.path.clone() } }
         if !wanted.contains(f.blob) { order.push(f.blob.clone()) }
         wanted.push_entry(f.blob.clone(), f.clone())
     }

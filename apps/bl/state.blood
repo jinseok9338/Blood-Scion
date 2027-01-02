@@ -53,13 +53,14 @@ pub struct Refused {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToAmend, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadTokenDays, BadTokenScope, BadListing, BadTeamName, BadRolePlace, LoginRefused, BadState }
+pub enum Refused.Kind { NotAWorkingCopy, AlreadyAWorkingCopy, UnsafePath, CorruptBlob, NothingToCommit, NothingToAmend, NothingToLand, NothingToSubmit, DraftsPending, LocalChanges, BadTokenName, BadTokenDays, BadTokenScope, BadListing, BadTeamName, BadRolePlace, LoginRefused, BadState, GitRefusesPath }
 
 pub fn Refused.why(e: Refused) -> str {
     match e.kind {
         .NotAWorkingCopy => "${e.name} is not inside a bl working copy: make one with bl clone <server> <dir>",
         .AlreadyAWorkingCopy => "${e.name} is already a bl working copy",
         .UnsafePath => "the server sent an unsafe path: ${e.name}",
+        .GitRefusesPath => "main holds ${e.name}, a path git refuses to check out (Windows or macOS read it as .git or .gitmodules, or a part is over 255 bytes), so bl will not write it. It was landed before the server refused such paths: see issue #387",
         .CorruptBlob => "blob ${e.name} does not match its id",
         .NothingToCommit => "nothing changed in ${e.name}",
         .NothingToAmend => "no draft to amend in ${e.name}: run bl commit first",
