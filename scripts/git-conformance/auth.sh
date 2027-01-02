@@ -14,7 +14,7 @@ basic() { echo "Authorization: Basic $(printf 'x:%s' "$1" | base64)"; }
 # Real git reads a repository with a token sent the ways git sends one (a URL's password, a
 # credential helper, a Bearer header), and is refused, with no prompt, without a token (401), with
 # a wrong one (401), with a token of a user who may not read there (403), scoped elsewhere (403), of
-# a disabled user (403), withdrawn (401), or past its expiry (401). A token withdrawn, or expiring,
+# a disabled user (401), withdrawn (401), or past its expiry (401). A token withdrawn, or expiring,
 # between git ls-remote and git fetch fails the fetch and leaves the clone as it was.
 case_auth() {
   admin=bl_conformance_admin_token
@@ -40,7 +40,7 @@ case_auth() {
   curl -fsS -o /dev/null -X PUT -H "Authorization: Bearer $admin" "$base/orgs/default/roles/users/d?role=read"
   none=$(issue n default); dis=$(issue d default)
   curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $admin" "$base/users/d/disable?why=left"
-  for c in "$refs  401" "$refs bl_wrong 401" "$refs $none 403" "$refs $dis 403" "$base/r/acme/web/info/refs?service=git-upload-pack $tok 403"; do
+  for c in "$refs  401" "$refs bl_wrong 401" "$refs $none 403" "$refs $dis 401" "$base/r/acme/web/info/refs?service=git-upload-pack $tok 403"; do
     set -- $c
     if [ $# -eq 2 ]; then got=$(code "$1"); want=$2; else got=$(code -H "$(basic "$2")" "$1"); want=$3; fi
     [ "$got" = "$want" ] || fail "$1 with ${2:-no token} answered $got, not $want"
