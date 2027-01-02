@@ -1,0 +1,22 @@
+namespace bl
+
+test "a working copy whose .bl/state.json names a path that could leave it or a blob that is not an id is refused before bl uses it, and one bl wrote loads" {
+    provide { std.sys.MemFs } {
+        let id = bloodline.hex_id(std.bytes.of_str("x"))
+        let change = bloodline.Changeset { parent: "", author: "a", message: "m", time: 1, changes: [] }
+        let cases: Vec<(str, State, str)> = [
+            ("good", State { server: "s", base: "", files: [bloodline.File { path: "a/b", blob: id.clone() }] }, ""),
+            ("file path", State { server: "s", base: "", files: [bloodline.File { path: "../x", blob: id.clone() }] }, "../x"),
+            ("file blob", State { server: "s", base: "", files: [bloodline.File { path: "f", blob: "../../etc/passwd" }] }, "f"),
+            ("was path", State { server: "s", base: "", drafts: [Draft { id: id.clone(), set: change, was: [bloodline.File { path: "/abs", blob: id.clone() }] }] }, "/abs"),
+            ("change path", State { server: "s", base: "", drafts: [Draft { id: id.clone(), set: bloodline.Changeset { parent: "", author: "a", message: "m", time: 1, changes: [bloodline.Change { path: "a/../../x", blob: id.clone() }] } }] }, "a/../../x"),
+            ("change blob", State { server: "s", base: "", drafts: [Draft { id: id.clone(), set: bloodline.Changeset { parent: "", author: "a", message: "m", time: 1, changes: [bloodline.Change { path: "g", blob: "../escape" }] } }] }, "g"),
+        ]
+        for (what, s, bad) in cases {
+            std.sys.Fs.remove_tree("/w") ?? ()
+            s.save("/w")?
+            let got = try { let _ = load_state("/w")?; "" } catch { Refused { kind, name } => if kind == .BadState { name } else { "other" }, _ => ? }
+            assert "$what $got" == "$what $bad"
+        }
+    }
+}
