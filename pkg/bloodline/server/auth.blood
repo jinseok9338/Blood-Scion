@@ -166,7 +166,7 @@ pub struct AccessConfig {
 /// The tokens in the file `BLOODLINE_TOKENS_FILE` names, the rate in `BLOODLINE_RATE` and the
 /// OpenID provider ([[oidc_from_env]]), or `.None`
 /// when `BLOODLINE_TOKENS_FILE` is unset: then the server listens on 127.0.0.1 only.
-pub fn access_from_env(vars: Vec<(str, str)>) -> Option<AccessConfig> needs { std.sys.Fs } fails { std.sys.IoError, BadTokens, BadConfig } {
+pub fn access_from_env(vars: Vec<(str, str)>) -> Option<AccessConfig> needs { std.sys.Fs } fails { std.sys.IoError, BadTokens, BadConfig, Insecure } {
     for (k, v) in vars {
         if k == "BLOODLINE_TOKENS_FILE" && !v.is_empty() {
             let text = std.bytes.to_str(std.sys.Fs.read(v)?) ?? fail BadTokens { line: 0 }

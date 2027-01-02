@@ -22,8 +22,10 @@ pub struct IssuerFailed {
 }
 
 /// The provider in `BLOODLINE_OIDC_ISSUER` and `BLOODLINE_OIDC_AUDIENCE`, `.None` when neither is
-/// set. One without the other, or an issuer that is not an http or https URL, is refused at start.
-pub fn oidc_from_env(vars: Vec<(str, str)>) -> Option<OidcConfig> fails { BadConfig } {
+/// set. One without the other, or an issuer that is not an http or https URL, is refused at start,
+/// and so is an http issuer off this machine ([[sealed_or_local]]): whoever sits between could
+/// hand over keys of their own.
+pub fn oidc_from_env(vars: Vec<(str, str)>) -> Option<OidcConfig> fails { BadConfig, Insecure } {
     let (issuer, audience) = ("", "")
     for (k, v) in vars {
         if k == "BLOODLINE_OIDC_ISSUER" { issuer = (v.strip_suffix("/") ?? v).clone() }
@@ -31,6 +33,7 @@ pub fn oidc_from_env(vars: Vec<(str, str)>) -> Option<OidcConfig> fails { BadCon
     }
     if issuer.is_empty() && audience.is_empty() { return .None }
     if !bloodline.is_identity(issuer, audience) { fail BadConfig { missing: ["an issuer URL in BLOODLINE_OIDC_ISSUER and an audience in BLOODLINE_OIDC_AUDIENCE"] } }
+    if !sealed_or_local(issuer) { fail Insecure { setting: "BLOODLINE_OIDC_ISSUER", why: "must be https://, or http:// only to 127.0.0.1, ::1 or localhost" } }
     .Some(OidcConfig { issuer, audience })
 }
 
@@ -77,10 +80,12 @@ pub layer SignIns.Oidc(c: OidcConfig): SignIns needs { http.Client } {
     }
 }
 
-/// The key set of `issuer`: its discovery document's `jwks_uri`, fetched.
+/// The key set of `issuer`: its discovery document's `jwks_uri`, fetched only when it is
+/// [[sealed_or_local]] like the issuer itself.
 pub fn fetch_jwks(issuer: str) -> Jwks needs { http.Call } fails { IssuerFailed } {
     let doc = json_at<Discovery>("$issuer/.well-known/openid-configuration")?
     if doc.issuer != issuer { fail IssuerFailed { detail: "the discovery document names issuer ${doc.issuer}" } }
+    if !sealed_or_local(doc.jwks_uri) { fail IssuerFailed { detail: "the discovery document names keys at ${doc.jwks_uri}, which is not https" } }
     json_at<Jwks>(doc.jwks_uri)?
 }
 
