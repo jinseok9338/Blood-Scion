@@ -219,7 +219,7 @@ priv fn run(addr: u32, port: u16, files: u64)
 {
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
-    provide { Writes(counts), http.SseHub.None, Room.Descriptors(busy_at(files)), Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES) } {
+    provide { Decodes.Bounded(DECODE_BYTES), Writes(counts), http.SseHub.None, Room.Descriptors(busy_at(files)), Bodies.Bounded(HELD_BYTES, SHARE_BYTES), Answers.Bounded(ANSWER_BYTES) } {
         let pool = http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: WRITE_QUEUE, retry_after_secs: .Some(1) } })?
         defer pool.release()
         scope {
@@ -234,16 +234,16 @@ priv fn run(addr: u32, port: u16, files: u64)
 }
 
 /// Answers the routes the API marks `body_plan: .Worker` on a worker thread, `POST /login/oidc`
-/// included, counted and logged like the rest; the time counted starts when a worker takes the
-/// request. Then it hands the process's freed heap back to the system: glibc keeps each thread's
-/// arena at the most it ever held, so without this every worker and the compression lane keep
-/// their peak.
-priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Host, GitRoutes, Answers, Identity, Audit, SignIns, Repos, std.sys.Random, std.sys.Clock } {
+/// included, counted and logged like the rest, changesets within [[DECODE_BYTES]] decoded at once;
+/// the time counted starts when a worker takes the request. Then it hands the process's freed heap
+/// back to the system: glibc keeps each thread's arena at the most it ever held, so without this
+/// every worker and the compression lane keep their peak.
+priv layer Writes(counts: std.sync.Shared<Mutex<Counts>>): http.WorkerHandler needs { bloodline.Host, GitRoutes, Answers, Identity, Audit, SignIns, Repos, std.sys.Random, Decodes, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
         if is_git_upload(req.route_id()) { return counted(counts, req, start, GitRoutes.upload(meta, req)) }
         let pattern: str = (req.route_pattern() ?? "").to_owned()
-        let answer = provide { bloodline.Host.Http.App, Bare, Login } { http.App.handle(mut req) }
+        let answer = provide { bloodline.Host.Http.App, Bare, Login, Decoded } { http.App.handle(mut req) }
         tally(counts, req, answer.status, start)
         let sent = held_answer(meta.request_id, pattern, move answer)
         let _ = std.mem.trim_heap()
