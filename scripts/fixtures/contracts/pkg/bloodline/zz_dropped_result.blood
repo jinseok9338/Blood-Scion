@@ -1,0 +1,6 @@
+namespace bloodline
+
+pub fn zz_dropped_result() needs { std.sys.Fs } {
+    let r = try std.sys.Fs.remove("/x")
+    if r is .Err(_) { return }
+}

@@ -1,0 +1,6 @@
+namespace bloodline
+
+pub fn zz_remove_split(p: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs
+        .remove (p)?
+}
