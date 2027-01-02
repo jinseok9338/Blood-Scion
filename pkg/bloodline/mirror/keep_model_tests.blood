@@ -82,7 +82,7 @@ priv fn kept_follows(acts: [KeptAct])
 test "the kept export names main once it falls behind by the lag, with whole disjoint packs, after every act from every reachable state" {
     let sp = verify.spec<KeptModel, KeptState, KeptAct>(KeptModel {})
     let space = sp.explore(.{ name: "kept git export" })
-    assert space.states_len() == 11
+    assert space.states_len() == 11 && space.generated_edges() == 40
     for i in 0..space.states_len() {
         let trace = space.trace(verify.StateId.of(i))
         let s = KeptState { main: 0, at: 0, whole: true }

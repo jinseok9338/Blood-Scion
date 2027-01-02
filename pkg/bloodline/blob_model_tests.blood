@@ -205,7 +205,7 @@ test "blobs put, written and waited on later, marked, reopened and repacked in a
     let space = sp.explore(.{ name: "blobs" })
     let sut = BlobSut { n: 3, acts: [], seen: blobs_after(3, []) }
     sp.conform(space, mut sut, .{ name: "blobs" })
-    assert space.states_len() == 104
+    assert space.states_len() == 104 && space.generated_edges() == 624
 }
 
 @tag("slow")

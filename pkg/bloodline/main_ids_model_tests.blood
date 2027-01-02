@@ -130,5 +130,5 @@ test "main's tables push, replay any log over an earlier run and mend a lost slo
     let space = sp.explore(.{ name: "main ids" })
     let sut = IdsSut { acts: [], seen: ids_after([]) }
     sp.conform(space, mut sut, .{ name: "main ids" })
-    assert space.states_len() == 128
+    assert space.states_len() == 128 && space.generated_edges() == 1610
 }

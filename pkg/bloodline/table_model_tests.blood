@@ -86,5 +86,5 @@ test "an id table puts, overwrites and reopens as the model does, every reachabl
     let space = sp.explore(.{ name: "table" })
     let sut = TableSut { acts: [], seen: table_after([]) }
     sp.conform(space, mut sut, .{ name: "table" })
-    assert space.states_len() == 27
+    assert space.states_len() == 27 && space.generated_edges() == 189
 }

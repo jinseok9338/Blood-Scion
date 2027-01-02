@@ -1,8 +1,10 @@
 #!/bin/sh
 # A pkg/verify model's explored space is asserted exactly: `states_len() == N` and
 # `generated_edges() == M`, never a lower bound, so a model that loses a branch fails. Fails if
-#   1. a test asserts a lower bound on a space's states or edges, or
-#   2. given BASE, a line asserting a count changed since BASE and PR_BODY has no line
+#   1. a test asserts a lower bound on a space's states or edges,
+#   2. a test asserts a space's states without its edges in the same assertion, or a test file
+#      explores more spaces than it asserts exactly, or
+#   3. given BASE, a line asserting a count changed since BASE and PR_BODY has no line
 #      `model-states: <old> -> <new>, <reason>`.
 # Usage: scripts/check-model-counts.sh [BASE]
 set -u
@@ -14,6 +16,21 @@ if [ -n "$low" ]; then
   echo "-> assert the exact count: (states_len() == N && generated_edges() == M), measured."
   bad=1
 fi
+exact='states_len\(\) *== *[0-9_]+ *&& *[A-Za-z_.]*generated_edges\(\) *== *[0-9_]+'
+half=$(grep -rnE 'states_len\(\) *==|generated_edges\(\) *==' pkg apps --include='*_tests.blood' | grep -vE "$exact")
+if [ -n "$half" ]; then
+  echo "$half"
+  echo "-> assert states and edges together: (states_len() == N && generated_edges() == M), measured."
+  bad=1
+fi
+for f in $(grep -rlE '\.explore\(' pkg apps --include='*_tests.blood'); do
+  spaces=$(grep -cE '\.explore\(' "$f")
+  asserted=$(grep -cE "$exact" "$f")
+  if [ "$asserted" -lt "$spaces" ]; then
+    echo "$f: explores $spaces spaces and asserts $asserted exactly"
+    bad=1
+  fi
+done
 if [ $# -ge 1 ]; then
   changed=$(git diff -U0 "$1" -- 'pkg/*_tests.blood' 'apps/*_tests.blood' | grep -E '^[-+][^-+].*(states_len|generated_edges)\(\) *==')
   reason=$(printf '%s\n' "${PR_BODY:-}" | tr -d '\r' | grep -E '^model-states: *[^ ].*->.*,' | head -1)
