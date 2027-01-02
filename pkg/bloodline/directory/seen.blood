@@ -1,6 +1,13 @@
 /// What a token that is not the operator sees of the directory: only what it may read.
 namespace bloodline
 
+/// Who reads the directory: the operator, who sees all of it, or the token whose secret hashes
+/// to `hash`, at `now`, which sees what it may read.
+pub enum Viewer {
+    All,
+    Token { hash: str, now: u64 },
+}
+
 /// Whether the token whose secret hashes to `hash` may read repository `org/repo`, or every
 /// repository of `org` when `repo` is "", at `now` ([[Directory.token_role]]).
 pub fn Directory.token_reads(x: Directory, hash: str, org: str, repo: str, now: u64) -> bool {
@@ -27,9 +34,61 @@ pub fn Directory.grants_seen(x: Directory, hash: str, org: str, names: Vec<RepoN
     [g.clone() for g in x.grants(org) if g.repo.is_empty() || x.token_reads(hash, org, g.repo, now)]
 }
 
-/// The users that token sees: while it is live and its user stands, that user and the agents it owns.
+/// The users that token sees, by name: while it is live and its user stands, that user and the
+/// agents it owns. Only those are copied.
 pub fn Directory.users_seen(x: Directory, hash: str, now: u64) -> Vec<User> {
     let .Some(t) = x.token_by_hash(hash) else { return [] }
     if !t.live(now) || !x.standing(t.user) { return [] }
-    [u.clone() for u in x.users() if u.name == t.user || (u.agency is .Some(a) && a.owner == t.user)]
+    let out = [u.clone() for u in x.users.values_view() if u.name == t.user || (u.agency is .Some(a) && a.owner == t.user)]
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// User `name` if that token sees it ([[Directory.users_seen]]), read without a list of users.
+pub fn Directory.user_seen(x: Directory, hash: str, name: str, now: u64) -> Option<User> ensures { u => u is .None || u is .Some(v) && v.name == name } {
+    let .Some(t) = x.token_by_hash(hash) else { return .None }
+    if !t.live(now) || !x.standing(t.user) { return .None }
+    let .Some(u) = x.user(name) else { return .None }
+    if u.name == t.user || (u.agency is .Some(a) && a.owner == t.user) { .Some(u) } else { .None }
+}
+
+/// The repositories of `names` viewer `v` sees.
+pub fn Directory.repos_for(x: Directory, v: Viewer, names: Vec<RepoName>) -> Vec<RepoName> {
+    match v { Viewer.All => names, Viewer.Token { hash, now } => x.repos_seen(hash, names, now) }
+}
+
+/// The users viewer `v` sees, by name.
+pub fn Directory.users_for(x: Directory, v: Viewer) -> Vec<User> {
+    match v { Viewer.All => x.users(), Viewer.Token { hash, now } => x.users_seen(hash, now) }
+}
+
+/// User `name` if viewer `v` sees it.
+pub fn Directory.user_for(x: Directory, v: Viewer, name: str) -> Option<User> ensures { u => u is .None || u is .Some(w) && w.name == name } {
+    match v { Viewer.All => x.user(name), Viewer.Token { hash, now } => x.user_seen(hash, name, now) }
+}
+
+/// The orgs viewer `v` sees, by name, of which `names` are the repositories.
+pub fn Directory.orgs_for(x: Directory, v: Viewer, names: Vec<RepoName>) -> Vec<Org> {
+    match v {
+        Viewer.All => x.orgs(),
+        Viewer.Token { hash, now } => [o.clone() for o in x.orgs() if x.org_seen(hash, o.name, names, now)],
+    }
+}
+
+/// Whether viewer `v` sees org or user `org`; with `whole`, whether it may read every repository of it.
+pub fn Directory.org_for(x: Directory, v: Viewer, org: str, names: Vec<RepoName>, whole: bool) -> bool {
+    match v {
+        Viewer.All => true,
+        Viewer.Token { hash, now } => if whole { x.token_reads(hash, org, "", now) } else { x.org_seen(hash, org, names, now) },
+    }
+}
+
+/// The roles given in org or user `org` that viewer `v` sees, or none when there is no such org
+/// or user, or `v` does not see it.
+pub fn Directory.grants_for(x: Directory, v: Viewer, org: str, names: Vec<RepoName>) -> Option<Vec<Granted>> {
+    if x.org(org) is .None && x.user(org) is .None { return .None }
+    match v {
+        Viewer.All => .Some(x.grants(org)),
+        Viewer.Token { hash, now } => if x.org_seen(hash, org, names, now) { .Some(x.grants_seen(hash, org, names, now)) } else { .None },
+    }
 }

@@ -28,6 +28,14 @@ pub shareable service Repos {
     fn team(org: str, name: str) -> Option<bloodline.Team>
     /// Up to `limit` records of the directory's log from offset `from` on ([[bloodline.Repo.records_from]]).
     fn directory_records(from: u64, limit: u64) -> Vec<bloodline.Logged> fails { std.sys.IoError, bloodline.Broken, bloodline.BadCursor }
+    /// What viewer `v` sees of the directory as reads see it, read in place, of the repositories
+    /// the server keeps ([[bloodline.Repo.repos_for]] and the rest).
+    fn repos_for(v: bloodline.Viewer) -> Vec<bloodline.RepoName>
+    fn users_for(v: bloodline.Viewer) -> Vec<bloodline.User>
+    fn user_for(v: bloodline.Viewer, name: str) -> Option<bloodline.User>
+    fn orgs_for(v: bloodline.Viewer) -> Vec<bloodline.Org>
+    fn org_for(v: bloodline.Viewer, org: str, whole: bool) -> bool
+    fn grants_for(v: bloodline.Viewer, org: str) -> Option<Vec<bloodline.Granted>>
     /// Whether a user named `name` is on record, disabled or not, once its record is written.
     fn has_user(name: str) -> bool
     /// The user agent `name` acts for, or "" for no agent ([[bloodline.Repo.owner_of]]).
@@ -75,6 +83,12 @@ pub layer Repos.On(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>): 
     fn org(name: str) -> Option<bloodline.Org> { people.org(name) }
     fn team(org: str, name: str) -> Option<bloodline.Team> { people.team(org, name) }
     fn directory_records(from: u64, limit: u64) -> Vec<bloodline.Logged> fails { std.sys.IoError, bloodline.Broken, bloodline.BadCursor } { people.records_from(from, std.num.max(limit, 1))? }
+    fn repos_for(v: bloodline.Viewer) -> Vec<bloodline.RepoName> { people.repos_for(v, kept_names(kept)) }
+    fn users_for(v: bloodline.Viewer) -> Vec<bloodline.User> { people.users_for(v) }
+    fn user_for(v: bloodline.Viewer, name: str) -> Option<bloodline.User> { people.user_for(v, name) }
+    fn orgs_for(v: bloodline.Viewer) -> Vec<bloodline.Org> { people.orgs_for(v, kept_names(kept)) }
+    fn org_for(v: bloodline.Viewer, org: str, whole: bool) -> bool { people.org_for(v, org, kept_names(kept), whole) }
+    fn grants_for(v: bloodline.Viewer, org: str) -> Option<Vec<bloodline.Granted>> { people.grants_for(v, org, kept_names(kept)) }
     fn has_user(name: str) -> bool { people.has_user(name) }
     fn owner_of(name: str) -> str { people.owner_of(name) }
     fn issued(hash: str) -> Option<bloodline.Issued> { people.issued(hash) }
