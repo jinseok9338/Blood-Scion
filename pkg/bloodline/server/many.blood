@@ -25,7 +25,7 @@ pub layer Many(root: str): bloodline.Host needs { Repos, bloodline.Squeeze, std.
     fn teams(org: str, authorization: Option<str>) -> Vec<bloodline.Team> fails { http.Answered } {
         let _ = org_of("teams", org)?
         org_seen("teams", org, true, authorization)?
-        Repos.directory().teams(org)
+        Repos.teams(org)
     }
     fn make_team(org: str, t: bloodline.NewTeam, authorization: Option<str>) -> bloodline.Team fails { http.Answered } { team_after("make_team", .Team { org: org.clone(), name: t.name.clone(), parent: t.parent.clone(), display: t.display.clone() }, org, t.name, authorization, "")? }
     fn team(org: str, team: str, authorization: Option<str>) -> bloodline.Team fails { http.Answered } {
@@ -43,7 +43,7 @@ pub layer Many(root: str): bloodline.Host needs { Repos, bloodline.Squeeze, std.
     fn issue_token(name: str, t: bloodline.NewToken, authorization: Option<str>) -> bloodline.IssuedToken fails { http.Answered } { issue_answer(name, t, authorization)? }
     fn tokens(name: str) -> Vec<bloodline.Issued> fails { http.Answered } {
         let _ = user_of("tokens", name)?
-        Repos.directory().tokens_of(name)
+        Repos.tokens_of(name)
     }
     fn withdraw_token(name: str, id: str, why: str, authorization: Option<str>) -> bloodline.Issued fails { http.Answered } { withdraw_answer(name, id, why, authorization)? }
     fn make_agent(a: bloodline.NewAgent, authorization: Option<str>) -> bloodline.User fails { http.Answered } {
@@ -59,12 +59,12 @@ pub layer Many(root: str): bloodline.Host needs { Repos, bloodline.Squeeze, std.
     }
     fn link(name: str, s: bloodline.SignIn, authorization: Option<str>) -> Vec<bloodline.Linked> fails { http.Answered } {
         enroll_answer("link", .Link { user: name.clone(), issuer: s.issuer.clone(), subject: s.subject.clone() }, authorization, "", Need.Operator)?
-        Repos.directory().links_of(name)
+        Repos.links_of(name)
     }
     fn unlink(name: str, issuer: str, subject: str, authorization: Option<str>) -> Vec<bloodline.Linked> fails { http.Answered } {
-        if Repos.directory().linked(issuer, subject) is .Some(l) && l.user != name { fail answer("unlink", 409, bloodline.NameConflict { kind: .IdentityTaken, name: subject.clone() }.problem()) }
+        if Repos.linked(issuer, subject) is .Some(l) && l.user != name { fail answer("unlink", 409, bloodline.NameConflict { kind: .IdentityTaken, name: subject.clone() }.problem()) }
         enroll_answer("unlink", .Unlink { issuer: issuer.clone(), subject: subject.clone() }, authorization, "", Need.Operator)?
-        Repos.directory().links_of(name)
+        Repos.links_of(name)
     }
     fn guide() -> http.Response { http.Response.text(200, llms_txt()) }
     fn repository(org: str, repo: str, mut r: http.At<bloodline.Api.Http.Routes>) -> http.Response { repo_answer(root, org, repo, mut r) }

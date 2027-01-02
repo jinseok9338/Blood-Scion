@@ -179,10 +179,10 @@ pub fn access_from_env(vars: Vec<(str, str)>) -> Option<AccessConfig> needs { st
 }
 
 /// The permit a sign-in `c`, checked by [[SignIns]], earns: that of the standing user who is no
-/// agent `x` links it to, as a token of the user's own would, or `.None`.
-pub fn login_permit(c: IdentityClaim, x: bloodline.Directory) -> Option<bloodline.permit.Permit> {
-    let .Some(l) = x.linked(c.issuer, c.subject) else { return .None }
-    if !(x.user(l.user) is .Some(u) && u.disabled is .None && u.agency is .None) { return .None }
+/// agent the directory links it to, as a token of the user's own would, or `.None`.
+pub fn login_permit(c: IdentityClaim) -> Option<bloodline.permit.Permit> needs { Repos } {
+    let .Some(l) = Repos.linked(c.issuer, c.subject) else { return .None }
+    if !(Repos.user(l.user) is .Some(u) && u.disabled is .None && u.agency is .None) { return .None }
     .Some(bloodline.permit.any(l.user))
 }
 

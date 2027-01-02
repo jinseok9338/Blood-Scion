@@ -29,8 +29,7 @@ priv fn login_answer(l: bloodline.OidcLogin) -> bloodline.IssuedToken needs { Si
         BadIdToken { kind } => fail answer(op, 401, bloodline.Problem { error: "unauthenticated", why: "the ID token is not one the provider signed for this server now: ${std.text.show(kind)}" }),
         IssuerFailed { detail } => fail answer(op, 503, bloodline.Problem { error: "broken", why: "the sign-in provider did not answer, try again: $detail" }),
     }
-    let x = Repos.directory()
-    let p = login_permit(claim, x) ?? fail answer(op, 403, bloodline.Problem { error: "forbidden", why: "this sign-in is linked to no standing user" })
+    let p = login_permit(claim) ?? fail answer(op, 403, bloodline.Problem { error: "forbidden", why: "this sign-in is linked to no standing user" })
     let user = p.actor()
     if l.days == 0 || l.days > MAX_TOKEN_DAYS { fail answer(op, 400, bloodline.Invalid { kind: .BadToken, paths: ["${l.days} days"] }.problem()) }
     let scopes: Vec<bloodline.Scope> = []
@@ -41,8 +40,8 @@ priv fn login_answer(l: bloodline.OidcLogin) -> bloodline.IssuedToken needs { Si
     }
     let secret = new_token() catch { std.os.Errno { .. } => fail internal(op, "no entropy for a token") }
     let id = token_id(secret)
-    let e = x.issue_for(l.key, .Issue { id: id.clone(), hash: token_hash(secret), user: user.clone(), expires: now + l.days * 86_400, scopes })
+    let e = Repos.issue_for(l.key, .Issue { id: id.clone(), hash: token_hash(secret), user: user.clone(), expires: now + l.days * 86_400, scopes })
     enroll_as(op, e, p, .Some(bloodline.Provenance { actor: user.clone(), time: .Some(now) }), l.key)?
-    let issued = Repos.directory().token(id) ?? fail internal(op, "an issued token is not in the directory")
+    let issued = Repos.token(id) ?? fail internal(op, "an issued token is not in the directory")
     bloodline.IssuedToken { token: secret, issued }
 }
