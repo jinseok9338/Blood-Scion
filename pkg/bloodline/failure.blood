@@ -69,6 +69,12 @@ pub struct Broken {
     pub detail: str = ""
 }
 
+/// What a derived table that reads as damaged (`bloodline.table.Corrupt` at byte `at` of table
+/// `name`) fails with: a restart rebuilds it.
+pub fn corrupt_derived(at: u64, name: str) -> Broken ensures { b => b.kind == Broken.Kind.CorruptDerived && b.at == at } {
+    Broken { kind: .CorruptDerived, at, detail: name.clone() }
+}
+
 @derive(Copy, Eq, Show)
 pub enum Broken.Kind { CorruptLog, CorruptRecord, WrongParent, WriteFailed, StoreFailed, CorruptDerived, LandUnknown, NameUnknown, EnrollUnknown }
 

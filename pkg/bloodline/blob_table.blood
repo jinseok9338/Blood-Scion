@@ -52,13 +52,13 @@ priv fn entry_of(v: [u8]) -> PackEntry requires v.len() == BLOB_WIDTH {
 priv fn blob_entry(t: bloodline.table.IdTable, id: str) -> Option<PackEntry> needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires is_id(id) {
     let key = raw_id(id)
     if all_zero(key.view_of()) { return .None }
-    let got = t.get(key.view_of()) catch { bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? }
+    let got = t.get(key.view_of()) catch { bloodline.table.Corrupt { at, name } => fail corrupt_derived(at, name), _ => ? }
     let .Some(v) = got else { return .None }
     .Some(entry_of(v))
 }
 
 priv fn keep_entry(mut t: bloodline.table.IdTable, id: str, e: PackEntry) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires is_id(id) && (e.base.is_empty() || is_id(e.base)) {
-    t.put(raw_id(id).view_of(), entry_bytes(e).view_of()) catch { bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? }
+    t.put(raw_id(id).view_of(), entry_bytes(e).view_of()) catch { bloodline.table.Corrupt { at, name } => fail corrupt_derived(at, name), _ => ? }
 }
 
 /// The pack entry of blob `id`, if the pack holds it.
@@ -82,13 +82,13 @@ priv fn ordered_whole(t: bloodline.table.IdTable, p: bloodline.saved.TablesOrder
 /// Only once `p` shows the table ordered through all it holds, so a mark that survives a cut names
 /// only entries that did.
 priv fn mark_blobs(mut t: bloodline.table.IdTable, end: u64, last: u64, p: bloodline.saved.TablesOrdered) needs { std.sys.Fs } fails { std.sys.IoError, Broken } requires last < end && ordered_whole(t, p) {
-    t.put(mark_key(), mark_bytes(end, last).view_of()) catch { bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? }
+    t.put(mark_key(), mark_bytes(end, last).view_of()) catch { bloodline.table.Corrupt { at, name } => fail corrupt_derived(at, name), _ => ? }
 }
 
 /// Spoils the mark and orders that before anything written after, so the pack can be replaced:
 /// the next open finds no mark, starts the table over and reads the whole new pack.
 priv fn unmark_blobs(mut t: bloodline.table.IdTable) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    t.put(mark_key(), [0u8 for _ in 0..BLOB_WIDTH]) catch { bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? }
+    t.put(mark_key(), [0u8 for _ in 0..BLOB_WIDTH]) catch { bloodline.table.Corrupt { at, name } => fail corrupt_derived(at, name), _ => ? }
     let _ = bloodline.table.spent(t.order()?)
 }
 
@@ -96,7 +96,7 @@ priv fn unmark_blobs(mut t: bloodline.table.IdTable) needs { std.sys.Fs } fails 
 /// `pack`, of `size` bytes, ends there, and the table has it where the pack does; else `(0, 0)`.
 /// A pack replaced or cut back since, or a mark torn by a cut, fails one of these.
 priv fn marked(t: bloodline.table.IdTable, pack: std.os.Fd, size: u64) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
-    let got = t.get(mark_key()) catch { bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? }
+    let got = t.get(mark_key()) catch { bloodline.table.Corrupt { at, name } => fail corrupt_derived(at, name), _ => ? }
     let .Some(v) = got else { return (0, 0) }
     let end = std.bytes.load_u64_le(v, 0)
     let last = std.bytes.load_u64_le(v, 8)
@@ -115,14 +115,14 @@ priv fn marked(t: bloodline.table.IdTable, pack: std.os.Fd, size: u64) -> (u64, 
 /// aside and cut off.
 priv fn open_blobs(held: bloodline.held.Writable, pack: std.os.Fd) -> (bloodline.table.IdTable, u64, u64, u64) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } {
     let t = bloodline.table.IdTable.open(held, BLOBS_TABLE, BLOB_WIDTH) catch {
-        bloodline.table.Corrupt { .. } => bloodline.table.IdTable.make(held, BLOBS_TABLE, BLOB_WIDTH) catch { bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? },
+        bloodline.table.Corrupt { .. } => bloodline.table.IdTable.make(held, BLOBS_TABLE, BLOB_WIDTH) catch { bloodline.table.Corrupt { at, name } => fail corrupt_derived(at, name), _ => ? },
         _ => ?,
     }
     errdefer bloodline.table.IdTable.close(move t)
     let size = std.sys.Fs.size(pack)?
     let (from, last) = marked(t, pack, size)?
     if from == 0 && !t.blank()? {
-        let fresh = bloodline.table.IdTable.make(held, BLOBS_TABLE, BLOB_WIDTH) catch { bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? }
+        let fresh = bloodline.table.IdTable.make(held, BLOBS_TABLE, BLOB_WIDTH) catch { bloodline.table.Corrupt { at, name } => fail corrupt_derived(at, name), _ => ? }
         bloodline.table.IdTable.close(std.mem.replace(mut t, move fresh))
     }
     let (end, tail) = scan_pack(pack, mut t, from, last, size)?
@@ -151,8 +151,7 @@ priv fn scan_pack(pack: std.os.Fd, mut t: bloodline.table.IdTable, from: u64, la
 priv fn order_tables(mut s: State, move on_disk: bloodline.saved.LogSynced, move extra: Vec<bloodline.table.Ordered>) -> bloodline.saved.TablesOrdered needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let blobs = s.blobs.order() catch {
         e => {
-            for o in move extra { let _ = bloodline.table.spent(move o) }
-            bloodline.saved.unused(bloodline.saved.tables_ordered(move on_disk, []))
+            bloodline.saved.abandon(move on_disk, move extra)
             s.broken = true
             fail e
         },
