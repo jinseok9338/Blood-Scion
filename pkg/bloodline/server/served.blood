@@ -66,14 +66,16 @@ priv fn close_served(move s: Served) needs { std.sys.Fs } {
 /// let through with permit `p`: refused (403) unless `p` covers rank `wanted` on this repository.
 /// Every route of a repository reaches it only here, so only with a permit.
 priv fn on<R: ?Discard>(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, wanted: u8, body: (bloodline.Repo, Mutex<bloodline.GitMirror>) -> Result<R, http.Answered> from { body }) -> R fails { http.Answered } requires wanted >= 1 && wanted <= 4 {
-    let n = std.sync.Shared.with(s, { x => x.name.clone() })
-    if !p.covers(wanted, n.org, n.name) { fail uncovered(p, n) }
+    if uncovered(s, p, wanted) is .Some(refused) { fail refused }
     std.sync.Shared.with(s, { x => body(x.repo, x.git) })?
 }
 
-/// The refusal of a request whose permit does not cover what it asks of repository `n`.
-priv fn uncovered(p: bloodline.permit.Permit, n: bloodline.RepoName) -> http.Answered {
-    http.Answered { answer: http.Response.json(403, bloodline.Problem { error: "forbidden", why: "the permit of ${p.actor()} does not cover this on ${n.text()}" }) }
+/// The refusal of a request whose permit `p` does not cover rank `wanted` on the repository of
+/// `s`, or `.None` when it does.
+priv fn uncovered(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, wanted: u8) -> Option<http.Answered> {
+    let n = std.sync.Shared.with(s, { x => x.name.clone() })
+    if p.covers(wanted, n.org, n.name) { return .None }
+    .Some(http.Answered { answer: http.Response.json(403, bloodline.Problem { error: "forbidden", why: "the permit of ${p.actor()} does not cover this on ${n.text()}" }) })
 }
 
 /// Where [[Live]] gets the repository it serves.
@@ -99,8 +101,7 @@ priv fn opened(dir: str) -> std.sync.Shared<Served> needs { Opener } fails { std
 /// [[git_upload_answer]] for the repository of `s`, for a fetch with permit `p`: refused (403)
 /// unless `p` covers reading it.
 priv fn git_upload_held(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, flight: u64, body: [u8], encoding: str) -> Option<http.Response> needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Audit } {
-    let n = std.sync.Shared.with(s, { x => x.name.clone() })
-    if !p.covers(1, n.org, n.name) { return .Some(uncovered(p, n).answer) }
+    if uncovered(s, p, 1) is .Some(refused) { return .Some(refused.answer) }
     std.sync.Shared.with(s, { x => git_upload_answer(x.repo, x.git, x.packs, flight, body, encoding) })
 }
 

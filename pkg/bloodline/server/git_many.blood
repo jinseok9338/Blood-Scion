@@ -60,8 +60,7 @@ priv fn git_refs_in(req: http.Request) -> http.Response needs { Repos, std.sys.F
 }
 
 priv fn git_upload_in(flights: Mutex<Vec<Flight>>, meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { Repos, Identity, std.sys.Fs, bloodline.BlobStores, bloodline.LogStores, Audit } {
-    let need = need_of(req.method(), (req.route_pattern() ?? "").to_owned(), req.param(0) ?? "", req.param(1) ?? "")
-    let .Some(p) = Identity.permit(req.header("authorization"), need) else { return http.Outcome.Reply(http.Response.json(403, bloodline.Problem { error: "forbidden", why: "this token may not fetch this repository" })) }
+    let p = permit_for("git_upload", req.header("authorization"), need_of_request(req)) catch { http.Answered { answer } => return http.Outcome.Reply(answer) }
     let .Some(s) = routed(req) else { return http.Outcome.Reply(no_repo()) }
     let key = Served.key(s)
     let whole = provide { bloodline.LogStore.In(key), bloodline.BlobStore.In(key) } { git_upload_held(s, p, meta.request_id, req.body_bytes(), req.header("content-encoding") ?? "") }
