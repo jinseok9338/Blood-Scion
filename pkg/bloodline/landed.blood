@@ -31,8 +31,14 @@ priv fn open_landed(held: bloodline.held.Writable, name: str) -> bloodline.table
 }
 
 /// An empty table of landed drafts in place of what the last run left, which a cut log may have
-/// outrun. The new table is made beside it and renamed in: nothing is ever put in that one.
+/// outrun: that table itself when it is blank ([[bloodline.table.IdTable.blank]]), so reopening a
+/// repository that never landed writes nothing. Otherwise the new table is made beside it and
+/// renamed in: nothing is ever put in that one.
 pub fn fresh_landed(held: bloodline.held.Writable) -> bloodline.table.IdTable needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } ensures { t => t.len() == 0 && t.width() == LANDED_ROW } {
+    let kept = open_landed(held, LANDED)?
+    let blank = try { kept.blank()? } catch { e => { bloodline.table.IdTable.close(move kept); fail e } }
+    if blank { return kept }
+    bloodline.table.IdTable.close(move kept)
     let next = "$LANDED.new"
     bloodline.table.IdTable.close(open_landed(held, next)?)
     held.replace_table(std.path.join(held.dir(), next), LANDED)?

@@ -46,10 +46,14 @@ pub fn Locked.check_format(move l: Locked) -> Writable needs { std.sys.Fs } fail
 pub fn Writable.dir(w: Writable) -> str { w.dir.clone() }
 
 /// Empties `spool/` and `uploads/` and drops a pack a cut [[bloodline.repack]] left half written.
+/// An empty one is left as it is, so reopening a repository with nothing in them changes nothing.
 pub fn Writable.clear_scratch(w: Writable) needs { std.sys.Fs } fails { std.sys.IoError } {
     for kept in ["spool", "uploads"] {
         let scratch = std.path.join(w.dir, kept)
-        if std.sys.Fs.exists(scratch)? { std.sys.Fs.remove_tree(scratch)? }
+        if std.sys.Fs.exists(scratch)? {
+            if std.sys.Fs.list(scratch)?.is_empty() { continue }
+            std.sys.Fs.remove_tree(scratch)?
+        }
         std.sys.Fs.make_dir_all(scratch)?
     }
     let stale = std.path.join(w.dir, bloodline.REPACK_FILE)

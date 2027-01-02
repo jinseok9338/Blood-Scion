@@ -1,0 +1,49 @@
+namespace bloodline
+
+/// Reopens an empty repository, `scratch` with a file left in `spool/`, then lands one file in
+/// it. After a cut at any disk operation of the reopen, the repository opens and lands as a new one does.
+priv layer ReopenSweep(scratch: bool): std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } {
+    fn setup() fails { std.sys.IoError } {
+        empty_repo()?
+        if scratch { std.sys.Fs.write("/r/spool/left", [1u8])? }
+    }
+    fn run() fails { std.sys.IoError } { reopen_empty()? }
+    fn verify() -> bool fails { std.sys.IoError } { lands_once_reopened()? }
+}
+
+priv fn empty_repo() needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError } {
+    try { Repo.close(Repo.open("/r")?) } catch { std.os.Errno { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } => fail std.sys.IoError { kind: .Invalid, path: "/r" }, _ => ? }
+}
+
+priv fn reopen_empty() needs { std.sys.Fs, std.sys.Random, LogStore } fails { std.sys.IoError } {
+    try {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        assert r.head() == "" && !std.sys.Fs.exists("/r/spool/left")?
+    } catch { std.os.Errno { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } => fail std.sys.IoError { kind: .Invalid, path: "/r" }, _ => ? }
+}
+
+priv fn lands_once_reopened() -> bool needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore } fails { std.sys.IoError } {
+    try {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        if r.head() != "" || r.list("main", "")?.len() != 0 { return false }
+        let blob = r.put_blob(std.bytes.of_str("x").view_of(), "")?
+        let d = r.commit(Changeset { parent: "", author: "t", message: "m", time: 1, changes: [Change { path: "a", blob }] })?
+        let head = r.land(d)?
+        r.head() == head && [f.path.clone() for f in r.list("main", "")?] == ["a"]
+    } catch {
+        std.os.Errno { .. } | Broken { .. } | AlreadyOpen { .. } | Unsupported { .. } | Invalid { .. } | Missing { .. } | Damaged { .. } | Conflict { .. } => false,
+        _ => ?,
+    }
+}
+
+test "reopening an empty repository remakes no table or empty folder, and a cut while it reopens leaves one that lands" {
+    let cases: [(bool, u64); 2] = [(false, 12), (true, 14)]
+    for (scratch, most) in cases {
+        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, ReopenSweep(scratch) } {
+            let s = std.sim.sim_fs_cut_sweep()?
+            assert s.edges <= most && s.passed()
+        }
+    }
+}

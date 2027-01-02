@@ -110,8 +110,9 @@ priv fn marked(t: bloodline.table.IdTable, pack: std.os.Fd, size: u64) -> (u64, 
 
 /// The blob table of `pack` in the held repository, holding each whole record of it, with where
 /// the whole records end, where the last starts, and where the table's mark ends them. Reads the
-/// pack from the mark on; a table whose mark does not match the pack starts over. A torn tail is
-/// set aside and cut off.
+/// pack from the mark on; a table whose mark does not match the pack starts over, unless it is
+/// blank ([[bloodline.table.IdTable.blank]]), as an empty repository's is. A torn tail is set
+/// aside and cut off.
 priv fn open_blobs(held: bloodline.held.Writable, pack: std.os.Fd) -> (bloodline.table.IdTable, u64, u64, u64) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Broken } {
     let t = bloodline.table.IdTable.open(held, BLOBS_TABLE, BLOB_WIDTH) catch {
         bloodline.table.Corrupt { .. } => bloodline.table.IdTable.make(held, BLOBS_TABLE, BLOB_WIDTH) catch { bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? },
@@ -120,7 +121,7 @@ priv fn open_blobs(held: bloodline.held.Writable, pack: std.os.Fd) -> (bloodline
     errdefer bloodline.table.IdTable.close(move t)
     let size = std.sys.Fs.size(pack)?
     let (from, last) = marked(t, pack, size)?
-    if from == 0 {
+    if from == 0 && !t.blank()? {
         let fresh = bloodline.table.IdTable.make(held, BLOBS_TABLE, BLOB_WIDTH) catch { bloodline.table.Corrupt { at, .. } => fail Broken { kind: .CorruptDerived, at }, _ => ? }
         bloodline.table.IdTable.close(std.mem.replace(mut t, move fresh))
     }
