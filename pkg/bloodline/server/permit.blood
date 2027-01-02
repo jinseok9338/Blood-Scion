@@ -8,7 +8,7 @@ pub enum Need {
     Public,
     Token,
     Operator,
-    /// The operator, or a token of user `user`.
+    /// The operator, or a token of user `user` or, when `user` is an agent, of its owner.
     Own { user: str },
     Role { role: bloodline.Role, org: str, repo: str },
 }
@@ -53,14 +53,15 @@ pub fn role_of_rank(rank: u8) -> Option<bloodline.Role> {
 }
 
 /// What an issued token `t` may do where `need` is asked at `now` (unix seconds), acting with
-/// `has` there ([[bloodline.Directory.token_role]]): 401 once withdrawn or expired; routes any
-/// token may call, its own user's token routes, and routes needing a role `has` allows.
-pub fn decide_issued(t: bloodline.Issued, need: Need, now: u64, has: Option<bloodline.Role>) -> Access {
+/// `has` there ([[bloodline.Directory.token_role]]), `owner` owning the agent a [[Need.Own]] names
+/// ("" for none): 401 once withdrawn or expired; routes any token may call, the token routes of
+/// its own user and of the agents it owns, and routes needing a role `has` allows.
+pub fn decide_issued(t: bloodline.Issued, need: Need, now: u64, has: Option<bloodline.Role>, owner: str) -> Access {
     if !t.live(now) { return Access.Unauthenticated }
     match need {
         Need.Public => Access.Public,
         Need.Token => Access.Allowed { permit: bloodline.permit.any(t.user) },
-        Need.Own { user } => if user == t.user { Access.Allowed { permit: bloodline.permit.any(t.user) } } else { Access.Forbidden { name: t.user.clone(), need: need.clone() } },
+        Need.Own { user } => if user == t.user || (!owner.is_empty() && owner == t.user) { Access.Allowed { permit: bloodline.permit.any(t.user) } } else { Access.Forbidden { name: t.user.clone(), need: need.clone() } },
         Need.Operator => Access.Forbidden { name: t.user.clone(), need: need.clone() },
         Need.Role { role: wanted, org, repo } => {
             let granted: Option<bloodline.permit.Permit> = if org.is_empty() { .None } else { bloodline.permit.grant(t.user, rank_of(has), wanted.rank(), org, repo) }
@@ -101,7 +102,7 @@ pub fn needed(need: Need) -> str {
         Need.Public => "nothing",
         Need.Token => "a token",
         Need.Operator => "the operator's token",
-        Need.Own { user } => "a token of $user, or the operator's",
+        Need.Own { user } => "a token of $user or of its owner, or the operator's",
         Need.Role { role, org, repo } => if repo.is_empty() { "${role.word()} on every repository of $org" } else { "${role.word()} on $org/$repo" },
     }
 }

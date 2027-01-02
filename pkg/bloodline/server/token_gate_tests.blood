@@ -1,20 +1,23 @@
 namespace bloodline.server
 
-test "an issued token acts for its user within its scopes until withdrawn or expired, and its own user's token routes only" {
+test "an issued token acts for its user within its scopes until withdrawn or expired, and on the token routes of its own user and the agents it owns only" {
     let t0 = bloodline.Issued { id: "0123456789abcdef", user: "bo", expires: 100, scopes: [], made: bloodline.Made { at: 1 } }
     let web = Need.Role { role: .Land, org: "acme", repo: "web" }
     let ok = Access.Allowed { permit: bloodline.permit.grant("bo", 3, 3, "acme", "web") ?? bloodline.permit.any("nobody") }
-    for (t, need, now, has, want) in [
-        (t0.clone(), web.clone(), 100u64, Option<bloodline.Role>.Some(bloodline.Role.Land), ok),
-        (t0.clone(), web.clone(), 100, .Some(bloodline.Role.Submit), Access.Forbidden { name: "bo", need: web.clone() }),
-        (t0.clone(), web.clone(), 101, .Some(bloodline.Role.Land), Access.Unauthenticated),
-        (bloodline.Issued { withdrawn: .Some(bloodline.Disabled { why: "x", at: 2 }), ..t0.clone() }, web.clone(), 50, .Some(bloodline.Role.Land), Access.Unauthenticated),
-        (t0.clone(), Need.Token, 50, .None, Access.Allowed { permit: bloodline.permit.any("bo") }),
-        (t0.clone(), Need.Own { user: "bo" }, 50, .None, Access.Allowed { permit: bloodline.permit.any("bo") }),
-        (t0.clone(), Need.Own { user: "ada" }, 50, .None, Access.Forbidden { name: "bo", need: Need.Own { user: "ada" } }),
-        (t0.clone(), Need.Operator, 50, .Some(bloodline.Role.Admin), Access.Forbidden { name: "bo", need: Need.Operator }),
-        (t0.clone(), Need.Public, 500, .None, Access.Unauthenticated),
-    ] { assert decide_issued(t, need, now, has) == want }
+    for (t, need, now, has, owner, want) in [
+        (t0.clone(), web.clone(), 100u64, Option<bloodline.Role>.Some(bloodline.Role.Land), "", ok),
+        (t0.clone(), web.clone(), 100, .Some(bloodline.Role.Submit), "", Access.Forbidden { name: "bo", need: web.clone() }),
+        (t0.clone(), web.clone(), 101, .Some(bloodline.Role.Land), "", Access.Unauthenticated),
+        (bloodline.Issued { withdrawn: .Some(bloodline.Disabled { why: "x", at: 2 }), ..t0.clone() }, web.clone(), 50, .Some(bloodline.Role.Land), "", Access.Unauthenticated),
+        (t0.clone(), Need.Token, 50, .None, "", Access.Allowed { permit: bloodline.permit.any("bo") }),
+        (t0.clone(), Need.Own { user: "bo" }, 50, .None, "", Access.Allowed { permit: bloodline.permit.any("bo") }),
+        (t0.clone(), Need.Own { user: "ada" }, 50, .None, "", Access.Forbidden { name: "bo", need: Need.Own { user: "ada" } }),
+        (t0.clone(), Need.Own { user: "bot" }, 50, .None, "bo", Access.Allowed { permit: bloodline.permit.any("bo") }),
+        (t0.clone(), Need.Own { user: "bot" }, 50, .None, "ada", Access.Forbidden { name: "bo", need: Need.Own { user: "bot" } }),
+        (bloodline.Issued { withdrawn: .Some(bloodline.Disabled { why: "x", at: 2 }), ..t0.clone() }, Need.Own { user: "bot" }, 50, .None, "bo", Access.Unauthenticated),
+        (t0.clone(), Need.Operator, 50, .Some(bloodline.Role.Admin), "", Access.Forbidden { name: "bo", need: Need.Operator }),
+        (t0.clone(), Need.Public, 500, .None, "", Access.Unauthenticated),
+    ] { assert decide_issued(t, need, now, has, owner) == want }
 }
 
 /// A request to issue bo a token for `days` days with `role` at `at`.
