@@ -14,8 +14,7 @@ pkg/bloodline/blob_table.blood	??	(blob_entry(t,h.base)?)??PackEntry	audit M2 (s
 pkg/bloodline/git/tree.blood	try	trystd.bytes.Bytes.from_vec(body[sp+1..nul].to_vec()).to_str()	a tree entry name that is not UTF-8 is kept as escaped path text (path_text on the next line)
 pkg/bloodline/held/format.blood	??	text.trim().strip_prefix(FORMAT_PREFIX)??""	a format line without the prefix or number is format 0, which check_format refuses as Unsupported
 pkg/bloodline/held/format.blood	??	std.num.parse_u64(n)??0	a format line without the prefix or number is format 0, which check_format refuses as Unsupported
-pkg/bloodline/held/held.blood	??	std.bytes.to_str(std.sys.Fs.read(path)?)??""	a format file that is not UTF-8 parses as format 0 and is refused as Unsupported
-pkg/bloodline/held/held.blood	??	std.bytes.to_str(std.sys.Fs.read(std.path.join(w.dir,bloodline.FORMAT_FILE))?)??""	a format file that is not UTF-8 parses as format 0, below any format asked for, so it is written anew at n
+pkg/bloodline/held/format.blood	??	std.bytes.to_str(b)??""	a format line that is not UTF-8 names format 0: check_format_line refuses it as Unsupported, require_format writes the format asked for
 pkg/bloodline/kept/kept.blood	??	std.path.parent(dir)??dir	a kept folder with no parent is synced itself
 pkg/bloodline/mirror/export.blood	try	trystd.bytes.Bytes.from_vec(line[0..std.num.min(line.len(),40)].to_vec()).to_str()	a main file that is not UTF-8 is empty text, refused as NotExported by the sha check after it
 pkg/bloodline/mirror/reuse.blood	try	trystd.bytes.Bytes.from_vec(line[0..std.num.min(line.len(),40)].to_vec()).to_str()	a ref file that is not UTF-8 is empty text, which fails the sha check after it, so reuse starts at first
@@ -26,7 +25,6 @@ pkg/bloodline/pack_format.blood	??	std.bytes.to_str(head[69..133])??""	an id tha
 pkg/bloodline/pack.blood	try	trystd.compress.zstd.decompress_with_dict(stored,std.compress.zstd.Dict.raw_content(dict_of(base)),MAX_BLOB)	a blob that does not decompress is .None, the same as one whose id does not match: the stored copy is at fault (unpack_blob)
 pkg/bloodline/pack.blood	try	trystd.compress.zstd.decompress_with_dict(stored,std.compress.zstd.Dict.raw_content(base),MAX_BLOB)	a blob that does not decompress is .None, the same as one whose id does not match: the stored copy is at fault (unpack_blob)
 pkg/bloodline/pack.blood	try	trystd.compress.zstd.decompress(stored,MAX_BLOB)	a blob that does not decompress is .None, the same as one whose id does not match: the stored copy is at fault (unpack_blob)
-pkg/bloodline/pglog.blood	??	std.bytes.to_str(cell??[])??""	a format row that is missing or not UTF-8 parses as format 0, refused as Unsupported on the line after
 pkg/bloodline/repack.blood	??	newer.remove(path)??[]	a path with no newer blobs keeps an empty list
 pkg/bloodline/repack.blood	??	std.bytes.to_str(std.sys.Fs.read(path)?)??""	a notes file that is not UTF-8 reads as no notes, so every unnamed blob counts as found now and is kept a full grace period longer
 pkg/bloodline/root.blood	??	std.bytes.to_str(std.sys.Fs.read(path)?)??""	a store key file that is not UTF-8 is the empty key, the first repository's own
