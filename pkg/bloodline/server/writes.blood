@@ -56,6 +56,7 @@ priv fn finish_upload_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit,
 }
 
 priv fn commit_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, c: bloodline.Changeset, authorization: Option<str>) -> str needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
+    if !keeps_git(c, authorization) { fail answer("commit", 400, bloodline.Invalid { kind: .NotAnImport }.problem()) }
     on(s, p, 2, { repo, _ => try {
         let sent = c.clone()
         if Identity.of(authorization) is .Some(name) && !(sent.git is .Some(_) && Identity.imports(authorization)) { sent.author = name.clone() }
@@ -68,12 +69,20 @@ priv fn commit_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, c: blo
     } })?
 }
 
-/// Stores `sets` as one stack, each with the token's name as author as [[commit_on]] sets it, and
+/// Whether a changeset sent with `authorization` may carry the committer and git origin it names: only
+/// the operator's token imports git history; a server without tokens takes what clients send, as it
+/// does for `author`; any other token would write a committer or git headers it is not.
+priv fn keeps_git(c: bloodline.Changeset, authorization: Option<str>) -> bool needs { Identity } {
+    (c.committer is .None && c.git is .None) || Identity.of(authorization) is .None || Identity.imports(authorization)
+}
+
+/// Stores `sets` as one stack, each with the token's name as author as [[commit_on]] sets it, refused whole when one carries git fields [[keeps_git]] refuses, and
 /// each parent that names the draft before it as sent moved to that draft as stored.
 priv fn commit_many_on(s: std.sync.Shared<Served>, p: bloodline.permit.Permit, sets: [bloodline.Changeset], authorization: Option<str>) -> Vec<str> needs { std.sys.Fs, bloodline.BlobStore, bloodline.LogStore, Identity, Audit } fails { http.Answered } {
     let stored: Vec<bloodline.Changeset> = []
     let sent = ""
     for c in sets {
+        if !keeps_git(c, authorization) { fail answer("commit_many", 400, bloodline.Invalid { kind: .NotAnImport }.problem()) }
         let next = bloodline.Changeset { origin: "", ..c.clone() }
         let as_sent = next.id()
         if Identity.of(authorization) is .Some(name) && !(next.git is .Some(_) && Identity.imports(authorization)) { next.author = name.clone() }
