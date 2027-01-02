@@ -22,7 +22,7 @@ priv fn growing_log(dir: str, n: u64) -> str needs { Squeeze, std.sys.Fs, std.sy
 }
 
 test "replay finds the same main, end and count for every piece size, records larger than a piece included" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let head = growing_log("/r", 12)?
         let log = std.sys.Fs.open("/r/log", std.sys.OpenHow.ReadWriteCreate)?
         defer std.sys.Fs.close_quiet(move log)

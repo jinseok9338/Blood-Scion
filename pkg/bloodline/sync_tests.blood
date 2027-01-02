@@ -25,7 +25,7 @@ priv fn after_failure(k: u64) -> str needs { Squeeze, std.sys.Fs, std.sys.Random
 test "after a landing fails on the disk, the next write is refused, wherever it failed" {
     let refused: u64 = 0
     for k in 1u64..80 {
-        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
             let got = after_failure(k)?
             assert got != "written after a failure"
             if got == "refused" { refused += 1 }
@@ -67,7 +67,7 @@ test "a landing whose log sync or derived save fails refuses every write after i
     let past = false
     while !past {
         k += 1
-        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
             let (next, landed) = land_on_failing_disk(k)?
             assert next == "ok" || next == "refused"
             assert landed <= 1

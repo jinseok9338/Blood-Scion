@@ -66,7 +66,7 @@ priv layer ExportSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std.
 @tag("slow")
 @tag("slow-1")
 test "a power cut at any disk operation while exporting in several packs, at once or in a server's steps, in the first two thirds of its disk operations, leaves main naming a commit whose packs are whole and disjoint, and the next export reaches main" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, ExportSweep } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs, ExportSweep } {
         let (edges, passed) = cut_sweep_share(0, 2, 3)?
         assert edges > 10
         assert passed
@@ -76,7 +76,7 @@ test "a power cut at any disk operation while exporting in several packs, at onc
 @tag("slow")
 @tag("slow-3")
 test "a power cut at any disk operation while exporting in several packs, at once or in a server's steps, in the last third of its disk operations, leaves main naming a commit whose packs are whole and disjoint, and the next export reaches main" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, ExportSweep } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs, ExportSweep } {
         let (edges, passed) = cut_sweep_share(2, 3, 3)?
         assert edges > 10
         assert passed

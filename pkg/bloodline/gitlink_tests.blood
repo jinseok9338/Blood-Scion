@@ -16,7 +16,7 @@ priv fn land_or_clash(r: Repo, changes: Vec<Change>) -> Vec<str> needs { std.sys
 }
 
 test "a gitlink occupies its path on main, so what lands under, over or beside it is what a file there allows" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open_with("/r", 2)?
         defer Repo.close(move r)
         let blob = r.put_blob(std.bytes.of_str("x"), "")?
@@ -37,7 +37,7 @@ test "a gitlink occupies its path on main, so what lands under, over or beside i
 }
 
 test "a gitlink reads back with its commit and no blob from main, a draft, past a root and after a restart" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let link = File { path: "sub", blob: "", gitlink: std.text.repeat("a", 40) }
         let draft = ""
         {
@@ -60,7 +60,7 @@ test "a gitlink reads back with its commit and no blob from main, a draft, past 
 }
 
 test "the mirror writes a gitlink as git does, a 160000 entry naming its commit" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let blob = r.put_blob(std.bytes.of_str("x\n"), "")?
@@ -73,7 +73,7 @@ test "the mirror writes a gitlink as git does, a 160000 entry naming its commit"
 }
 
 test "a symlink lists as a symlink from main, a draft, past a root and after a restart, and a file over it as a file" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let draft = ""
         let target = ""
         {

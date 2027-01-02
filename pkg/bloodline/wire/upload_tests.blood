@@ -29,7 +29,7 @@ priv fn upload_refusal(r: Repo, mut m: GitMirror, body: [u8], encoding: str) -> 
 priv fn starts(b: [u8], s: str) -> bool { b.len() >= s.len() && b[0..s.len()] == std.bytes.of_str(s)[..] }
 
 test "a fetch acknowledges haves on main, says NAK when it knows none, and reports the shallow end it was asked for" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?
@@ -54,7 +54,7 @@ test "a fetch acknowledges haves on main, says NAK when it knows none, and repor
 }
 
 test "a wanted annotated tag, and with include-tag any on the commits sent, goes with the pack" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?
@@ -72,7 +72,7 @@ test "a wanted annotated tag, and with include-tag any on the commits sent, goes
 }
 
 test "a request is refused for a want not on main, no want, an unknown command or an encoding git does not send" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?
@@ -125,7 +125,7 @@ priv fn drawn_line(mut t: std.Tape, c1: str, c3: str) -> str {
 }
 
 test "any git request, with lines up to the pkt-line limit, is answered or refused with one ERR line that fits" (seed: u64, mut t: std.Tape) {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?

@@ -18,7 +18,7 @@ priv fn packed_to(steps: [ExportStep]) -> Vec<u64> {
 }
 
 test "an export step derives nothing while the export is fewer than lag positions behind main, then mirrors and packs in bounded steps up to main" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?
@@ -36,7 +36,7 @@ test "an export step derives nothing while the export is fewer than lag position
 }
 
 test "export steps stop where a pack leaves the export fewer than lag positions behind, and a step into another history's export is refused" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         land_steps(r)?

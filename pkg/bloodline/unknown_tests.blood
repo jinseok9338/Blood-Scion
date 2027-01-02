@@ -28,7 +28,7 @@ priv fn first_failed_land(k: u64) -> (str, str, u64) needs { Squeeze, std.sim.Di
 test "after a power cut a landing answered as failed is not on main, and one answered unknown lands once, where landing it again answers" {
     let unknown: u64 = 0
     for k in 1..160 {
-        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
             let (d, answer, n) = first_failed_land(k)?
             std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 << 40 })
             std.sim.Disk.crash(k)

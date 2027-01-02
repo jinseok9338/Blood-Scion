@@ -18,7 +18,7 @@ priv fn head_counts(r: Repo, name: str) -> (i64, i64) needs { std.sys.Fs } fails
 }
 
 test "the head counts files under a directory and names by case past the last root" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open_with("/r", 8)?
         defer Repo.close(move r)
         let base = r.land(edits(r, "", [("d/x", "1"), ("d/y", "1"), ("e/Z", "1")])?)?
@@ -34,7 +34,7 @@ test "the head counts files under a directory and names by case past the last ro
 priv const HEAD_LIST_ALLOCS: u64 = 100
 
 test "a listing past the last root takes the changes after it from the head, not the log" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open_with("/r", 64)?
         defer Repo.close(move r)
         let ids = land_files(r, 21)?

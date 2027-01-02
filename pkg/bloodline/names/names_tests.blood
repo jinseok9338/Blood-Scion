@@ -132,7 +132,7 @@ priv fn tagged_repo(every: u64) needs { Squeeze, std.sys.Fs, std.sys.Random, Blo
 }
 
 test "tags, their deletions and pointer moves read the same after a restart from a checkpoint and from the whole log" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         tagged_repo(1)?
         for whole in [false, true] {
             if whole { std.sys.Fs.remove("/r/$CHECK_FILE")? }
@@ -152,7 +152,7 @@ test "tags, their deletions and pointer moves read the same after a restart from
 }
 
 test "a tag written before a landing is read from the checkpoint the landing saved" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         tagged_repo(1)?
         {
             let r = Repo.open_with("/r", 1)?
@@ -168,7 +168,7 @@ test "a tag written before a landing is read from the checkpoint the landing sav
 }
 
 test "a tag that was acknowledged survives a power cut" (seed: u64) {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
         std.sys.Fs.make_dir_all("/r")?
         {
             let r = Repo.open_with("/r", 1)?

@@ -69,7 +69,7 @@ priv fn sent_ids(b: [u8]) -> Option<Vec<str>> fails { bloodline.git.Refused, std
 }
 
 test "a pack sends what the client lacks and nothing from outside the positions it fetches, each object once" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         sent_five(r)?
@@ -95,7 +95,7 @@ test "a pack sends what the client lacks and nothing from outside the positions 
 }
 
 test "an annotated tag object goes with the pack, counted in its head" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         sent_five(r)?
@@ -112,7 +112,7 @@ test "an annotated tag object goes with the pack, counted in its head" {
 }
 
 test "a blob larger than a step goes over several steps, none holding more than a step of pack" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let big = std.sys.Random.bytes(3 * SEND_STEP)?
@@ -146,7 +146,7 @@ test "blob keys read back as the ids they were made from and sort without repeat
 }
 
 test "a pack planned from the mirror sends the same bytes when the mirror derives more positions between its steps" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         sent_five(r)?

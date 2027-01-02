@@ -31,7 +31,7 @@ priv fn written(writers: u64, n: u64) -> str
 }
 
 test "writers on four threads all land, and a restart replays the same main" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs } {
         let head = written(4, 25)?
         let again = Repo.open("/r")?
         defer Repo.close(move again)

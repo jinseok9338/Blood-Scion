@@ -10,7 +10,7 @@ priv fn lock_file(k: u64) -> Vec<u8> {
 /// about 0.4 MB a blob. Decoding the base here as well made it 0.83 MB; encoding here, three
 /// encoders a blob, 7.2 MB.
 test "storing deltas allocates no encoder or decoder on the calling thread, however many it stores" {
-    provide { std.sys.Threads.Live, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Squeeze.Lane } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let base = r.put_blob(lock_file(0), "")?
@@ -35,7 +35,7 @@ test "the encoder for a delta against a 100 MB base is built from its first 8 Mi
 }
 
 test "a version of a file over 8 MiB is stored against the first 8 MiB of its base and reads back" {
-    provide { std.sys.Threads.Live, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Squeeze.Lane } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let text = ""
@@ -65,7 +65,7 @@ test "a delta written before the 8 MiB cap, against its whole base, still reads 
     let whole = std.compress.zstd.compress_with_dict_options(new, std.compress.zstd.Dict.raw_content(old), zstd_options(new.len() + old.len()))
     let pack = pack_record(a, "", 0, pack_blob(old))
     pack.push_bytes(pack_record(b, a, 1, whole).view_of())
-    provide { std.sys.Threads.Live, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Squeeze.Lane } {
+    provide { RepoBase, std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/r")?
         std.sys.Fs.write("/r/blobs.pack", pack.view_of().to_vec())?
         let r = Repo.open("/r")?

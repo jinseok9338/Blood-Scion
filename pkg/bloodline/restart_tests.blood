@@ -32,7 +32,7 @@ priv fn both_ways(every: u64, drafts: [str]) -> (str, str, u64) needs { std.sys.
 }
 
 test "a restart from a checkpoint reads as a restart that folds in the whole log" (seed: u64, mut t: std.Tape) {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let seen = Seen { revs: [""], drafts: [], first: Map.new() }
         let every = t.pick(3) + 1
         for _ in 0..3 {
@@ -48,7 +48,7 @@ test "a restart from a checkpoint reads as a restart that folds in the whole log
 }
 
 test "a draft written before a checkpoint lands after a restart from it" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let d = {
             let r = Repo.open_with("/r", 1)?
             defer Repo.close(move r)
@@ -66,7 +66,7 @@ test "a draft written before a checkpoint lands after a restart from it" {
 }
 
 test "a checkpoint whose tables are gone or short is passed over, and the log rebuilds them" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let drafts = {
             let r = Repo.open_with("/r", 1)?
             defer Repo.close(move r)
@@ -130,7 +130,7 @@ priv layer RestartSweep: std.sim.CutSweepTarget needs { Squeeze, std.sys.Fs, std
 @tag("slow")
 @tag("slow-1")
 test "a power cut at any disk operation of a save leaves a checkpoint that reads as the whole log" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, RestartSweep } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs, RestartSweep } {
         let s = std.sim.sim_fs_cut_sweep()?
         dbg(s.first_bad())
         assert s.edges > 10
@@ -139,7 +139,7 @@ test "a power cut at any disk operation of a save leaves a checkpoint that reads
 }
 
 test "with ordered writes lost to a power cut, a restart from what is left reads as the whole log" (seed: u64) {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
         std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, ordered_volatile: true })
         std.sys.Fs.make_dir_all("/r")?
         saves_with_a_draft()?
@@ -172,7 +172,7 @@ priv fn cut_log(n: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 test "a landing the log lost after the checkpoint is not read as landed, even once its position is taken again" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let (drafts, _, before_c) = past_the_checkpoint()?
         cut_log(before_c)?
         {
@@ -189,7 +189,7 @@ test "a landing the log lost after the checkpoint is not read as landed, even on
 }
 
 test "a checkpoint past the end of the log is passed over" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let (drafts, before_b, _) = past_the_checkpoint()?
         cut_log(before_b)?
         let (from_check, whole, gen) = both_ways(2, drafts)?
@@ -200,7 +200,7 @@ test "a checkpoint past the end of the log is passed over" {
 test "an open that folds in the whole log writes a checkpoint, and the next open starts from it" {
     let cases: Vec<Vec<str>> = [[CHECK_FILE.clone()], [CHECK_FILE.clone(), "derived.pack", "derived.roots"]]
     for gone in cases {
-        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        provide { RepoBase, std.sys.MemFs } {
             let (drafts, _, _) = past_the_checkpoint()?
             for f in gone { std.sys.Fs.remove("/r/$f")? }
             let (first, from) = reopened(2, drafts)?

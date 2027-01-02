@@ -2,7 +2,7 @@ namespace bloodline
 
 test "a depth-1 fetch after an export sends the entries its packs hold whole as they are, builds the rest, and holds each object of the position once" {
     for most in [EXPORT_OBJECTS, 3u64] {
-        provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        provide { RepoBase, std.sys.MemFs } {
             let r = Repo.open("/r")?
             defer Repo.close(move r)
             let m = GitMirror.open(r)?

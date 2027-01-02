@@ -7,7 +7,7 @@ priv fn framed(blobs: [(str, Vec<u8>)]) -> std.bytes.Bytes {
 }
 
 test "blobs put in one batch read back whole in the order sent, one grown from a blob before it and one sent twice stored once" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let base = r.put_blob(version(0), "")?
@@ -21,7 +21,7 @@ test "blobs put in one batch read back whole in the order sent, one grown from a
 }
 
 test "a batch body cut short is refused as bad frames, and one of more than BATCH_IDS blobs as too many" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let body = framed([(NO_BASE, std.bytes.of_str("abc"))])

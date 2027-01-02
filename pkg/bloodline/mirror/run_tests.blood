@@ -1,7 +1,7 @@
 namespace bloodline
 
 test "a pack built two objects a slice is the same pack as one built at once, listed for fetches and named by the export's main only once its index is written" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         land_steps(r)?

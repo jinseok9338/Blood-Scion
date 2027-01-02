@@ -115,7 +115,7 @@ priv fn try_client(r: Repo, clock: std.sync.Atomic<u64>, committed: std.sync.Ato
 priv fn tried_at(pos: std.SecureMap<str, u64>, id: str) -> u64 { if id.is_empty() { 0 } else { pos.get_cloned(id) ?? 1000 } }
 
 test "two landings of drafts on one path and one base, round after round beside head reads, land one a round and could have run one at a time" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let clock = std.sync.Atomic.new<u64>(1)

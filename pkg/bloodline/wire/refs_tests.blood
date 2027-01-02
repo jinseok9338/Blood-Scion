@@ -19,7 +19,7 @@ priv fn named_repo(r: Repo) needs { Squeeze, std.sys.Fs, BlobStore, LogStore } f
 }
 
 test "the refs are HEAD, the pointers as env branches, main and the tags, each at its position's commit" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?
@@ -42,7 +42,7 @@ test "the refs are HEAD, the pointers as env branches, main and the tags, each a
 }
 
 test "ls-refs lists the refs a prefix asks for, HEAD's target and peeled tags only when asked" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?

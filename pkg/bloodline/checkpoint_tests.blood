@@ -23,7 +23,7 @@ test "a checkpoint is read from the newer of its slots, and a missing, torn or m
 }
 
 test "each save of a root, and no other sync, writes a checkpoint of main, the log and the drafts open then, in the slot of its gen" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open_with("/r", 1)?
         defer Repo.close(move r)
         let _ = edit(r, "", "kept", "1")?
@@ -47,7 +47,7 @@ priv fn saves() needs { Squeeze, std.sys.Fs, std.sys.Random, BlobStore, LogStore
 }
 
 test "with ordered writes lost to a power cut, the checkpoint left names no more than the log holds" (seed: u64) {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
         std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, ordered_volatile: true })
         std.sys.Fs.make_dir_all("/r")?
         saves()?
@@ -68,7 +68,7 @@ test "a save whose log grew while its sync ran writes no checkpoint nor its draf
     defer std.sync.Shared.release(move entered)
     let release = std.sync.Shared.new(std.sync.Barrier.new(2))
     defer std.sync.Shared.release(move release)
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.tasks.Tasks = std.tasks.PoolTasks, SyncGate(armed, entered, release), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.tasks.Tasks = std.tasks.PoolTasks, SyncGate(armed, entered, release), std.sys.SimFs } {
         std.sys.Fs.make_dir_all("/r")?
         let r = Repo.open_with("/r", 1)?
         defer Repo.close(move r)

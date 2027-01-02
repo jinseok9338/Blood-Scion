@@ -12,7 +12,7 @@ priv fn landing_seen(r: Repo, d: str, past: u64) -> bool needs { std.sys.Fs } fa
 }
 
 test "a landed draft whose landing record starts at the end of the log a read sees is not seen by it" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let d = edit(r, "", "f", "1")?

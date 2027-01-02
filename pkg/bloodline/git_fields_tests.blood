@@ -167,7 +167,7 @@ test "kinds, zones, committers and git origins are checked when a changeset come
 }
 
 test "git fields land, read back in the log, and read the same after a restart" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let (one, two) = (std.text.repeat("1", 40), std.text.repeat("2", 40))
         let git = git_of(one, [two.clone()], [("gpgsig", "-----BEGIN\n x\n")])
         let committer = Committer { name: "bob", time: 8, tz: "-0000" }

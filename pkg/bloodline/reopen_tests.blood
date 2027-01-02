@@ -41,7 +41,7 @@ priv fn lands_once_reopened() -> bool needs { Squeeze, std.sys.Fs, std.sys.Rando
 test "reopening an empty repository remakes no table or empty folder, and a cut while it reopens leaves one that lands" {
     let cases: [(bool, u64); 2] = [(false, 12), (true, 14)]
     for (scratch, most) in cases {
-        provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, ReopenSweep(scratch) } {
+        provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs, ReopenSweep(scratch) } {
             let s = std.sim.sim_fs_cut_sweep()?
             assert s.edges <= most && s.passed()
         }

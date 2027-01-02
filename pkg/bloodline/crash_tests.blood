@@ -44,7 +44,7 @@ priv fn whole_after_reboot() -> bool needs { std.sys.Fs, std.sys.Random, BlobSto
 @tag("slow")
 @tag("slow-4")
 test "a power cut at any disk operation leaves a readable prefix of main" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None, Sweep } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs, Sweep } {
         let s = std.sim.sim_fs_cut_sweep()?
         dbg(s.edges)
         dbg(s.first_bad())
@@ -54,7 +54,7 @@ test "a power cut at any disk operation leaves a readable prefix of main" {
 }
 
 test "a landing that was acknowledged survives a power cut" (seed: u64) {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
         std.sys.Fs.make_dir_all("/r")?
         let head = {
             let r = Repo.open("/r")?
@@ -145,7 +145,7 @@ priv fn cut_grouped(k: u64, before: bool, seed: u64) -> str needs { Squeeze, std
 @tag("slow")
 @tag("slow-2")
 test "a power cut at any disk operation while puts share syncs keeps every blob and stack that was answered" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sim.SimDisk(), std.sys.SimFs } {
         let cuts: u64 = 0
         let k: u64 = 0
         let done = false

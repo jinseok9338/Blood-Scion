@@ -14,7 +14,7 @@ priv fn logged_by(dir: str) -> Vec<Option<Provenance>> needs { std.sys.Fs } fail
 }
 
 test "a draft and a landing record who wrote them, a record with no one known names no one, and the log still replays" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let maker = Provenance { actor: "alice", token_id: token_of("a") }
         let lander = Provenance { actor: "bot", on_behalf_of: "alice", token_id: token_of("b") }
         let head = {

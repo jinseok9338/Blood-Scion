@@ -185,7 +185,7 @@ test "joining keeps a team's members sorted and once each, and leaving takes onl
 }
 
 test "a directory record folded in before a sync covers it stays out of reads until one does, and then reads go to the directory itself" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         r.enroll(Enrollment.User { name: "ada", display: "" }, .None, "")?
@@ -203,7 +203,7 @@ test "a directory record folded in before a sync covers it stays out of reads un
 }
 
 test "a user, org, team or token read in place is what the directory as reads see it holds, and none for a name it lacks" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         for e in acme() { r.enroll(e, .None, "")? }

@@ -43,7 +43,7 @@ priv fn served(b: [u8]) -> Option<(Vec<str>, u64)> fails { bloodline.git.Refused
 }
 
 test "a fetch that takes deltas gets the export's stored packs as they are and fresh objects after, each object once, though a directory returns to a tree a pack holds" {
-    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+    provide { RepoBase, std.sys.MemFs } {
         let r = Repo.open("/r")?
         defer Repo.close(move r)
         let m = GitMirror.open(r)?
