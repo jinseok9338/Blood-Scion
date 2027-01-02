@@ -2,7 +2,7 @@
 # runner below, in the pull request that last set the line (#416: 12 runs; dir.*: #417, 4 runs).
 # scripts/check-perf.sh fails when a metric is slower than baseline * (1 + margin%) + floor in two runs in a row. A PR that changes a line needs
 # `perf: <metric> <old> -> <new>, <reason>` in its body (scripts/check-perf-baselines.sh).
-# Known slow: upload.* (#413). Its fix lowers these lines.
+# upload.* include the synced per-user quota record each counted upload writes first (#408); it stays synced, so a crash never under-counts (#413).
 runner github ubuntu-24.04, 4 vCPU x86-64
 users 10000
 margin 40 60
