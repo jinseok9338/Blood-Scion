@@ -119,13 +119,11 @@ priv fn unnamed_since(dir: str, key: std.crypto.SipKey) -> std.SecureMap<str, u6
     out
 }
 
-/// Replaces [[UNNAMED_FILE]] with `notes`, synced beside it and renamed over it.
+/// Replaces [[UNNAMED_FILE]] with `notes`, whole.
 priv fn note_unnamed(held: bloodline.held.Writable, notes: [(str, u64)]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let text = std.bytes.Bytes.new()
     for (id, t) in notes { text.push_str("$id $t\n") }
-    let fresh = std.path.join(held.dir(), "$UNNAMED_FILE.new")
-    std.sys.Fs.write_durable(fresh, text.view_of(), std.os.SyncMode.Stable)?
-    held.replace_table(fresh, UNNAMED_FILE)?
+    held.write_whole(UNNAMED_FILE, text.view_of())?
 }
 
 /// Each record of the pack, in pack order, read from its header: open read them all whole.
