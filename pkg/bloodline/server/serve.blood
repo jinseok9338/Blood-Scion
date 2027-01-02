@@ -97,7 +97,7 @@ priv layer Open: http.HeadGate {
 /// sniffing or framing it. Every request it answers is counted for `GET /metrics`, which it serves
 /// itself, and written to the [[Audit]] log as one `request` line. While the [[Room]] is full, a
 /// request that does not continue an upload is answered [[busy]] before anything else looks at it.
-priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRoutes, Trails, Room, Identity, Audit, std.sys.Clock } {
+priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRoutes, Trails, Room, Bodies, Identity, Audit, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         b.add(http.Method.Get, "/metrics", METRICS_ROUTE, http.RoutePolicy { max_body: .Some(0) })?
@@ -111,7 +111,12 @@ priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs
             tally(counts, req, 503, start)
             return http.ExchangeHeadVerdict.Reply(busy())
         }
-        match http.HeadGate.check_head(req) {
+        let verdict = http.HeadGate.check_head(req)
+        if !(verdict is http.HeadVerdict.Reply(_)) && !Bodies.take(meta.request_id, meta.conn_id.raw(), body_bytes(req)) {
+            tally(counts, req, 503, start)
+            return http.ExchangeHeadVerdict.Reply(too_many_bytes())
+        }
+        match verdict {
             http.HeadVerdict.Proceed => http.ExchangeHeadVerdict.ProceedNoContinue,
             http.HeadVerdict.ContinueThenProceed => http.ExchangeHeadVerdict.Proceed,
             http.HeadVerdict.Reply(answer) => {
@@ -139,6 +144,7 @@ priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
         GitRoutes.forget(meta.request_id)
         Trails.forget(meta.request_id)
+        Bodies.give(meta.request_id)
     }
 
     fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
@@ -214,7 +220,7 @@ priv fn run(addr: u32, port: u16)
     let counts = std.sync.Shared.new_mutex(Counts.empty())
     defer std.sync.Shared.release_mutex(move counts)
     let files = open_file_limit()?
-    provide { Writes(counts), http.SseHub.None, Room.Descriptors(busy_at(files)) } {
+    provide { Writes(counts), http.SseHub.None, Room.Descriptors(busy_at(files)), Bodies.Bounded(HELD_BYTES) } {
         let pool = http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: WRITE_QUEUE, retry_after_secs: .Some(1) } })?
         defer pool.release()
         scope {
