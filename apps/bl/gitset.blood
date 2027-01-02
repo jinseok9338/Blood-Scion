@@ -58,7 +58,7 @@ pub fn imported_set(r: bloodline.git.Read, sha: str, parent: str, move changes: 
         parent: parent.clone(), author: git_author(a), message, time, changes, author_tz: zone_of(a.zone), committer,
         git: .Some(bloodline.GitOrigin { sha: sha.clone(), dropped, headers, raw_message: raw }), signed_time,
     }
-    set.check() catch { bloodline.Invalid { kind, paths } => fail NotImported { kind: .Unfit, commit: sha.clone(), detail: "${bloodline.Invalid { kind, paths: paths.clone() }.problem().why} ${std.text.join(paths, ", ")}".trim().clone() } }
+    set.check_new() catch { bloodline.Invalid { kind, paths } => fail NotImported { kind: .Unfit, commit: sha.clone(), detail: "${bloodline.Invalid { kind, paths: paths.clone() }.problem().why} ${std.text.join(paths, ", ")}".trim().clone() } }
     set
 }
 

@@ -186,7 +186,7 @@ priv fn wait_synced(r: Repo, end: u64) needs { std.sys.Fs } fails { std.sys.IoEr
 
 /// Stores a draft like [[Repo.commit]], its record naming `by` as who wrote it.
 pub fn Repo.commit_by(r: Repo, move c: Changeset, by: Option<Provenance>) -> str needs { std.sys.Fs, BlobStore, LogStore } fails { std.sys.IoError, Invalid, Missing, Broken } ensures { r => is_id(r) } {
-    c.check()?
+    c.check_new()?
     for ch in c.changes {
         if !ch.blob.is_empty() && !r.has_blob(ch.blob)? {
             fail Invalid { kind: .BlobNotUploaded, paths: [ch.path.clone()] }

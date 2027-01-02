@@ -83,7 +83,7 @@ pub fn amend(dir: str, message: str, author: str, time: u64) -> str
     if left.is_empty() { fail Refused { kind: .NothingToCommit, name: dir.clone() } }
     left.sort_by { a, b => a.path.cmp(b.path) }
     let set = bloodline.Changeset { parent: top.set.parent.clone(), author: author.clone(), message: message.clone(), time, changes: left }
-    set.check()?
+    set.check_new()?
     let id = s.restack(move set, move replaced, kept)
     s.files = [f.clone() for f in tree.values_view()]
     s.files.sort_by { a, b => a.path.cmp(b.path) }

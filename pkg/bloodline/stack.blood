@@ -12,7 +12,7 @@ pub fn Repo.commit_stack_by(r: Repo, move sets: Vec<Changeset>, by: Option<Prove
 {
     if sets.len() > BATCH_IDS { fail Invalid { kind: .TooManyIds } }
     for c in sets {
-        c.check()?
+        c.check_new()?
         for ch in c.changes {
             if !ch.blob.is_empty() && !r.has_blob(ch.blob)? { fail Invalid { kind: .BlobNotUploaded, paths: [ch.path.clone()] } }
         }
