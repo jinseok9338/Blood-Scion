@@ -81,6 +81,24 @@ test "an id table drops a copy a cut left, and is refused with another width or 
     }
 }
 
+test "an id table is blank only while no slot is used, even one written before its count" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        {
+            let ids = open_ids("/t")?
+            defer bloodline.table.IdTable.close(move ids)
+            assert ids.blank()?
+            put_kv(mut ids, 1, 2)?
+            assert !ids.blank()?
+        }
+        let b = std.sys.Fs.read("/t/ids")?
+        for i in 24..32 { b[i] = 0 }
+        std.sys.Fs.write("/t/ids", b)?
+        let torn = open_ids("/t")?
+        defer bloodline.table.IdTable.close(move torn)
+        assert torn.len() == 0 && !torn.blank()?
+    }
+}
+
 /// Puts seven keys, then twenty more, growing the table twice. After a cut the table opens and
 /// holds no value it was not given: a key it lost is put again from the log.
 priv layer TableSweep: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Random } {

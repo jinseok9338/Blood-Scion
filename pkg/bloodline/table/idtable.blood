@@ -82,6 +82,17 @@ priv fn renew(held: bloodline.held.Writable, name: str, width: u64) needs { std.
     held.replace_table(stale, name)?
 }
 
+/// Whether the table holds nothing, not even a slot a cut wrote before the count that names it:
+/// a new table's size, every slot unused, so it answers as a new one would. Reads the table only
+/// when it is a new table's size.
+pub fn IdTable.blank(t: IdTable) -> bool needs { std.sys.Fs } fails { std.sys.IoError } ensures { b => !b || t.len() == 0 } {
+    if t.len() > 0 || t.slots != ID_MIN_SLOTS { return false }
+    let size = slot_size(t.width)
+    let all = std.sys.Fs.read_exact_at(t.fd, ID_HEAD, t.slots * size)?
+    for i in 0..t.slots { if all[i * size] != 0 { return false } }
+    true
+}
+
 /// How many keys the table holds; while in bulk ([[IdTable.bulk]]), at most this many.
 pub fn IdTable.len(t: IdTable) -> u64 { t.count + t.pending.len() }
 
