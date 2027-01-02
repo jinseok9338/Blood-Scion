@@ -25,14 +25,13 @@ sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 
 began=$(date +%s)
 
 cd "$root"
-blood build bloodline_server.main --release -o "$tmp/bloodline-server" >/dev/null
-blood build bl.main --release -o "$tmp/bl" >/dev/null
+. scripts/lib/server.sh
+build_binaries "$root" "$tmp"
 
 serve() {
   "$tmp/bloodline-server" "$1" "$2" 2>>"$tmp/server.err" &
   pids="$pids $!"
-  for _ in $(seq 1 200); do curl -s -o /dev/null "http://127.0.0.1:$2/health" && return; sleep 0.05; done
-  cat "$tmp/server.err"; fail "the server on $1 did not start"
+  wait_health "http://127.0.0.1:$2/health" "$tmp/server.err" || fail "the server on $1 did not start"
 }
 
 land_forever() {
