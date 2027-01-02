@@ -26,6 +26,14 @@ pub shareable service Repos {
     fn user(name: str) -> Option<bloodline.User>
     fn org(name: str) -> Option<bloodline.Org>
     fn team(org: str, name: str) -> Option<bloodline.Team>
+    /// Token `id`, org `org`'s teams, a user's tokens and sign-ins, one sign-in, and what issuing under
+    /// `key` would write, read in place ([[bloodline.Repo.token]] and the rest).
+    fn token(id: str) -> Option<bloodline.Issued>
+    fn teams(org: str) -> Vec<bloodline.Team>
+    fn tokens_of(user: str) -> Vec<bloodline.Issued>
+    fn links_of(user: str) -> Vec<bloodline.Linked>
+    fn linked(issuer: str, subject: str) -> Option<bloodline.Linked>
+    fn issue_for(key: str, fresh: bloodline.Enrollment) -> bloodline.Enrollment
     /// Up to `limit` records of the directory's log from offset `from` on ([[bloodline.Repo.records_from]]).
     fn directory_records(from: u64, limit: u64) -> Vec<bloodline.Logged> fails { std.sys.IoError, bloodline.Broken, bloodline.BadCursor }
     /// What viewer `v` sees of the directory as reads see it, read in place, of the repositories
@@ -82,6 +90,12 @@ pub layer Repos.On(h: bloodline.hosts.Hosting, names: Vec<bloodline.RepoName>): 
     fn user(name: str) -> Option<bloodline.User> { people.user(name) }
     fn org(name: str) -> Option<bloodline.Org> { people.org(name) }
     fn team(org: str, name: str) -> Option<bloodline.Team> { people.team(org, name) }
+    fn token(id: str) -> Option<bloodline.Issued> { people.token(id) }
+    fn teams(org: str) -> Vec<bloodline.Team> { people.teams(org) }
+    fn tokens_of(user: str) -> Vec<bloodline.Issued> { people.tokens_of(user) }
+    fn links_of(user: str) -> Vec<bloodline.Linked> { people.links_of(user) }
+    fn linked(issuer: str, subject: str) -> Option<bloodline.Linked> { people.linked(issuer, subject) }
+    fn issue_for(key: str, fresh: bloodline.Enrollment) -> bloodline.Enrollment { people.issue_for(key, fresh) }
     fn directory_records(from: u64, limit: u64) -> Vec<bloodline.Logged> fails { std.sys.IoError, bloodline.Broken, bloodline.BadCursor } { people.records_from(from, std.num.max(limit, 1))? }
     fn repos_for(v: bloodline.Viewer) -> Vec<bloodline.RepoName> { people.repos_for(v, kept_names(kept)) }
     fn users_for(v: bloodline.Viewer) -> Vec<bloodline.User> { people.users_for(v) }

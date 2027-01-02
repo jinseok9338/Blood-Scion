@@ -58,6 +58,17 @@ pub fn Repo.token(r: Repo, id: str) -> Option<Issued> ensures { t => t is .None 
 /// Team `name` of org `org` as reads see the log, read in place.
 pub fn Repo.team(r: Repo, org: str, name: str) -> Option<Team> ensures { t => t is .None || t is .Some(v) && v.org == org && v.name == name } { r.state.with { mut s => s.index.seen().team(org, name) } }
 
+/// Org `org`'s teams, user `user`'s tokens and sign-ins, and the sign-in of `issuer` and `subject`,
+/// as reads see the log, read in place ([[Directory.teams]], [[Directory.tokens_of]],
+/// [[Directory.links_of]], [[Directory.linked]]).
+pub fn Repo.teams(r: Repo, org: str) -> Vec<Team> { r.state.with { mut s => s.index.seen().teams(org) } }
+pub fn Repo.tokens_of(r: Repo, user: str) -> Vec<Issued> { r.state.with { mut s => s.index.seen().tokens_of(user) } }
+pub fn Repo.links_of(r: Repo, user: str) -> Vec<Linked> { r.state.with { mut s => s.index.seen().links_of(user) } }
+pub fn Repo.linked(r: Repo, issuer: str, subject: str) -> Option<Linked> { r.state.with { mut s => s.index.seen().linked(issuer, subject) } }
+
+/// [[Directory.issue_for]] on the directory as reads see the log, read in place.
+pub fn Repo.issue_for(r: Repo, key: str, fresh: Enrollment) -> Enrollment { r.state.with { mut s => s.index.seen().issue_for(key, fresh) } }
+
 /// What viewer `v` sees of the directory as reads see the log, read in place: no copy of the
 /// directory ([[Directory.repos_for]], [[Directory.users_for]], [[Directory.user_for]],
 /// [[Directory.orgs_for]], [[Directory.org_for]], [[Directory.grants_for]]).

@@ -1,0 +1,29 @@
+namespace bloodline.server
+
+/// Measured at 120 over 1,000 more users, the key's earlier issue and the issued token read in
+/// place (229 with two copies of the directory).
+@budget(max_heap_allocs: 150)
+priv fn issue_in_budget(authorization: Option<str>) -> bloodline.IssuedToken needs { Repos, Identity, Audit, std.sys.Random, std.sys.Clock } fails { http.Answered } {
+    issue_answer("bo", bloodline.NewToken { days: 1, scopes: [bloodline.ScopeAsk { at: "acme", role: "read" }] }, authorization)?
+}
+
+/// Measured at 93 over 1,000 more users, the token read in place before and after (207 with two copies).
+@budget(max_heap_allocs: 117)
+priv fn withdraw_in_budget(id: str, authorization: Option<str>) -> bloodline.Issued needs { Repos, Identity, Audit } fails { http.Answered } {
+    withdraw_answer("bo", id, "done", authorization)?
+}
+
+test "a user issues and withdraws a token of its own without copying a directory of 1,000 more users" {
+    let t = Tokens.parse(token_line("bl_root", "root", 9_999_999_999))?
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, Audit.Mem } {
+        let (lock, found) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), found), Roles.Kept, Identity.FromTokens(t) } {
+            permit_world()?
+            for i in 0..1000u64 { Repos.enroll(.User { name: "x$i", display: "" }, .None, "", bloodline.permit.operator("test"))? }
+            let got = issue_in_budget(.Some("Bearer bl_bo"))?
+            assert got.issued.user == "bo" && Repos.token(got.issued.id) == .Some(got.issued.clone())
+            assert withdraw_in_budget(got.issued.id, .Some("Bearer bl_bo"))?.withdrawn is .Some(w) && w.why == "done"
+        }
+    }
+}
