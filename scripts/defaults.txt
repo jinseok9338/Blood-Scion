@@ -1,0 +1,56 @@
+# Failures turned into values outside defer, kept on purpose. scripts/check-contracts.sh fails on any
+# other one, and on a line here whose place is gone. Columns, tab-separated: file, ?? or try, the place
+# with spaces removed (as the script prints it), why the value is right. One line covers every
+# identical place in its file.
+apps/bl/clone.blood	??	std.path.parent(path)??dir	a path with no parent lies in the working copy's top, so its folder is dir
+apps/bl/clone.blood	try	trystd.bytes.to_str(bytes)	a symlink target that is not UTF-8 is written as a regular file, as git does without core.symlinks (the shortcut above it)
+apps/bl/repo.blood	??	server.strip_suffix("/")??server	a server address without a trailing slash is used as given
+apps/bl/run.blood	??	std.bytes.to_str(std.sys.Fs.read(id_token_file)?)??""	an id token file that is not UTF-8 is sent empty and the server refuses the login with its own reason
+apps/bl/show.blood	??	std.json.decode_bytes<bloodline.Problem>(body)??bloodline.Problem	a body that is not a Problem is reported as the bare status
+apps/bl/status.blood	??	pending.pop()??""	the loop runs only while pending is not empty, so pop always has an item
+apps/bl/tokens.blood	??	std.bytes.to_str(r.body)??""	a body that is not UTF-8 is shown empty in the refusal, or fails the JSON decode it feeds
+apps/bloodline-server/main.blood	??	std.num.parse_u64(args[1])??0	a port argument that is not a number is 0, refused with the usage line on the next line
+pkg/bloodline/blob_table.blood	??	(blob_entry(t,h.base)?)??PackEntry	audit M2 (suspected): a delta whose base is not indexed yet counts as depth 0 while the pack is scanned; the read path still refuses a missing base
+pkg/bloodline/git/tree.blood	try	trystd.bytes.Bytes.from_vec(body[sp+1..nul].to_vec()).to_str()	a tree entry name that is not UTF-8 is kept as escaped path text (path_text on the next line)
+pkg/bloodline/held/format.blood	??	text.trim().strip_prefix(FORMAT_PREFIX)??""	a format line without the prefix or number is format 0, which check_format refuses as Unsupported
+pkg/bloodline/held/format.blood	??	std.num.parse_u64(n)??0	a format line without the prefix or number is format 0, which check_format refuses as Unsupported
+pkg/bloodline/held/held.blood	??	std.bytes.to_str(std.sys.Fs.read(path)?)??""	a format file that is not UTF-8 parses as format 0 and is refused as Unsupported
+pkg/bloodline/kept/kept.blood	??	std.path.parent(dir)??dir	a kept folder with no parent is synced itself
+pkg/bloodline/mirror/export.blood	try	trystd.bytes.Bytes.from_vec(line[0..std.num.min(line.len(),40)].to_vec()).to_str()	a main file that is not UTF-8 is empty text, refused as NotExported by the sha check after it
+pkg/bloodline/mirror/reuse.blood	try	trystd.bytes.Bytes.from_vec(line[0..std.num.min(line.len(),40)].to_vec()).to_str()	a ref file that is not UTF-8 is empty text, which fails the sha check after it, so reuse starts at first
+pkg/bloodline/names/names.blood	??	x.pointers.remove(name)??[]	a pointer with no moves yet starts an empty list
+pkg/bloodline/node.blood	try	trykey.to_str()	a key that is not UTF-8 makes this read answer .None (s? on the next line)
+pkg/bloodline/pack_format.blood	??	std.bytes.to_str(head[4..68])??""	an id that is not UTF-8 is empty, which is_id refuses, so the header reads as none
+pkg/bloodline/pack_format.blood	??	std.bytes.to_str(head[69..133])??""	an id that is not UTF-8 is empty, which is_id refuses, so the header reads as none
+pkg/bloodline/pack.blood	try	trystd.compress.zstd.decompress_with_dict(stored,std.compress.zstd.Dict.raw_content(dict_of(base)),MAX_BLOB)	a blob that does not decompress is .None, the same as one whose id does not match: the stored copy is at fault (unpack_blob)
+pkg/bloodline/pack.blood	try	trystd.compress.zstd.decompress_with_dict(stored,std.compress.zstd.Dict.raw_content(base),MAX_BLOB)	a blob that does not decompress is .None, the same as one whose id does not match: the stored copy is at fault (unpack_blob)
+pkg/bloodline/pack.blood	try	trystd.compress.zstd.decompress(stored,MAX_BLOB)	a blob that does not decompress is .None, the same as one whose id does not match: the stored copy is at fault (unpack_blob)
+pkg/bloodline/pglog.blood	??	std.bytes.to_str(cell??[])??""	a format row that is missing or not UTF-8 parses as format 0, refused as Unsupported on the line after
+pkg/bloodline/repack.blood	??	newer.remove(path)??[]	a path with no newer blobs keeps an empty list
+pkg/bloodline/root.blood	??	std.bytes.to_str(std.sys.Fs.read(path)?)??""	a store key file that is not UTF-8 is the empty key, the first repository's own
+pkg/bloodline/root.blood	??	std.path.parent(mark)??h.root(	a tombstone or repository path always has a parent; the root is a safe folder to sync otherwise
+pkg/bloodline/root.blood	??	std.path.parent(first)??root	a tombstone or repository path always has a parent; the root is a safe folder to sync otherwise
+pkg/bloodline/s3.blood	??	res.headers.get("etag")??""	S3 always answers an etag for a part; an empty one makes CompleteMultipartUpload fail with S3's own error
+pkg/bloodline/s3.blood	??	std.bytes.to_str(xml)??return	an S3 body that is not UTF-8, or lacks the tag, has no such element
+pkg/bloodline/s3.blood	try	trystd.text.find(text,open)	an S3 body that is not UTF-8, or lacks the tag, has no such element
+pkg/bloodline/s3.blood	try	trystd.text.find(text[from..text.len()],"</$tag>")	an S3 body that is not UTF-8, or lacks the tag, has no such element
+pkg/bloodline/s3.blood	??	c.endpoint.strip_prefix("https://")??c.endpoint.strip_prefix("http://"	an endpoint without a scheme is a host as given
+pkg/bloodline/s3.blood	??	c.endpoint.strip_prefix("https://")??c.endpoint.strip_prefix("http://")??c.endpoint.clone(	an endpoint without a scheme is a host as given
+pkg/bloodline/server/auth.blood	??	pattern.strip_prefix(REPO_PREFIX)??pattern	a route outside a repository keeps its pattern
+pkg/bloodline/server/bodies.blood	try	trystd.num.parse_u64(n.trim())	a content-length that is not a number counts as a chunked body, held to CHUNKED_HOLD
+pkg/bloodline/server/credentials.blood	??	std.bytes.to_str(raw[0..n])??""	basic credentials that are not UTF-8 are no credentials, answered 401
+pkg/bloodline/server/git_http.blood	??	std.bytes.to_str(q)??""	a query or content-encoding that is absent or not UTF-8 is none: a plain upload-pack request
+pkg/bloodline/server/git_http.blood	??	req.header("content-encoding")??""	a query or content-encoding that is absent or not UTF-8 is none: a plain upload-pack request
+pkg/bloodline/server/git_many.blood	try	trybloodline.RepoName.of(req.param(0)??"",req.param(1)??"")	a path that is not a repository name is answered 404 (no_repo); no content-encoding is a plain body
+pkg/bloodline/server/git_many.blood	??	req.header("content-encoding")??""	a path that is not a repository name is answered 404 (no_repo); no content-encoding is a plain body
+pkg/bloodline/server/idtoken.blood	??	b64u(key.e)??[]	a key part that is not base64url is empty, so the signature check fails and the token is refused
+pkg/bloodline/server/idtoken.blood	??	b64u(key.n)??[]	a key part that is not base64url is empty, so the signature check fails and the token is refused
+pkg/bloodline/server/idtoken.blood	??	b64u(key.x)??[]	a key part that is not base64url is empty, so the signature check fails and the token is refused
+pkg/bloodline/server/idtoken.blood	??	b64u(key.y)??[]	a key part that is not base64url is empty, so the signature check fails and the token is refused
+pkg/bloodline/server/oidc.blood	??	v.strip_suffix("/")??v).clone(	an issuer without a trailing slash is used as given
+pkg/bloodline/server/repos.blood	try	tryv.remove(at){.Ok(k)=>.Some(k),.Err(std.NotFound{..})=>.None}	kept_at found the index, so remove cannot miss; a miss is no kept repository
+pkg/bloodline/server/serve.blood	??	who:Identity.of(req.header("authorization"))??""	the audit event of a request with no usable token names no one
+pkg/bloodline/server/serve.blood	??	Identity.of(req.header("authorization"))??""	a request with no known user is held under "", so it shares one share with other such requests and none with a user
+pkg/bloodline/server/store_config.blood	??	url.strip_prefix("http://")??""	a URL that is not http:// has no plain host: it is sealed only if it is https://
+pkg/bloodline/zip/lane.blood	try	tryfeed.recv()	a closed feed ends the lane; a base that does not decode is answered Back.Bad with its id (the match names Damaged)
+pkg/bloodline/zip/lane.blood	try	trybloodline.decode(base){	a closed feed ends the lane; a base that does not decode is answered Back.Bad with its id (the match names Damaged)

@@ -1,0 +1,6 @@
+namespace bloodline
+
+pub fn zz_option_try() -> u64 needs { std.sys.Fs } {
+    let x: Option<Vec<u8>> = try std.sys.Fs.read("/x")
+    if x is .Some(b) { b.len() } else { 0 }
+}

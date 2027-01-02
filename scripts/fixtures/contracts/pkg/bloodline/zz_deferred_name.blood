@@ -1,0 +1,5 @@
+namespace bloodline
+
+pub fn zz_deferred_name() needs { std.sys.Fs } {
+    let _deferred = std.sys.Fs.remove("/x") ?? ()
+}

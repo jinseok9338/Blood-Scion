@@ -24,7 +24,7 @@
 - `catch` 는 타입을 이름으로 받고, 나머지는 `_ => ?` 로 넘긴다. 실패를 삼키는 `_ => 기본값` 은 테스트 밖에서 쓰지 않는다.
 - HTTP 경계(`Api.Live`)에서 실패마다 응답을 한 번 만든다. 연산의 `fails` 를 `http.Answered` 로 좁혀 두어, 변환을 빠뜨리면 컴파일이 안 된다.
 - `IoError` 는 디스크·네트워크 오류일 때만 쓴다. "없음"·"망가짐"·"엔트로피 없음" 같은 경우를 `IoError { path: "설명 문장" }` 으로 만들지 않는다. 받은 실패 타입(`std.os.Errno` 등)을 그대로 넘기거나 새 타입을 만든다.
-- `?? ()`·`let _ = try` 로 실패를 버리는 것은 `defer`·`errdefer` 정리에서만 한다. 일어날 수 없는 실패는 `ensures` 로 그렇다고 적는다(`serve.blood` `set_fixed`, `pack.blood` `finish`).
+- `?? ()`·`let _ = try` 로 실패를 버리는 것은 `defer`·`errdefer` 정리에서만 한다. 실패를 값으로 바꾸는 `?? <값>`·`try <식>` 은 왼쪽이 실패할 수 없을 때(컴파일러가 아는 그 이름의 함수가 모두 `fails` 없음)나 `scripts/defaults.txt` 에 그 자리와 이유가 적혀 있을 때만 쓴다. 일어날 수 없는 실패는 `ensures` 로 그렇다고 적는다(`serve.blood` `set_fixed`, `pack.blood` `finish`).
 - 디스크·네트워크·시계·환경은 `needs` 로 드러낸다. 판정 로직(`index.blood`)은 `needs` 없는 순수 함수로 둔다. 구현이 하나면 service 를 새로 만들지 않는다.
 - 테스트는 `provide` 로 갈아 끼운다: `std.sys.MemFs`, 전원 차단은 `std.sim.SimDisk` + `std.sys.SimFs`, HTTP 는 `http.Call.Loopback`.
 - 여닫는 자원은 `linear`(`Repo`), 정리는 `defer`·`errdefer`.
@@ -89,7 +89,7 @@ blood test
 ./scripts/check-size.sh
 ```
 
-다섯 다 통과해야 한다. CI 는 여기에 `./scripts/check-resources.sh` 를 더 돌린다: 정해진 이력 1,000 커밋을 `scn` 으로 land 하고, pack·log·파생 트리(`derived.pack`·`derived.roots`) 크기(2%), 그동안 서버 최대 메모리(`peak_kb`, 20%), 재시작한 서버가 빈 저장소보다 더 쓰는 메모리(`index_kb`, 15%)가 `scripts/resources.txt` 보다 그 이상 늘면 실패한다. 메모리는 리눅스(`/proc`)에서만 잰다. 메모리 값은 기계마다 다르다(같은 커밋이 x86 에뮬레이션 컨테이너에서 34% 더 높게 나왔다). 그래서 기준은 CI 러너가 찍은 값으로 쓴다. 늘어나는 것이 의도한 변경이면 PR 본문에 이유를 쓰고, 그 PR 의 CI 로그에 찍힌 값으로 `scripts/resources.txt` 를 고친다. 줄었으면 같은 방법으로 기준을 낮춘다. `./scripts/check-restore.sh` 도 돌린다: 서버가 land 하는 동안 README 의 백업 순서(`format`, `log`, `blobs.pack`)로 저장소를 복사해 두 번째 서버로 띄우고, 같은 main 과 파일이 나오지 않으면 실패한다. 반대 순서로 복사한 것을 잡아내지 못해도 실패한다. `check-contracts.sh` 는 `blood lint` 를 돌리고 advice(`unused_fails` 등)도 실패로 친 뒤, 위 규칙 중 grep 으로 잡히는 것(`?? ()`, 버려진 `try`, 값으로 삼키는 `catch { _ => .. }`, `IoError.path` 의 문장, 토큰 이름 비교)을 막는다. grep 이 못 잡는 것은 리뷰와 테스트가 지킨다. `test-services.sh` 는 `blood test` 의 저장소 시험이 쓰는 SeaweedFS(`127.0.0.1:19000`)와 PostgreSQL(`127.0.0.1:15432`)을 Docker 로 띄운다. `blood test` 는 테스트가 닿지 않는 코드(예: `main`)를 건너뛸 수 있어서 `blood check` 가 따로 필요하다.
+다섯 다 통과해야 한다. CI 는 여기에 `./scripts/check-resources.sh` 를 더 돌린다: 정해진 이력 1,000 커밋을 `scn` 으로 land 하고, pack·log·파생 트리(`derived.pack`·`derived.roots`) 크기(2%), 그동안 서버 최대 메모리(`peak_kb`, 20%), 재시작한 서버가 빈 저장소보다 더 쓰는 메모리(`index_kb`, 15%)가 `scripts/resources.txt` 보다 그 이상 늘면 실패한다. 메모리는 리눅스(`/proc`)에서만 잰다. 메모리 값은 기계마다 다르다(같은 커밋이 x86 에뮬레이션 컨테이너에서 34% 더 높게 나왔다). 그래서 기준은 CI 러너가 찍은 값으로 쓴다. 늘어나는 것이 의도한 변경이면 PR 본문에 이유를 쓰고, 그 PR 의 CI 로그에 찍힌 값으로 `scripts/resources.txt` 를 고친다. 줄었으면 같은 방법으로 기준을 낮춘다. `./scripts/check-restore.sh` 도 돌린다: 서버가 land 하는 동안 README 의 백업 순서(`format`, `log`, `blobs.pack`)로 저장소를 복사해 두 번째 서버로 띄우고, 같은 main 과 파일이 나오지 않으면 실패한다. 반대 순서로 복사한 것을 잡아내지 못해도 실패한다. `check-contracts.sh` 는 `blood lint` 를 돌리고 advice(`unused_fails` 등)도 실패로 친 뒤, 위 규칙 중 글로 잡히는 것(`?? ()`, 버려진 `try`, 값으로 삼키는 `catch { _ => .. }`, `IoError.path` 의 문장, 토큰 이름 비교, `scripts/defaults.txt` 에 없는 `?? <값>`·`try <식>`)을 막는다. `??` 로 시작하는 줄과 `catch {` 다음 줄은 앞 줄에 붙여 읽고, 예외는 `defer`·`errdefer` 문 안뿐이다. 빠져나갔던 예(`scripts/fixtures/contracts/`)가 모두 잡히는지도 매번 본다. 글로 못 잡는 것은 리뷰와 테스트가 지킨다. `test-services.sh` 는 `blood test` 의 저장소 시험이 쓰는 SeaweedFS(`127.0.0.1:19000`)와 PostgreSQL(`127.0.0.1:15432`)을 Docker 로 띄운다. `blood test` 는 테스트가 닿지 않는 코드(예: `main`)를 건너뛸 수 있어서 `blood check` 가 따로 필요하다.
 
 ## PR
 

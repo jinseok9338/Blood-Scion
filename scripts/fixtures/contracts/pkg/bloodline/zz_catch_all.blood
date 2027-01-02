@@ -1,0 +1,7 @@
+namespace bloodline
+
+pub fn zz_catch_all() -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists("/x")? } catch {
+        _ => false
+    }
+}
