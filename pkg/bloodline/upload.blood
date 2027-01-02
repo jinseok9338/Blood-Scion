@@ -9,13 +9,13 @@ pub const UPLOAD_PART: u64 = 8_388_608
 pub const MAX_UPLOADS: u64 = 64
 
 /// Whether `s` is an upload id: 32 lowercase hex digits.
-pub fn is_upload_id(s: str) -> bool {
-    if s.len() != 32 { return false }
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
-    }
-    true
+pub fn is_upload_id(s: str) -> bool { s.len() == 32 && is_lower_hex(s) }
+
+/// `n` random bytes in lowercase hex: an upload id, or the tail of a repository's store key.
+pub fn random_hex(n: u64) -> str needs { std.sys.Random } fails { std.os.Errno } ensures { r => r.len() == 2 * n && is_lower_hex(r) } {
+    let out = ""
+    std.enc.push_hex(mut out, std.sys.Random.bytes(n)?, n)
+    out
 }
 
 priv fn Repo.upload_path(r: Repo, id: str) -> str requires is_upload_id(id) { "${r.dir}/uploads/$id" }
@@ -23,9 +23,7 @@ priv fn Repo.upload_path(r: Repo, id: str) -> str requires is_upload_id(id) { "$
 /// Opens an empty upload and returns its id, unguessable so only the client that opened it can add to it.
 pub fn Repo.start_upload(r: Repo) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, Invalid } ensures { id => is_upload_id(id) } {
     if std.sys.Fs.list(std.path.join(r.dir, "uploads"))?.len() >= MAX_UPLOADS { fail Invalid { kind: .TooManyUploads } }
-    let raw = std.sys.Random.bytes(16)?
-    let id = ""
-    std.enc.push_hex(mut id, raw, 16)
+    let id = random_hex(16)?
     let f = std.sys.Fs.open(r.upload_path(id), std.sys.OpenHow.CreateNew)?
     std.sys.Fs.close_quiet(move f)
     id
