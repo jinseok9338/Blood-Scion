@@ -6,7 +6,7 @@ pub fn run(cmd: Command)
     fails {
         NotImported,
         http.ClientError, std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad, Refused, bloodline.Invalid,
-        bloodline.Broken, bloodline.Damaged, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NotExported, http.RouteConflict, http.WorkerLimitExceeded, bloodline.server.BadConfig, bloodline.server.BadTokens, bloodline.server.Insecure,
+        bloodline.Broken, bloodline.Damaged, bloodline.AlreadyOpen, bloodline.Unsupported, bloodline.NotExported, http.RouteConflict, http.WorkerLimitExceeded, bloodline.server.BadConfig, bloodline.server.BadTokens, bloodline.server.Insecure, bloodline.server.TooFewFiles,
     }
 {
     match cmd {

@@ -271,6 +271,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         bloodline.NotExported { sha } => { std.sys.Stdio.eprintln("bl: the export's refs/heads/main ($sha) is no commit of this repository"); 1 },
         bloodline.server.BadTokens { line } => { std.sys.Stdio.eprintln("bl: BLOODLINE_TOKENS_FILE line $line is not `<sha256 hex> operator <name> <expires, unix seconds>`"); 1 },
         bloodline.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("bl: $setting $why"); 1 },
+        bloodline.server.TooFewFiles { repos, need, limit } => { std.sys.Stdio.eprintln("bl: ${bloodline.server.TooFewFiles { repos, need, limit }.why()}"); 1 },
         bloodline.server.BadConfig { missing } => { std.sys.Stdio.eprintln("bl: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
         http.WorkerLimitExceeded { requested, limit } => { std.sys.Stdio.eprintln("bl: $requested worker threads asked, this machine allows $limit"); 1 },
         http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }

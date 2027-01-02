@@ -102,7 +102,7 @@ test "a served login, answered by the worker pool like every worker route, trade
                         let op = bloodline.permit.operator("root")
                         for e in [bloodline.Enrollment.User { name: "ada", display: "" }, .Grant { to: .User { name: "ada" }, org: "default", repo: "", role: .Land }, .Link { user: "ada", issuer: "https://issuer.test", subject: "s-1" }] { Repos.enroll(e, .None, "", op)? }
                         scope {
-                            let server = fork { try { open_to("/s", port, .Some(AccessConfig { tokens: t.clone(), rate: 1000 }))?; true } catch {
+                            let server = fork { try { open_to("/s", port, WANT_FILES, .Some(AccessConfig { tokens: t.clone(), rate: 1000 }))?; true } catch {
                                 std.sys.IoError { .. } | http.WorkerLimitExceeded { .. } | http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. }
                                     | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => false,
                             } }

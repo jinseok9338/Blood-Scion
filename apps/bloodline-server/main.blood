@@ -26,6 +26,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.os.Errno, h
         bloodline.Unsupported { found, supported } => { std.sys.Stdio.eprintln("bloodline: ${bloodline.Unsupported { found, supported }.why()}"); 1 },
         bloodline.server.BadTokens { line } => { std.sys.Stdio.eprintln("bloodline: BLOODLINE_TOKENS_FILE line $line is not `<sha256 hex> operator <name> <expires, unix seconds>`"); 1 },
         bloodline.server.Insecure { setting, why } => { std.sys.Stdio.eprintln("bloodline: $setting $why"); 1 },
+        bloodline.server.TooFewFiles { repos, need, limit } => { std.sys.Stdio.eprintln("bloodline: ${bloodline.server.TooFewFiles { repos, need, limit }.why()}"); 1 },
         bloodline.server.BadConfig { missing } => { std.sys.Stdio.eprintln("bloodline: the configuration needs ${std.text.join(missing, ", ")}"); 1 },
         http.WorkerLimitExceeded { requested, limit } => { std.sys.Stdio.eprintln("bloodline: $requested worker threads asked, this machine allows $limit"); 1 },
         std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("bloodline: $path: $kind"); 1 },

@@ -22,6 +22,30 @@ pub extern service Rlimit {
     fn set(resource: i32, l: FileLimits) -> i32 fails { std.os.Errno } = "setrlimit"
 }
 
+/// A root holds more repositories than the open-file limit in effect can keep open: `repos`
+/// repositories, the directory included, need about `need` descriptors and the limit is `limit`.
+@derive(Copy)
+pub struct TooFewFiles {
+    pub repos: u64
+    pub need: u64
+    pub limit: u64
+}
+
+/// What to tell the operator of a server refused at start for [[TooFewFiles]].
+pub fn TooFewFiles.why(f: TooFewFiles) -> str {
+    "${f.repos} repositories need about ${f.need} open files, and the open-file limit is ${f.limit}: raise the limit (ulimit -n, ulimit -Hn, LimitNOFILE=) and start the server again"
+}
+
+/// Descriptors `repos` open repositories need with [[SPARE_FDS]] left: [[REPO_FILES]] each.
+pub fn files_for(repos: u64) -> u64 { repos * REPO_FILES + SPARE_FDS }
+
+/// Refuses a start whose `repos` repositories, the directory included, would not fit in the
+/// open-file limit `files`, so the server says why instead of failing part-way through opening them.
+pub fn fits_files(repos: u64, files: u64) fails { TooFewFiles } {
+    let need = files_for(repos)
+    if need > files { fail TooFewFiles { repos, need, limit: files } }
+}
+
 /// `RLIMIT_NOFILE`: 7 on Linux, 8 on macOS and the BSDs.
 priv fn nofile() -> i32 { if std.os.linux() { 7 } else { 8 } }
 

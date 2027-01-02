@@ -39,7 +39,7 @@ pub service Room {
     /// Whether a request on connection `conn` (its [[http.ConnId.raw]]) is turned away.
     fn full(conn: u64) -> bool
     /// Whether another repository's files fit with [[CONN_ROOM]] connections left before requests
-    /// are turned away.
+    /// are turned away ([[room_below]]).
     fn takes_repo() -> bool
 }
 
@@ -51,10 +51,10 @@ pub const REPO_FILES: u64 = 16
 /// below [[busy_at]] is refused, so repositories never take the descriptors requests need.
 pub const CONN_ROOM: u64 = 64
 
-/// Whether a repository's files fit when the lowest free descriptor number is `lowest` and
-/// requests are turned away from `busy_at` on, leaving [[CONN_ROOM]] connections.
-pub fn fits_repo(lowest: u64, busy_at: u64) -> bool {
-    busy_at >= REPO_FILES + CONN_ROOM && lowest <= busy_at - REPO_FILES - CONN_ROOM
+/// Whether a repository's files fit when `open` descriptors are open and requests are turned away
+/// from `busy_at` on, leaving [[CONN_ROOM]] connections.
+pub fn fits_repo(open: u64, busy_at: u64) -> bool {
+    busy_at >= REPO_FILES + CONN_ROOM && open <= busy_at - REPO_FILES - CONN_ROOM
 }
 
 /// The answer to `POST /repos` when the server's open-file limit leaves no room for another repository.
@@ -88,7 +88,7 @@ pub layer Room.Descriptors(busy_at: u64): Room needs { std.sys.Net, std.sys.Cloc
             s.full
         }
     }
-    fn takes_repo() -> bool { fits_repo(lowest_free(), busy_at) }
+    fn takes_repo() -> bool { busy_at >= REPO_FILES + CONN_ROOM && room_below(REPO_FILES + CONN_ROOM, busy_at) }
 }
 
 /// The connection last seen in each reactor slot, and the last look at the descriptors.
@@ -119,6 +119,21 @@ pub fn lowest_free() -> u64 needs { std.sys.Net } {
     let s = std.sys.Net.socket(.V4, .Stream) catch { std.sys.IoError { .. } => return std.u64.MAX }
     defer { std.sys.Net.close(move s) ?? () }
     s.borrow().raw_fd().to_u64()
+}
+
+/// Whether `n` more descriptors would all be numbered below `at`: opens up to `n` sockets, stopping
+/// at one refused or numbered `at` or more, and closes them. The kernel gives the lowest free
+/// numbers, so free ones between open descriptors count and open ones below `at` do not.
+pub fn room_below(n: u64, at: u64) -> bool needs { std.sys.Net } {
+    let held: Vec<std.os.Fd> = []
+    defer { for s in move held { std.sys.Net.close(move s) ?? () } }
+    for _ in 0..n {
+        let s = std.sys.Net.socket(.V4, .Stream) catch { std.sys.IoError { .. } => return false }
+        let below = s.borrow().raw_fd().to_u64() < at
+        held.push(move s)
+        if !below { return false }
+    }
+    true
 }
 
 test "a connection limit leaves room for the repository's files" {

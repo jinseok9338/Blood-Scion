@@ -17,7 +17,7 @@ pub fn torn_notice(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 /// open-file limit ([[raise_file_limit]]), so that many repositories leave room for connections.
 pub fn serve(dir: str, port: u16, store: Option<bloodline.S3Config>, log: Option<PgConfig>, access: Option<AccessConfig>)
     needs { Rlimit, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, http.Client }
-    fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
+    fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded, TooFewFiles }
 {
     let files = raise_file_limit()?
     if access is .Some(a) && a.oidc is .Some(c) {
@@ -30,7 +30,7 @@ pub fn serve(dir: str, port: u16, store: Option<bloodline.S3Config>, log: Option
 
 priv fn stored(dir: str, port: u16, files: u64, store: Option<bloodline.S3Config>, log: Option<PgConfig>, access: Option<AccessConfig>)
     needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, http.Client, SignIns }
-    fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
+    fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded, TooFewFiles }
 {
     if store is .Some(c) {
         std.sys.Stdio.eprintln("blobs: kept in ${c.endpoint}/${c.bucket} and on the local disk")
@@ -43,7 +43,7 @@ priv fn stored(dir: str, port: u16, files: u64, store: Option<bloodline.S3Config
 
 priv fn with_log(dir: str, port: u16, files: u64, log: Option<PgConfig>, access: Option<AccessConfig>)
     needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.TlsRoots, std.sys.Signals, std.tasks.Tasks, bloodline.BlobStores, SignIns }
-    fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
+    fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded, TooFewFiles }
 {
     if log is .Some(p) {
         std.sys.Stdio.eprintln("log: kept in PostgreSQL as `${p.repo}` for default/main, `${p.repo}/<org>/<repo>/...` for the others, and on the local disk")
@@ -57,10 +57,11 @@ priv fn with_log(dir: str, port: u16, files: u64, log: Option<PgConfig>, access:
 /// Opens the root `dir`, holding it while it serves all its repositories.
 priv fn listen(dir: str, port: u16, files: u64, access: Option<AccessConfig>)
     needs { std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, bloodline.BlobStores, bloodline.LogStores, SignIns }
-    fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded }
+    fails { std.sys.IoError, std.os.Errno, bloodline.Broken, bloodline.AlreadyOpen, bloodline.Unsupported, http.RouteConflict, http.WorkerLimitExceeded, TooFewFiles }
 {
     let (lock, names) = bloodline.open_root(dir)?
     defer bloodline.hosts.RootLock.release(move lock)
+    fits_files(names.len() + 1, files)?
     std.sys.Stdio.eprintln("repositories: ${names.len()}, under /r/{org}/{repo}")
     for n in names {
         let notice = torn_notice(bloodline.repo_dir(dir, n))?
@@ -98,7 +99,8 @@ priv layer Open: http.HeadGate {
 /// every answer, refusals included, carries headers that keep caches and browsers from storing,
 /// sniffing or framing it. Every request it answers is counted for `GET /metrics`, which it serves
 /// itself, and written to the [[Audit]] log as one `request` line. While the [[Room]] is full, a
-/// request that does not continue an upload is answered [[busy]] before anything else looks at it.
+/// request that does not continue an upload is answered [[busy]] before anything else looks at it,
+/// and an allowed `POST /repos` is answered [[no_room]] when another repository's files do not fit.
 priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs { http.App, http.HeadGate, GitRoutes, Trails, Room, Bodies, Identity, Audit, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
@@ -113,11 +115,11 @@ priv layer Hardened(counts: std.sync.Shared<Mutex<Counts>>): http.Exchange needs
             tally(counts, req, 503, start)
             return http.ExchangeHeadVerdict.Reply(busy())
         }
-        if req.method() == .Post && req.route_pattern() == .Some("/repos") && !Room.takes_repo() {
+        let verdict = http.HeadGate.check_head(req)
+        if !(verdict is http.HeadVerdict.Reply(_)) && req.method() == .Post && req.route_pattern() == .Some("/repos") && !Room.takes_repo() {
             tally(counts, req, 507, start)
             return http.ExchangeHeadVerdict.Reply(no_room())
         }
-        let verdict = http.HeadGate.check_head(req)
         if !(verdict is http.HeadVerdict.Reply(_)) && !Bodies.take(meta.request_id, meta.conn_id.raw(), body_bytes(req)) {
             tally(counts, req, 503, start)
             return http.ExchangeHeadVerdict.Reply(too_many_bytes())

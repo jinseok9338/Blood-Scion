@@ -57,3 +57,55 @@ test "a server whose open-file limit leaves no room for another repository answe
         }
     }
 }
+
+test "making a repository without a token is answered 401 before the open-file room is looked at, and with a token 507" {
+    let admin = "bl_admin-token"
+    let t = Tokens.parse("${token_line(admin, "root", 2000)}\n")?
+    let counts = std.sync.Shared.new_mutex(Counts.empty())
+    defer std.sync.Shared.release_mutex(move counts)
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, Audit.Mem, std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.FromTokens(t), Roles.Given([]) } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, Bare, SignIns.None, Login, GitRoutes.Of, Trails.Of, Exporter.Every, Gate(t, 1000), NoRepoRoom, Bodies.Bounded(HELD_BYTES), Hardened(counts) } {
+            assert made(1).status == 401
+            let body = std.json.encode(bloodline.RepoName { org: "acme", name: "r1" })
+            let signed = http.call_exchange(http.TestReq.post("/repos").header("authorization", "Bearer $admin").header("content-type", "application/json").body_bytes(std.bytes.of_str(body)))
+            assert signed.status == 507
+            assert Repos.names().len() == 1
+        }
+    }
+}
+
+test "a start is refused when its repositories would not fit in the open-file limit" {
+    let cases: [(u64, u64, bool); 5] = [(1, 80, true), (1, 79, false), (12, 256, true), (13, 256, false), (32, 300, false)]
+    for (repos, files, fits) in cases {
+        let ok = try { fits_files(repos, files)?; true } catch { TooFewFiles { repos: r, need, limit } => { assert r == repos && need == files_for(repos) && limit == files; false } }
+        assert ok == fits
+    }
+}
+
+test "a repository is refused when open descriptors fill the numbers below the busy threshold, and taken when free ones between them leave room" {
+    provide { std.sys.Host } { assert holes_and_room()? == (false, true) }
+}
+
+priv fn holes_and_room() -> (bool, bool) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let one = sockets(1)?
+    let low = sockets(149) catch { std.sys.IoError { path, kind } => { shut(move one); fail std.sys.IoError { path, kind } } }
+    let high = sockets(50) catch { std.sys.IoError { path, kind } => { shut(move one); shut(move low); fail std.sys.IoError { path, kind } } }
+    shut(move one)
+    let at = lowest_free() + REPO_FILES + CONN_ROOM + 40
+    let dense = provide { Room.Descriptors(at) } { Room.takes_repo() }
+    shut(move low)
+    let holes = provide { Room.Descriptors(at) } { Room.takes_repo() }
+    shut(move high)
+    (dense, holes)
+}
+
+priv fn sockets(n: u64) -> Vec<std.os.Fd> needs { std.sys.Net } fails { std.sys.IoError } {
+    let out: Vec<std.os.Fd> = []
+    errdefer shut(move out)
+    for _ in 0..n { out.push(std.sys.Net.socket(.V4, .Stream)?) }
+    out
+}
+
+priv fn shut(move fds: Vec<std.os.Fd>) needs { std.sys.Net } { for s in move fds { std.sys.Net.close(move s) ?? () } }
