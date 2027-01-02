@@ -9,7 +9,7 @@ test "git reads each repository of a server under its own prefix, and a reposito
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, bloodline.BlobStore.Mem, bloodline.LogStore.None, Audit.Mem, std.sys.Threads.Live, bloodline.Squeeze.Lane, Identity.Anyone } {
         let (lock, names) = bloodline.open_root("/s")?
         defer bloodline.hosts.RootLock.release(move lock)
-        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, GitRoutes.Of, Exporter.Every, Open, Room.Plenty, Hardened(counts) } {
+        provide { bloodline.LogStores.None, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), bloodline.Host.Http.App, GitRoutes.Of, Trails.Of, Exporter.Every, Open, Room.Plenty, Hardened(counts) } {
             let _ = Repos.make(bloodline.RepoName { org: "acme", name: "web" }, .None, bloodline.permit.operator("test"))?
             let web = bloodline.Api.Http.Client { base: "http://local/r/acme/web" }
             let first = bloodline.Api.Http.Client { base: "http://local/r/default/main" }

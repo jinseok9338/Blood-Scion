@@ -241,12 +241,6 @@ pub shareable service Host {
     @http.headers(authorization: "Authorization")
     fn audit(actor: Option<str>, behalf: Option<str>, repo: Option<str>, since: Option<u64>, until: Option<u64>, after: Option<str>, limit: Option<u64>, authorization: Option<str>) -> Vec<AuditLine> fails { http.Answered }
 
-    /// The whole trail matching the same filters as `GET /audit`, as JSON lines (one `AuditLine`
-    /// each), for the operator, or an org admin with `repo` naming one of its repositories.
-    @http.get(path: "/audit.jsonl", max_body: 0, body_plan: .Worker)
-    @http.headers(authorization: "Authorization")
-    fn audit_export(actor: Option<str>, behalf: Option<str>, repo: Option<str>, since: Option<u64>, until: Option<u64>, authorization: Option<str>) -> http.Response fails { http.Answered }
-
     /// The roles given on the repositories of org or user `org`: those on all of them first, then
     /// by repository and grantee. 404 when no org or user has the name.
     @http.get(path: "/orgs/{org}/roles", max_body: 0)

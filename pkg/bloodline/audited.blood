@@ -5,6 +5,9 @@ namespace bloodline
 /// The most records one read of the trail answers.
 pub const AUDIT_PAGE: u64 = 1000
 
+/// The most bytes of records one read of the trail holds past its first: drafts can be large.
+pub const AUDIT_PAGE_BYTES: u64 = 1_048_576
+
 /// One record of a log: its offset, where the next starts, and what it holds.
 pub struct Logged {
     pub at: u64
@@ -19,13 +22,13 @@ pub struct BadCursor {
 }
 
 /// Up to `limit` records of the log from offset `from` on, oldest first, no further than reads
-/// see. `from` must be where a record starts (0, or an offset this answered): one that is not
+/// see, and none past the one that brings them to [[AUDIT_PAGE_BYTES]]. `from` must be where a record starts (0, or an offset this answered): one that is not
 /// fails `BadCursor`; a record after it that does not read back is `Broken.CorruptLog`.
-pub fn Repo.records_from(r: Repo, from: u64, limit: u64) -> Vec<Logged> needs { std.sys.Fs } fails { std.sys.IoError, Broken, BadCursor } requires limit >= 1 {
+pub fn Repo.records_from(r: Repo, from: u64, limit: u64) -> Vec<Logged> needs { std.sys.Fs } fails { std.sys.IoError, Broken, BadCursor } requires limit >= 1 ensures { page => page.len() <= limit } {
     let end = r.state.with { mut s => s.shown.upto().end }
     let out: Vec<Logged> = []
     let at = from
-    while at < end && out.len() < limit {
+    while at < end && out.len() < limit && at - from < AUDIT_PAGE_BYTES {
         let head = std.sys.Fs.read_exact_at(r.log, at, HEADER)?
         let len = std.bytes.load_u32_le(head, 0).to_u64()
         if at + HEADER + len > end {
