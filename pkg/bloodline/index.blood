@@ -101,6 +101,15 @@ pub fn Index.reopened(key: std.crypto.SipKey, move main_ids: MainIds, move lande
     Index { key, main_ids: move main_ids, drafts: std.SecureMap.with_key(key), landed: move landed, names: Names.new(key), directory: Directory.new(key), seen: Directory.new(key), lagging: false }
 }
 
+/// The blobs the changes of the drafts not landed yet name.
+pub fn Index.draft_blobs(x: Index) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in x.drafts.keys_view() {
+        if x.drafts.get_view(id) is .Some(d) { for ch in d.c.changes { if !ch.blob.is_empty() { out.push(ch.blob.clone()) } } }
+    }
+    out
+}
+
 pub fn Index.close(move x: Index) needs { std.sys.Fs } {
     let Index { main_ids, landed, .. } = move x
     MainIds.close(move main_ids)

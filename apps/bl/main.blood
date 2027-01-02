@@ -11,10 +11,12 @@ pub enum Command {
         @cli.Command(short: "p", help: "Port to listen on", default: "8080")
         port: u16,
     },
-    /// Rewrites the blob pack of the repository in `dir` smaller: main's files whole, older versions as deltas. Stop the server first.
+    /// Rewrites the blob pack of the repository in `dir` smaller: main's files whole, older versions as deltas. Drops each blob no draft and no version of main names that an earlier repack found so --keep-days before, and notes the others it finds so. Stop the server first.
     Repack {
         @cli.Command(positional: true, help: "Folder that holds the repository")
         dir: str,
+        @cli.Command(help: "Days a blob nothing names is kept after a repack first finds it so; 0 drops them now", default: "7")
+        keep_days: u64,
     },
     /// Adds main's git history to the bare git repository `out`, made if needed: packs of at most about 262,144 objects of what is new since the last export, each followed by refs/heads/main. Stop the server first.
     Export {

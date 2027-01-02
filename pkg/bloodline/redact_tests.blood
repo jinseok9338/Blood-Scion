@@ -90,7 +90,7 @@ priv fn heads_of(id: str) -> Vec<(str, bool, u64)> needs { std.sys.Fs } fails { 
     out
 }
 
-test "a repack keeps a redacted blob as its tombstone alone, with its generation, and every other blob reads" {
+test "a repack, even one dropping every blob nothing names, keeps a redacted blob as its tombstone alone, with its generation, and every other blob reads" {
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         let (ids, loose) = {
             let r = Repo.open("/r")?
@@ -99,7 +99,7 @@ test "a repack keeps a redacted blob as its tombstone alone, with its generation
         }
         redact(ids[3], 5)?
         redact(loose, 6)?
-        let _ = repack("/r")?
+        let _ = repack("/r", .Some(Prune { now: DAY, age: 0 }))?
         assert heads_of(ids[3])? == [(ids[3].clone(), true, 5)]
         assert heads_of(loose)? == [(loose.clone(), true, 6)]
         assert pack_heads()?.len() == 5
