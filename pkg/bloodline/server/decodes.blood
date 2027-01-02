@@ -1,0 +1,73 @@
+/// Changesets decoded at once: decoding JSON takes several times its bytes, so the server bounds
+/// the JSON being decoded at any one time, not only the bodies it holds.
+namespace bloodline.server
+
+/// The most bytes of changeset JSON the workers decode at once: one changeset of the most a route
+/// takes. A 61 MiB changeset of 550,000 changes peaked at 486 MB decoded, and 4 at once at 1,921
+/// MB, so the workers decoding 8 at once could take 3.8 GB.
+pub const DECODE_BYTES: u64 = 67_108_864
+
+/// Bytes of changeset JSON being decoded now.
+@derive(Copy)
+pub struct Decoding {
+    pub held: u64
+}
+
+/// Takes `bytes` for one decode when they fit beside those already held under `cap`, or when none
+/// are held, so a lone changeset of any size a route takes is always decoded: whether it took them.
+pub fn Decoding.take(mut d: Decoding, bytes: u64, cap: u64) -> bool ensures { took => !took || d.held <= cap || d.held == bytes } {
+    if d.held > 0 && (d.held > cap || bytes > cap - d.held) { return false }
+    d.held = d.held + bytes
+    true
+}
+
+/// Gives back `bytes` one decode took.
+pub fn Decoding.give(mut d: Decoding, bytes: u64) requires bytes <= d.held {
+    d.held = d.held - bytes
+}
+
+/// Whether route `pattern` decodes a changeset body: `POST /changesets` and `/changesets/many`,
+/// under `/r/{org}/{repo}` or at the root.
+pub fn decodes_changesets(pattern: str) -> bool {
+    let path = repo_route(pattern)
+    path == "/changesets" || path == "/changesets/many"
+}
+
+/// The answer to a changeset turned away while others are being decoded.
+pub fn decoding_busy() -> http.Response {
+    let why = "the server is decoding as many changesets as it may at once; try again after Retry-After seconds"
+    http.Response.json(503, bloodline.Problem { error: "busy", why }).with_header("retry-after", "1")
+}
+
+/// The changeset JSON the workers decode, under one bound.
+pub shareable service Decodes {
+    /// Takes `bytes` of JSON to decode: whether they fit.
+    fn take(bytes: u64) -> bool
+    /// Gives back `bytes` a take took.
+    fn give(bytes: u64)
+}
+
+/// At most `cap` bytes of changeset JSON decoded at once ([[Decoding.take]]).
+pub layer Decodes.Bounded(cap: u64): Decodes {
+    let held: Mutex<Decoding> = Mutex.new(Decoding { held: 0 })
+    defer close_decoding(move held)
+    fn take(bytes: u64) -> bool { held.with { mut d => d.take(bytes, cap) } }
+    fn give(bytes: u64) { held.with { mut d => d.give(bytes) } }
+}
+
+priv fn close_decoding(move held: Mutex<Decoding>) { let _ = Mutex.into_inner(move held) }
+
+/// Around the inner [[http.App]], decodes a changeset body only once [[Decodes]] has room for its
+/// bytes, and answers [[decoding_busy]] otherwise; every other route goes straight through.
+pub layer Decoded: http.App needs { http.App, Decodes } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if !decodes_changesets(req.route_pattern() ?? "") { return http.App.handle(mut req) }
+        let bytes = body_bytes(req)
+        if !Decodes.take(bytes) { return decoding_busy() }
+        let answer = http.App.handle(mut req)
+        Decodes.give(bytes)
+        answer
+    }
+}

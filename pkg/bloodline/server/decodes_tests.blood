@@ -1,0 +1,41 @@
+namespace bloodline.server
+
+test "a decode takes its bytes only beside those held under the bound, or alone whatever its size, and gives them back" {
+    let d = Decoding { held: 0 }
+    for (bytes, took, held) in [(60u64, true, 60u64), (50, false, 60), (40, true, 100), (1, false, 100)] {
+        assert d.take(bytes, 100) == took && d.held == held
+    }
+    d.give(100)
+    assert d.take(500, 100) && d.held == 500 && !d.take(1, 100)
+    d.give(500)
+    assert d.held == 0
+}
+
+test "only the routes that decode a changeset body are bounded" {
+    for (pattern, bounded) in [("/changesets", true), ("/r/{org}/{repo}/changesets", true), ("/r/{org}/{repo}/changesets/many", true), ("/changesets/{id}", false), ("/r/{org}/{repo}/blobs", false), ("/r/{org}/{repo}/land/{id}", false)] {
+        assert decodes_changesets(pattern) == bounded
+    }
+}
+
+test "a changeset sent while others fill the decode bound is answered 503 with Retry-After before it is decoded, and decoded once they are done, while other routes go on" {
+    let draft = bloodline.Changeset { parent: "", author: "t", message: "m", time: 1, changes: [bloodline.Change { path: "a", blob: bloodline.hex_id(std.bytes.of_str("a")) }] }
+    provide { std.sys.Clock.Fixed, std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, Identity.Anyone, Audit.Mem } {
+        let (lock, names) = bloodline.open_root("/s")?
+        defer bloodline.hosts.RootLock.release(move lock)
+        provide { bloodline.LogStores.Mem, bloodline.BlobStores.None, Repos.On(lock.hosting(), names), Many("/s"), Decodes.Bounded(1000) } {
+            provide { bloodline.Host.Http.App, Bare, Decoded } {
+                assert Decodes.take(990)
+                for path in ["/r/default/main/changesets", "/changesets"] {
+                    let refused = http.call_req(http.TestReq.post(path).json(draft))
+                    assert refused.status == 503 && refused.body_text()?.contains("decoding as many changesets")
+                    assert refused.headers.contains(("retry-after", "1"))
+                }
+                assert http.call_req(http.TestReq.get("/r/default/main/head")).status == 200
+                Decodes.give(990)
+                let answered = http.call_req(http.TestReq.post("/r/default/main/changesets").json(draft))
+                assert answered.status == 400 && answered.body_text()?.contains("never uploaded")
+                assert Decodes.take(1000)
+            }
+        }
+    }
+}
