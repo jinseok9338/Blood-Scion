@@ -11,6 +11,7 @@
 set -u
 cd "$(dirname "$0")/.."
 fixtures=scripts/fixtures/callers
+. scripts/lib/fixtures.sh
 
 rules() {
   cat <<'RULES'
@@ -101,10 +102,6 @@ violations() {
   done
 }
 
-tmp=$(mktemp -d)
-placed=""
-cleanup() { for f in $placed; do rm -f "$f"; done; rm -rf "$tmp"; }
-trap cleanup EXIT
 bad=0
 
 found=$(violations)
@@ -113,20 +110,8 @@ if [ -n "$found" ]; then
   bad=1
 fi
 
-for fx in $(cd "$fixtures" && find . -name '*.blood' | sed 's#^\./##'); do
-  [ -e "$fx" ] && { echo "$fx: a fixture would overwrite a real file"; exit 1; }
-  cp "$fixtures/$fx" "$fx"
-  placed="$placed $fx"
-done
-checked=$(blood check 2>&1) || { echo "$checked"; echo "-> a fixture in $fixtures does not compile, so it proves nothing"; exit 1; }
-caught=$(violations)
-for fx in $placed; do
-  if ! printf '%s\n' "$caught" | grep -q "^$fx:"; then
-    echo "$fx: this call outside its allowed files was not reported"
-    bad=1
-  fi
-done
+place_fixtures "$fixtures"
+expect_caught "$(violations)" "this call outside its allowed files"
 cleanup
-placed=""
 [ "$bad" -eq 0 ] && echo "ok: every listed call is in its allowed files, and all $(find "$fixtures" -name '*.blood' | wc -l | tr -d ' ') fixtures are caught"
 exit $bad
