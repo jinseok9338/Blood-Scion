@@ -1,0 +1,126 @@
+/// Blob answers sent in steps, under a server-wide bound on the bytes they hold. Blood writes a
+/// whole reply into the connection's buffer at once and reports it closed then, so sixteen slow
+/// readers of `POST /blobs/batch` held 1.4 GB (service audit H1); an answer pulled in steps is
+/// held here until its reader has taken the last step or gone.
+namespace bloodline.server
+
+/// The longest blob answer: a batch past [[bloodline.BATCH_BYTES]] by one blob as large as
+/// [[bloodline.MAX_BLOB]], with each frame's id and length.
+pub const MOST_ANSWER: u64 = bloodline.BATCH_BYTES + bloodline.MAX_BLOB + 72 * bloodline.BATCH_IDS
+
+/// The most bytes of blob answers held at once: 320 MiB, more than [[MOST_ANSWER]], so the
+/// longest answer fits once the others are sent.
+pub const ANSWER_BYTES: u64 = 335_544_320
+
+/// The most bytes one step of an answer adds to the connection's buffer: Blood drops a pulled
+/// answer whose buffer passes 256 KiB, and pulls again once it is under 64 KiB.
+pub const ANSWER_STEP: u64 = 65_536
+
+/// One answer being sent: its request, its bytes and how many of them have gone.
+priv struct Sending {
+    priv request: u64
+    priv bytes: Vec<u8>
+    priv sent: u64
+}
+
+/// The answers being sent and the bytes they hold.
+pub struct Lent {
+    priv sending: Vec<Sending>
+    priv total: u64
+}
+
+pub fn Lent.empty() -> Lent { Lent { sending: [], total: 0 } }
+
+/// The bytes held.
+pub fn Lent.total(l: Lent) -> u64 { l.total }
+
+/// Holds `bytes`, the answer to request `request`, when they fit under `cap` with what is held;
+/// answers whether they did.
+pub fn Lent.take(mut l: Lent, request: u64, move bytes: Vec<u8>, cap: u64) -> bool requires l.total <= cap ensures { _ => l.total <= cap && l.total == lent(l.sending) } {
+    if bytes.len() > cap - l.total { return false }
+    l.total += bytes.len()
+    l.sending.push(Sending { request, bytes, sent: 0 })
+    true
+}
+
+/// Adds the next step of request `request`'s answer to `out`: `.Some(true)` once it is all out,
+/// `.None` for an answer not held.
+pub fn Lent.step(mut l: Lent, request: u64, mut out: std.bytes.Bytes) -> Option<bool> {
+    for s in mut l.sending {
+        if s.request == request {
+            let end = std.num.min(s.sent + ANSWER_STEP, s.bytes.len())
+            out.push_bytes(s.bytes[s.sent..end])
+            s.sent = end
+            return .Some(end == s.bytes.len())
+        }
+    }
+    .None
+}
+
+/// Lets go of request `request`'s answer, if held.
+pub fn Lent.give(mut l: Lent, request: u64) ensures { _ => l.total == lent(l.sending) } {
+    let all = std.mem.take(mut l.sending)
+    for s in move all { if s.request != request { l.sending.push(move s) } }
+    l.total = lent(l.sending)
+}
+
+/// The bytes `sending` holds.
+priv fn lent(sending: [Sending]) -> u64 {
+    let out: u64 = 0
+    for s in sending { out += s.bytes.len() }
+    out
+}
+
+/// The blob answers a server sends in steps, under one bound.
+pub shareable service Answers {
+    /// Holds `bytes`, the answer to request `request`: whether they fit.
+    fn take(request: u64, move bytes: Vec<u8>) -> bool
+    /// The next step of request `request`'s answer into `out`, `.None` for one not held.
+    fn pull(request: u64, mut out: std.bytes.Bytes) -> Option<http.PullStep>
+    /// Lets go of the answer to request `request`.
+    fn give(request: u64)
+}
+
+/// At most `cap` bytes of blob answers at once.
+pub layer Answers.Bounded(cap: u64): Answers {
+    let held: Mutex<Lent> = Mutex.new(Lent.empty())
+    defer close_lent(move held)
+    fn take(request: u64, move bytes: Vec<u8>) -> bool { held.with { mut l => l.take(request, move bytes, cap) } }
+    fn pull(request: u64, mut out: std.bytes.Bytes) -> Option<http.PullStep> {
+        let done = held.with { mut l => l.step(request, mut out) } ?? return .None
+        .Some(if done { http.PullStep.Done } else { http.PullStep.More })
+    }
+    fn give(request: u64) { held.with { mut l => l.give(request) } }
+}
+
+priv fn close_lent(move held: Mutex<Lent>) { let _ = Mutex.into_inner(move held) }
+
+/// Whether route `pattern` answers blob bytes, which [[Answers]] sends.
+pub fn answers_blobs(pattern: str) -> bool {
+    let p = repo_route(pattern)
+    p == "/blobs/batch" || p == "/blobs/{id}"
+}
+
+/// `answer` to request `request` on route `pattern`: blob bytes past one [[ANSWER_STEP]] sent in
+/// steps by [[Answers]] until the close of the request gives them back, or 503 with `Retry-After`
+/// when they do not fit now. Blood closes the connection after an answer sent in steps, so one
+/// of a step or less goes whole and the connection stays open.
+pub fn held_answer(request: u64, pattern: str, move answer: http.Response) -> http.Outcome needs { Answers } {
+    if answer.status != 200 || !answers_blobs(pattern) || answer.body.len() <= ANSWER_STEP { return http.Outcome.Reply(move answer) }
+    let http.Response { status, content_type, headers, body } = move answer
+    match move body {
+        http.Body.Bytes(bytes) => in_steps(request, move bytes),
+        other => http.Outcome.Reply(http.Response { status, content_type, headers, body: other }),
+    }
+}
+
+/// `bytes`, the answer to request `request`, sent in steps once they fit under the bound.
+priv fn in_steps(request: u64, move bytes: Vec<u8>) -> http.Outcome needs { Answers } {
+    if !Answers.take(request, move bytes) {
+        let why = "the server holds as many blob answers as it may; try again after Retry-After seconds"
+        return http.Outcome.Reply(http.Response.json(503, bloodline.Problem { error: "busy", why }).with_header("retry-after", "1"))
+    }
+    let head = http.ResponseHead.new(200)
+    let _ = set_fixed(mut head, "content-type", "application/octet-stream")
+    http.Outcome.Pull { head, flight: http.FlightId.new(request) }
+}

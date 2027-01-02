@@ -55,12 +55,13 @@ pub shareable service Api {
     fn finish_upload(id: str, base: Option<str>) -> str fails { http.Answered }
 
     /// The file contents stored under `id`, as raw bytes.
-    @http.get(path: "/blobs/{id}", max_body: 0)
+    @http.get(path: "/blobs/{id}", max_body: 0, body_plan: .Worker)
     fn get_blob(id: str) -> Vec<u8> fails { http.Answered }
 
     /// Many blobs in one answer, framed as `read_frames` reads them, in the order asked. Stops
-    /// after about 64 MiB; ask again for the ids it did not include. At most 4096 ids per request.
-    @http.post(path: "/blobs/batch", max_body: 1048576)
+    /// once it passes 16 MiB, so it holds at most 16 MiB and one blob; ask again for the ids it
+    /// did not include. At most 4096 ids per request.
+    @http.post(path: "/blobs/batch", max_body: 1048576, body_plan: .Worker)
     @http.body(ids)
     fn get_blobs(ids: Vec<str>) -> http.Response fails { http.Answered }
 
