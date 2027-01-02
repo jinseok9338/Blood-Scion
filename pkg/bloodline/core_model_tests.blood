@@ -236,3 +236,18 @@ test "a repository lands, refuses and replays every sequence of two drafts on tw
     sp.conform(space, mut sut, .{ name: "core" })
     assert space.states_len() == 603 && space.generated_edges() == 2088
 }
+
+/// `n` actions of model `m` from `start`, each picked by `t` among those legal in the state the
+/// ones before lead to, and the state they lead to: a random run to replay against the code.
+priv fn model_walk<M: verify.Model<S, A>, S: Clone, A: Clone>(m: M, start: S, n: u64, mut t: std.Tape) -> (Vec<A>, S) {
+    let s = start.clone()
+    let acts: Vec<A> = []
+    for _ in 0..n {
+        let options: Vec<A> = []
+        verify.Model.actions(m, s.clone(), mut options)
+        let a = options[t.pick(options.len())].clone()
+        acts.push(a.clone())
+        s = verify.Model.step(m, s.clone(), a) ?? s.clone()
+    }
+    (acts, s)
+}

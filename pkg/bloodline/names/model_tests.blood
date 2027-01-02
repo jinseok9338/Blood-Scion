@@ -233,15 +233,7 @@ test "tags and a pointer are made, deleted and moved, and kept or dropped by a p
 
 test "long random runs of landings, tags, deletions, pointer moves and restarts read as the model does, also after a power cut" (seed: u64, mut t: std.Tape) {
     let m = NameModel {}
-    let s = NameState { len: 0, tags: [0, 0] }
-    let acts: Vec<NameAct> = []
-    for _ in 0..40 {
-        let options: Vec<NameAct> = []
-        verify.Model.actions(m, s, mut options)
-        let a = options[t.pick(options.len())]
-        acts.push(a)
-        s = verify.Model.step(m, s, a) ?? s
-    }
+    let (acts, s) = model_walk(m, NameState { len: 0, tags: [0, 0] }, 40, mut t)
     provide { std.sys.Threads.Live, Squeeze.Lane, std.sim.SimDisk(), std.sys.SimFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
         std.sys.Fs.make_dir_all("/r")?
         {
