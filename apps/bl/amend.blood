@@ -61,21 +61,18 @@ pub fn amend(dir: str, message: str, author: str, time: u64) -> str
             tree.remove(d.path)
             s.stamps.remove(d.path)
         } else {
-            let full = std.path.join(dir, d.path)
-            let seen = Stamp.of(std.sys.Fs.stat(full)?)
-            let k = bloodline.kept.keep(blobs_dir(dir), std.sys.Fs.read(full)?)?
-            let blob = k.id()
+            let (ch, seen, k) = held(dir, d.path)?
             kept.push(k)
             s.stamps.insert(d.path.clone(), seen)
-            changes.insert(d.path.clone(), bloodline.Change { path: d.path.clone(), blob: blob.clone(), exec: seen.exec })
-            tree.insert(d.path.clone(), bloodline.File { path: d.path.clone(), blob, exec: seen.exec })
+            if ch.file() is .Some(f) { tree.insert(d.path.clone(), f) }
+            changes.insert(d.path.clone(), ch)
         }
     }
     let left: Vec<bloodline.Change> = []
     let replaced: Vec<bloodline.File> = []
     for ch in changes.values_view() {
         let before = was.get_cloned(ch.path)
-        let same = if before is .Some(f) { f.blob == ch.blob && f.exec == ch.exec } else { ch.blob.is_empty() }
+        let same = if before is .Some(f) { f.blob == ch.blob && f.exec == ch.exec && f.is_symlink() == (ch.kind is .Some(.Symlink)) } else { ch.blob.is_empty() }
         if same { continue }
         left.push(ch.clone())
         if before is .Some(f) { replaced.push(f) }

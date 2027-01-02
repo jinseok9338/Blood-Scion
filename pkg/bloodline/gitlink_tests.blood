@@ -71,3 +71,27 @@ test "the mirror writes a gitlink as git does, a 160000 entry naming its commit"
         assert m.commit(1)?.hex() == "51e321ee9f03f39925edfecb184fb7f16f60e397"
     }
 }
+
+test "a symlink lists as a symlink from main, a draft, past a root and after a restart, and a file over it as a file" {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let draft = ""
+        let target = ""
+        {
+            let r = Repo.open_with("/r", 2)?
+            defer Repo.close(move r)
+            target = r.put_blob(std.bytes.of_str("c.txt"), "")?
+            assert land_or_clash(r, [Change { path: "l", blob: target.clone(), kind: .Some(.Symlink) }, file_change("m", target)])?.is_empty()
+            for i in 0..3u64 { assert land_or_clash(r, [file_change("f$i", target)])?.is_empty() }
+            draft = r.commit(Changeset { parent: r.head(), author: "a", message: "m", time: 1, changes: [file_change("l", target), Change { path: "m", blob: target.clone(), kind: .Some(.Symlink) }] })?
+        }
+        let r = Repo.open_with("/r", 2)?
+        defer Repo.close(move r)
+        let link = File { path: "l", blob: target.clone(), symlink: .Some(true) }
+        assert r.file_at("main", "l")? == link
+        assert r.list("main", "l")? == [link.clone()]
+        assert r.file_at("main", "m")? == File { path: "m", blob: target.clone() }
+        assert r.file_at(draft, "l")? == File { path: "l", blob: target.clone() }
+        assert r.file_at(draft, "m")? == File { path: "m", blob: target.clone(), symlink: .Some(true) }
+        assert std.json.encode(link).contains("\"symlink\":true") && !std.json.encode(File { path: "m", blob: target.clone() }).contains("symlink")
+    }
+}

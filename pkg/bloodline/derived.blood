@@ -4,7 +4,7 @@
 namespace bloodline
 
 /// Raise it whenever nodes or roots are written differently: files of another version start over.
-pub const DERIVED_VERSION: u64 = 3
+pub const DERIVED_VERSION: u64 = 4
 /// Bytes before the first record of either file: its magic, [[DERIVED_VERSION]] and `every`.
 pub const DERIVED_HEAD: u64 = 20
 priv const NODES_MAGIC: str = "SDNP"

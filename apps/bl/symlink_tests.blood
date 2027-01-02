@@ -1,0 +1,75 @@
+namespace bl
+
+test "a symlink bl commits lands as a Symlink change with its target as the blob, and a clone writes it back as a symlink" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        seed(api, "c.txt", "see")?
+        clone(api, "/a")?
+        std.sys.Fs.symlink("c.txt", "/a/lnk")?
+        std.sys.Fs.make_dir_all("/a/d")?
+        write("/a/d/f", "in d")?
+        std.sys.Fs.symlink("d", "/a/dirlink")?
+        std.sys.Fs.symlink("nowhere", "/a/dangling")?
+        assert status("/a")? == [Diff { kind: .Added, path: "d/f" }, Diff { kind: .Added, path: "dangling" }, Diff { kind: .Added, path: "dirlink" }, Diff { kind: .Added, path: "lnk" }]
+        let _ = commit("/a", "links", "ada", 1)?
+        assert status("/a")?.is_empty()
+        let _ = land("/a")?
+        let changes = api.log(.None, .Some(1))?[0].changes.clone()
+        assert [c.path.clone() for c in changes if c.kind == .Some(.Symlink)] == ["dangling", "dirlink", "lnk"]
+        assert [c.blob.clone() for c in changes if c.path == "lnk"] == [bloodline.hex_id(std.bytes.of_str("c.txt"))]
+        clone(api, "/b")?
+        for (path, target) in [("lnk", "c.txt"), ("dirlink", "d"), ("dangling", "nowhere")] {
+            assert std.sys.Fs.stat("/b/$path")?.kind == .Symlink
+            assert std.sys.Fs.read_link("/b/$path")? == target
+        }
+        assert std.sys.Fs.read_text("/b/d/f")? == "in d"
+        assert status("/b")?.is_empty()
+    }
+}
+
+test "a symlink that becomes a file, or points elsewhere, is a modification that lands and pulls as such" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        seed(api, "c.txt", "see")?
+        clone(api, "/a")?
+        std.sys.Fs.symlink("c.txt", "/a/l")?
+        std.sys.Fs.symlink("c.txt", "/a/m")?
+        let _ = commit("/a", "links", "ada", 1)?
+        let _ = land("/a")?
+        clone(api, "/b")?
+        std.sys.Fs.remove("/a/l")?
+        write("/a/l", "c.txt")?
+        std.sys.Fs.remove("/a/m")?
+        std.sys.Fs.symlink("l", "/a/m")?
+        assert status("/a")? == [Diff { kind: .Modified, path: "l" }, Diff { kind: .Modified, path: "m" }]
+        let _ = commit("/a", "l is a file, m points at it", "ada", 2)?
+        let _ = land("/a")?
+        let changes = api.log(.None, .Some(1))?[0].changes.clone()
+        assert [(c.path.clone(), c.kind == .Some(.Symlink)) for c in changes] == [("l", false), ("m", true)]
+        assert pull("/b")? == Pulled { updated: ["l", "m"], deleted: [] }
+        assert std.sys.Fs.stat("/b/l")?.kind == .File && std.sys.Fs.read_text("/b/l")? == "c.txt"
+        assert std.sys.Fs.read_link("/b/m")? == "l"
+        assert status("/b")?.is_empty()
+    }
+}
+
+test "amending a symlink into a file holding its target keeps the change, and back drops it" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        seed(api, "g", "x")?
+        clone(api, "/a")?
+        std.sys.Fs.symlink("g", "/a/f")?
+        let _ = commit("/a", "f links to g", "ada", 1)?
+        let _ = land("/a")?
+        write("/a/g", "y")?
+        let _ = commit("/a", "g", "ada", 2)?
+        std.sys.Fs.remove("/a/f")?
+        write("/a/f", "g")?
+        let _ = amend("/a", "g, and f a file", "ada", 3)?
+        assert [c.path.clone() for c in load_state("/a")?.drafts[0].set.changes] == ["f", "g"]
+        std.sys.Fs.remove("/a/f")?
+        std.sys.Fs.symlink("g", "/a/f")?
+        let _ = amend("/a", "only g", "ada", 4)?
+        assert [c.path.clone() for c in load_state("/a")?.drafts[0].set.changes] == ["g"]
+    }
+}

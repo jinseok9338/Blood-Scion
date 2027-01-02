@@ -15,7 +15,8 @@ pub struct State {
     pub stamps: Map<str, Stamp> = Map.new()
 }
 
-/// A file's size, modification time, inode and exec bit, as `stat` reports them.
+/// A file's size, modification time, inode and exec bit, as `lstat` reports them. A symlink is
+/// never executable: its own mode bits mean nothing.
 @derive(std.Json, Eq, Copy, Show)
 pub struct Stamp {
     pub size: u64
@@ -25,7 +26,7 @@ pub struct Stamp {
 }
 
 pub fn Stamp.of(st: std.sys.Stat) -> Stamp {
-    Stamp { size: st.len, mtime: st.modified.ns, inode: st.inode, exec: (st.mode & 0o111) != 0 }
+    Stamp { size: st.len, mtime: st.modified.ns, inode: st.inode, exec: st.kind != .Symlink && (st.mode & 0o111) != 0 }
 }
 
 /// Whether a file can be taken as unchanged without reading it: it looks exactly as recorded, and

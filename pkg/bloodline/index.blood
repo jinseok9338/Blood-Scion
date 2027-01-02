@@ -3,15 +3,21 @@
 /// written down, in a table the log derives too. What main's files are at any position is in the derived trees.
 namespace bloodline
 
-/// A path main or a draft holds. A gitlink, a git submodule, names its commit in `gitlink` and has
-/// no blob.
+/// A path main or a draft holds. A symlink, `symlink` `.Some(true)`, points where its blob says.
+/// A gitlink, a git submodule, names its commit in `gitlink` and has no blob.
 @derive(std.Json, Eq, Show)
 pub struct File {
     pub path: str
     pub blob: str
     pub exec: bool = false
     @std.Json(omit_empty) pub gitlink: str = ""
+    @std.Json(omit_empty) pub symlink: Option<bool> = .None
 }
+
+/// What a listing says of a file that is a symlink when `is` and nothing when it is not.
+pub fn symlink_flag(is: bool) -> Option<bool> ensures { r => !(r is .Some(false)) && r.is_some() == is } { if is { .Some(true) } else { .None } }
+
+pub fn File.is_symlink(f: File) -> bool { f.symlink == .Some(true) }
 
 /// Whether the change leaves something at its path: a file, a symlink or a gitlink. A change that
 /// does not deletes the path.
@@ -21,7 +27,7 @@ pub fn Change.keeps(ch: Change) -> bool { !ch.blob.is_empty() || ch.kind is .Som
 pub fn Change.file(ch: Change) -> Option<File> ensures { r => r.is_some() == ch.keeps() } {
     if !ch.keeps() { return .None }
     let link = if ch.kind is .Some(.Gitlink { commit }) { commit.clone() } else { "" }
-    .Some(File { path: ch.path.clone(), blob: ch.blob.clone(), exec: ch.exec, gitlink: link })
+    .Some(File { path: ch.path.clone(), blob: ch.blob.clone(), exec: ch.exec, gitlink: link, symlink: symlink_flag(ch.kind is .Some(.Symlink)) })
 }
 
 @derive(std.Json)

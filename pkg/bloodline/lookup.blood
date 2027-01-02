@@ -86,7 +86,7 @@ pub fn Version.file(v: Version, path: str) -> Option<File> {
     if v.gone { return .None }
     .Some(match v.link {
         .Some(c) => File { path: path.clone(), blob: "", gitlink: c.hex() },
-        .None => File { path: path.clone(), blob: v.blob.hex(), exec: v.exec },
+        .None => File { path: path.clone(), blob: v.blob.hex(), exec: v.exec, symlink: symlink_flag(v.symlink) },
     })
 }
 
