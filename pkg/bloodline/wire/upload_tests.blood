@@ -91,3 +91,79 @@ test "a request is refused for a want not on main, no want, an unknown command o
         assert std.bytes.to_str(git_error(bloodline.git.Refused { kind: .NotOurs, what: "x" }))? == "0017ERR not our ref: x\n"
     }
 }
+
+/// Appends a pkt-line of `s` as a client may send it: any length `read_pkts` takes, no newline.
+priv fn push_raw(mut b: std.bytes.Bytes, s: str) {
+    b.push_hex(s.len() + 4, 4, .Lower)
+    b.push_str(s)
+}
+
+/// Whether `b` is one pkt-line `ERR <text>` that fits, as git reads it.
+priv fn one_err_line(b: [u8]) -> bool {
+    let pkts = bloodline.git.read_pkts(b) catch { bloodline.git.Refused { .. } => return false }
+    pkts.len() == 1 && pkts[0] is .Data(d) && d.len() <= bloodline.git.PKT_DATA && starts(d, "ERR ")
+}
+
+test "a first line of 65527 bytes that is not a command is refused with an ERR line that fits one pkt-line" {
+    let b = std.bytes.Bytes.new()
+    push_raw(mut b, std.text.repeat("x", 65527))
+    bloodline.git.push_flush(mut b)
+    let e = try { let _ = bloodline.git.read_command(b.view_of())?; bloodline.git.Refused { kind: .Framing, what: "read" } } catch { bloodline.git.Refused { kind, what } => bloodline.git.Refused { kind, what } }
+    assert e.kind == .Command && e.what.len() == 65527
+    assert e.line().len() <= bloodline.git.LINE_MAX && one_err_line(git_error(e))
+    let wide = bloodline.git.Refused { kind: .Argument, what: "a${std.text.repeat("é", 40000)}" }
+    assert wide.line().len() <= bloodline.git.LINE_MAX && one_err_line(git_error(wide))
+}
+
+/// A random line of a git request: one git sends, one it may not, or one near the pkt-line limit.
+priv fn drawn_line(mut t: std.Tape, c1: str, c3: str) -> str {
+    let unit = ["x", "é", "3"][t.pick(3)]
+    let long = std.text.repeat(unit, (65_505 - t.pick(8)) / unit.len())
+    let taken = ["want $c3", "want $c1", "want $c3", "have $c1", "have ${std.text.repeat("2", 40)}", "shallow $c1", "shallow $c3", "deepen ${t.pick(5)}", "deepen-relative", "done", "include-tag", "ofs-delta", "thin-pack", "no-progress", "peel", "symrefs", "ref-prefix refs/"]
+    let hostile = ["deepen 99999999999999999999", "filter blob:none", "want-ref refs/heads/main", "object-format=sha256", "object-format=sha1", "agent=git/2.50", "command=fetch", "command=push", "", "want $long", "have $long", "ref-prefix $long", "deepen $long", "object-format=$long", long]
+    if t.pick(4) != 0 { taken[t.pick(taken.len())].clone() } else { hostile[t.pick(hostile.len())].clone() }
+}
+
+test "any git request, with lines up to the pkt-line limit, is answered or refused with one ERR line that fits" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Threads.Live, Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, BlobStore.None, LogStore.None } {
+        let r = Repo.open("/r")?
+        defer Repo.close(move r)
+        let m = GitMirror.open(r)?
+        defer GitMirror.close(move m)
+        named_repo(r)?
+        r.mirror_all(mut m)?
+        let c1 = m.commit(1)?.hex()
+        let c3 = m.commit(3)?.hex()
+        let answered: u64 = 0
+        let refused: u64 = 0
+        for i in 0..60u64 {
+            let b = std.bytes.Bytes.new()
+            if i % 2 == 0 {
+                let ls = t.pick(3) == 0
+                let args: Vec<str> = if ls { ["peel", "symrefs", "ref-prefix refs/", "ref-prefix refs/tags/"] } else { ["want $c1", "have $c1", "have ${std.text.repeat("2", 40)}", "shallow $c1", "shallow $c3", "deepen ${1 + t.pick(4)}", "deepen-relative", "done", "include-tag", "ofs-delta", "thin-pack", "no-progress"] }
+                push_raw(mut b, if ls { "command=ls-refs" } else { "command=fetch" })
+                bloodline.git.push_delim(mut b)
+                if !ls { push_raw(mut b, "want $c3") }
+                for _ in 0..t.pick(5) { push_raw(mut b, args[t.pick(args.len())]) }
+            } else {
+                push_raw(mut b, if t.pick(4) == 0 { drawn_line(mut t, c1, c3) } else { ["command=fetch", "command=ls-refs"][t.pick(2)] })
+                for _ in 0..t.pick(3) { push_raw(mut b, drawn_line(mut t, c1, c3)) }
+                if t.pick(4) != 0 { bloodline.git.push_delim(mut b) }
+                for _ in 0..t.pick(5) { push_raw(mut b, drawn_line(mut t, c1, c3)) }
+            }
+            if i % 2 == 0 || t.pick(6) != 0 { bloodline.git.push_flush(mut b) }
+            try {
+                let _ = answer_bytes(r, r.git_upload(mut m, b.view_of(), "")?)?
+                answered += 1
+            } catch {
+                bloodline.git.Refused { kind, what } => {
+                    refused += 1
+                    let e = bloodline.git.Refused { kind, what }
+                    assert e.line().len() <= bloodline.git.LINE_MAX && one_err_line(git_error(e))
+                },
+                _ => ?,
+            }
+        }
+        assert answered > 0 && refused > 0
+    }
+}
