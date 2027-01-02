@@ -83,6 +83,31 @@ The server speaks plain HTTP. Put a TLS reverse proxy with an audited TLS stack 
 
 The proxy must read a whole request head before it opens a connection to the server (Caddy and nginx do). The server gives a head up to 60 s to arrive, so without that, a couple of hundred connections that each send a header line every few seconds hold every connection the server has, for anyone, with no token (measured: 192 such connections kept `/health` unanswered for 60 s at the limit of 256).
 
+**Limit by address at the proxy.** The server never learns a client's address: Blood 0.0.26's HTTP server passes none to it, and behind a proxy every connection comes from the proxy anyway. So it cannot cap connections or requests per address, and its only rate limit (`BLOODLINE_RATE`) counts authenticated users. A request with no token or a wrong one is answered 401 with no limit (measured: one client sent about 5,700 a second, each writing a `refused` and a `request` log line). The proxy has to limit per address. Core Caddy has no rate limiter; build it with the [caddy-ratelimit](https://github.com/mholt/caddy-ratelimit) module (`xcaddy build --with github.com/mholt/caddy-ratelimit`) and give each address a window, and cut Caddy's own head timeout from its default 1 minute:
+
+```
+# Caddyfile with caddy-ratelimit
+{
+	servers {
+		timeouts {
+			read_header 10s
+		}
+	}
+}
+bloodline.example.com {
+	rate_limit {
+		zone per_address {
+			key {remote_host}
+			events 1000
+			window 10s
+		}
+	}
+	reverse_proxy bloodline:8080
+}
+```
+
+1,000 requests in 10 s per address sits above the server's own per-user rate (50 a second, bursts of 500), so a user or a CI runner behind one address is not cut off before the server would refuse it. Lower it if many users share no address. The Caddy image then has to be this build, not `caddy:2`. With nginx, the same is `limit_req_zone $binary_remote_addr zone=bl:10m rate=100r/s;` and, in the `location`, `limit_req zone=bl burst=500 nodelay;` and `limit_conn` with a `limit_conn_zone` on `$binary_remote_addr` for connections, plus `client_header_timeout 10s;`. The server's log has no address either, so keep the proxy's access log to find who sent a flood.
+
 **A full disk.** After a write or sync fails, for a full disk or anything else, the repository takes no more writes (503 `broken`) until the server restarts, because the process cannot know what reached the disk; reads go on. A start writes too (it rebuilds tables and clears `spool/`), so a server does not start on a full disk. Watch free space and alert well before it runs out; to recover, free space and restart. Uploaded blobs that no commit names stay in `blobs.pack`, and only agents have a byte quota, so a user who can submit can fill the disk.
 
 **Container.** The [`Dockerfile`](Dockerfile) builds the server from this checkout and runs it as user 10001 on the volume `/data`, port 8080. It is linux/amd64 on every host because Blood ships only an x86_64 Linux toolchain. With Caddy on the same Compose network, only Caddy publishes a port:
