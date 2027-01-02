@@ -169,7 +169,7 @@ test "users, orgs and nested teams are made, joined, left, refused and disabled 
     let space = sp.explore(.{ name: "directory" })
     let sut = DirSut { acts: [] }
     sp.conform(space, mut sut, .{ name: "directory" })
-    assert space.states_len() > 300
+    assert space.states_len() == 345 && space.generated_edges() == 13110
 }
 
 /// Sends `a` to the directory `r` keeps, as a client would; a refusal changes nothing.

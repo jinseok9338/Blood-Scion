@@ -95,6 +95,7 @@ blood test
 
 - 검증은 계약(`requires`·`ensures`)과 그것을 부르는 테스트가 맡는다. 계약에 쓰는 판정 함수(`is_page`, `stacked`, `Id.spells`)는 거짓인 경우도 테스트한다(`contract_tests.blood`): 판정이 약해지면 계약이 아무것도 막지 못한다.
 - 계약은 줄지 않는다. CI 의 `ratchet` 작업(`scripts/check-ratchet.sh`)이 테스트 밖 함수의 `requires`·`ensures` 를 컴파일러(`blood show --sig`)에서 읽어 최상위 `&&` 절로 나누고(`true` 는 0), 절 수와 함께 두 커밋에 다 있는 함수가 잃은 절을 base 커밋과 비교한다. 주석의 낱말은 세지 않는다. `linear`, 그리고 `verify.`·`@budget`·`std.perf.heap_*` 는 주석 줄을 빼고 센다. 줄거나 잃으면 실패한다. 스크립트는 매번 `scripts/fixtures/ratchet/weaken.sh` 로 HEAD 사본의 계약 셋을 약하게 만들어 잡히는지도 본다. 줄이는 것이 맞으면 PR 본문에 `contract-ratchet: <이유>` 줄을 쓴다.
+- `pkg/verify` 모델은 탐색한 상태 수와 간선 수를 정확히 단언한다(`space.states_len() == N && space.generated_edges() == M`). 하한(`> N`)은 가지를 하나 잃은 모델도 통과시키므로 쓰지 않는다. 모델을 바꿔 수가 달라지면 새 값을 재서 고치고, PR 본문에 `model-states: <이전> -> <새 값>, <이유>` 줄을 쓴다. CI 의 `scripts/check-model-counts.sh` 가 하한을 막고, 수가 바뀌었는데 그 줄이 없으면 실패한다.
 - 한 PR 은 추가 400줄 이하. 넘으면 stacked PR 로 나눈다.
 - PR 본문은 `.github/pull_request_template.md` 의 네 절(Order, State/concurrency, Invariants, Resources)을 모두 채운다. 해당 없으면 `n/a: <이유>` 를 쓴다. CI 의 `pr-body` 작업이 검사한다(`docs:` PR 은 빼고).
 - PR 제목은 `feat:`·`fix:`·`ci:`·`docs:`·`chore:`·`refactor:`·`test:`·`perf:` 로 시작한다(CI 가 검사). squash merge 하면 제목이 그대로 버전을 정한다.

@@ -206,6 +206,7 @@ test "main conforms to its model across landings, refusals and restarts, every r
     let sp = verify.spec<MainModel, Observed, Act>(MainModel {})
     let found = sp.try_explore(.{ name: "main" })
     found.verdict.assert_proved()
+    assert found.space.states_len() == 145 && found.space.generated_edges() == 481
     let sut = MainSut { acts: [], seen: run_acts([]) ?? broken_observed() }
     sp.try_conform(found.space, mut sut, .{ name: "main" }).assert_ok()
 }

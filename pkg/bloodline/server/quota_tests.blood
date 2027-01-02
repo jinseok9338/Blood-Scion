@@ -106,7 +106,7 @@ test "an agent's window on disk takes what fits its limit over the last span, dr
     let space = sp.explore(.{ name: "window" })
     let sut = WinSut { acts: [] }
     sp.conform(space, mut sut, .{ name: "window" })
-    assert space.states_len() > 20
+    assert space.states_len() == 572 && space.generated_edges() == 4004
 }
 
 test "a refused take waits exactly until enough has aged out, and one over the limit on its own a whole span" {

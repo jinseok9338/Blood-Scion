@@ -156,7 +156,7 @@ test "tokens are issued, withdrawn, expire and act within their scopes and their
     let space = sp.explore(.{ name: "tokens" })
     let sut = TokSut { acts: [] }
     sp.conform(space, mut sut, .{ name: "tokens" })
-    assert space.states_len() > 40
+    assert space.states_len() == 60 && space.generated_edges() == 600
 }
 
 test "long random runs of token changes with restarts and a power cut read and act as the model does" (seed: u64, mut t: std.Tape) {

@@ -218,7 +218,7 @@ test "tags and a pointer on a repository are made, refused, deleted, moved and r
     let space = sp.explore(.{ name: "names" })
     let sut = NameSut { acts: [] }
     sp.conform(space, mut sut, .{ name: "names" })
-    assert space.states_len() > 30
+    assert space.states_len() == 144 && space.generated_edges() == 1816
 }
 
 @tag("slow")
@@ -228,7 +228,7 @@ test "tags and a pointer are made, deleted and moved, and kept or dropped by a p
     let space = sp.explore(.{ name: "names-cuts" })
     let sut = NameSut { acts: [] }
     sp.conform(space, mut sut, .{ name: "names-cuts" })
-    assert space.states_len() > 30
+    assert space.states_len() == 32 && space.generated_edges() == 466
 }
 
 test "long random runs of landings, tags, deletions, pointer moves and restarts read as the model does, also after a power cut" (seed: u64, mut t: std.Tape) {
