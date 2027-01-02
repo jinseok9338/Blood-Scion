@@ -30,6 +30,7 @@ pub fn rebase(dir: str) -> Rebased
     let head = api.head()?
     let base_files = if s.base.is_empty() { [] } else { listed(api, s.base)? }
     let head_files = if head.is_empty() { [] } else { listed(api, head)? }
+    check_checkout(head_files)?
     let before = by_path(base_files)
     let after = by_path(head_files)
     let mine: Set<str> = Set.new()

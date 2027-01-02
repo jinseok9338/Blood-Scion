@@ -23,6 +23,10 @@ pub fn is_git_safe_path(p: str, link: bool) -> bool {
     true
 }
 
+/// Whether a working copy may hold `p`, as a symlink when `link`: [[is_safe_path]], so it stays
+/// inside, and [[is_git_safe_path]], so git checks it out too.
+pub fn is_checkout_path(p: str, link: bool) -> bool { is_safe_path(p) && is_git_safe_path(p, link) }
+
 /// [[Changeset.check]], and [[is_git_safe_path]] for each path it writes (a delete may name any,
 /// so one landed before this rule can be removed): what a changeset passes to be stored. A record read back from the log is checked with [[Changeset.check]] alone, so a
 /// repository holding such a path from before still opens.

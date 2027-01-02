@@ -194,3 +194,29 @@ test "a read-only token clones: every request clone sends is a read" {
         assert std.sys.Fs.read_text("/w/README.md")? == "hello"
     }
 }
+
+test "a path git refuses to check out is never written, refused naming it, and the rest of the files are not written either" {
+    provide { std.sys.Threads.Live, bloodline.Squeeze.Lane, std.sys.MemFs, std.sys.Random.Fixed, bloodline.BlobStore.None, bloodline.LogStore.None, bloodline.server.Identity.Anyone, bloodline.server.Audit.Mem, bloodline.server.Opener.Fresh, bloodline.server.Authorized.Of(bloodline.permit.operator("test")), bloodline.server.Live("/r"), bloodline.Api.Http.App, http.Call.Loopback } {
+        let api = bloodline.Api.Http.Client { base: "http://local" }
+        let blob = api.put_blob(std.bytes.of_str("x"), .None)?
+        for (path, link) in [(".git./config", false), ("a/git~1/config", false), (".gitmodules", true), ("b/${std.text.repeat("z", 256)}", false)] {
+            let files: Vec<bloodline.File> = [bloodline.File { path: "keep", blob: blob.clone() }, bloodline.File { path: path.clone(), blob: blob.clone(), symlink: bloodline.symlink_flag(link) }]
+            let got = try { write_files("http://local", "/w", files)?; "" } catch { Refused { kind, name } => if kind == .GitRefusesPath { name } else { "other" }, _ => ? }
+            assert got == path
+            assert !std.sys.Fs.exists("/w")?
+        }
+    }
+}
+
+test "check_checkout takes what a working copy may hold and names the first path it may not, by why" {
+    let blob = std.text.repeat("b", 64)
+    let cases: Vec<(str, bool, Option<Refused.Kind>)> = [
+        ("a/b.txt", false, .None), (".gitignore", false, .None), (".gitmodules", false, .None), ("a/.git.x", false, .None),
+        ("../x", false, .Some(.UnsafePath)), (".git/config", false, .Some(.UnsafePath)), (".bl/state.json", false, .Some(.UnsafePath)),
+        (".git./x", false, .Some(.GitRefusesPath)), ("git~1", false, .Some(.GitRefusesPath)), (".gitmodules", true, .Some(.GitRefusesPath)),
+    ]
+    for (path, link, want) in cases {
+        let got: Option<Refused.Kind> = try { check_checkout([bloodline.File { path: path.clone(), blob: blob.clone(), symlink: bloodline.symlink_flag(link) }])?; .None } catch { Refused { kind, .. } => .Some(kind) }
+        assert "$path ${std.text.show(got)}" == "$path ${std.text.show(want)}"
+    }
+}

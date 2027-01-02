@@ -18,7 +18,7 @@ pub fn walk(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError }
         let rel = pending.pop() ?? ""
         for e in std.sys.Fs.list(if rel.is_empty() { dir } else { std.path.join(dir, rel) })? {
             let path = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
-            if !bloodline.is_safe_path(path) || !bloodline.is_git_safe_path(path, e.kind == .Symlink) { continue }
+            if !bloodline.is_checkout_path(path, e.kind == .Symlink) { continue }
             if e.kind == .Dir { pending.push(path) } else if e.kind == .File || e.kind == .Symlink { out.push(path) }
         }
     }
