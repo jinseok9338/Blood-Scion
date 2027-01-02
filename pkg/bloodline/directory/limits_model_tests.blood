@@ -100,5 +100,5 @@ test "a user who is no agent takes only a bytes limit, an agent both, and one gi
     let space = sp.explore(.{ name: "limits" })
     let sut = LimitSut { acts: [] }
     sp.conform(space, mut sut, .{ name: "limits" })
-    assert space.states_len() >= 15
+    assert space.states_len() == 18 && space.generated_edges() == 162
 }
