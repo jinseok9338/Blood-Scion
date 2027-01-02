@@ -1,5 +1,5 @@
 #!/bin/sh
-# The order proofs (bloodline.order.Planned, bloodline.saved.LogSynced/TablesOrdered/NodesOrdered/PackPublished/PackSynced,
+# The lock proofs (bloodline.held.Locked, bloodline.held.Writable), the order proofs (bloodline.order.Planned, bloodline.saved.LogSynced/TablesOrdered/NodesOrdered/PackPublished/PackSynced,
 # bloodline.table.Ordered, bloodline.kept.Kept, bloodline.hosts.Hosting), the read proof
 # (bloodline.durable.Synced: the log is on disk through what reads see) and the auth proof
 # (bloodline.permit.Permit) are
@@ -8,10 +8,10 @@
 # package this fails if
 #   1. code in a package that uses the proof (bloodline, or bl for bloodline.kept) and declares into
 #      the proof's namespace can build a proof (it writes three forge forms into a scratch file and
-#      expects blood check to refuse each),
+#      expects blood check to refuse each; the names to expect are read from the scratch files),
 #   2. a file outside the package enters its namespace, or
 #   3. the package gains a file not listed here: every file there can build the proofs.
-# scripts/check-held.sh does the same for bloodline.held. Who may call the functions that mint a
+# Who may call the functions that mint a
 # proof (bloodline.permit.operator, bloodline.order.planned, ...) is scripts/check-callers.sh's.
 set -u
 cd "$(dirname "$0")/.."
@@ -34,6 +34,10 @@ pub fn forge_reopened(actor: str) -> Permit { Permit { actor: actor.clone(), ran
 BLOOD
 cat > "$forge" <<'BLOOD'
 namespace bloodline
+
+pub fn bloodline.held.forge(dir: str) -> bloodline.held.Writable { bloodline.held.Writable { dir: dir.clone() } }
+
+pub fn bloodline.held.Writable.mint(dir: str) -> bloodline.held.Writable { bloodline.held.Writable { dir: dir.clone() } }
 
 pub fn bloodline.order.forge(at: u64) -> bloodline.order.Planned<u64> { bloodline.order.Planned { at, plan: at } }
 
@@ -69,6 +73,10 @@ namespace bloodline.durable
 
 pub fn forge_reopened(m: u64) -> Synced { Synced { upto: Shown { main: m, end: m } } }
 
+namespace bloodline.held
+
+pub fn forge_reopened(dir: str) -> Writable { Writable { dir: dir.clone() } }
+
 namespace bloodline.hosts
 
 pub fn forge_reopened(root: str) -> Hosting { Hosting { root: root.clone() } }
@@ -100,17 +108,23 @@ namespace bloodline.kept
 
 pub fn forge_reopened(id: str) -> Kept { Kept { id: id.clone() } }
 BLOOD
+# Each `pub fn` of a scratch file is a forge; after the file's first namespace, a bare name is in
+# the namespace block it sits in.
+names=$(for f in "$forge_srv" "$forge" "$forge_bl"; do
+  awk '/^namespace / { ns = $2; seen++; next } /^pub fn / { n = $3; sub(/\(.*/, "", n); if (seen > 1) n = ns "." n; print n }' "$f"
+done)
+count=$(printf '%s\n' "$names" | wc -l | tr -d ' ')
 out=$(blood check 2>&1)
 rm -f "$forge" "$forge_bl" "$forge_srv"
-for name in bloodline.permit.forge bloodline.permit.Permit.mint bloodline.permit.forge_reopened bloodline.durable.forge bloodline.durable.Synced.mint bloodline.durable.forge_reopened bloodline.kept.forge bloodline.kept.Kept.mint bloodline.kept.forge_reopened bloodline.order.forge bloodline.order.Planned.mint bloodline.order.forge_reopened bloodline.saved.forge bloodline.saved.LogSynced.mint bloodline.saved.forge_tables bloodline.saved.forge_reopened bloodline.saved.forge_pack bloodline.saved.PackPublished.mint bloodline.saved.forge_pack_reopened bloodline.saved.forge_synced bloodline.saved.PackSynced.mint bloodline.saved.forge_synced_reopened bloodline.table.forge bloodline.table.Ordered.mint bloodline.table.forge_reopened bloodline.hosts.forge bloodline.hosts.Hosting.mint bloodline.hosts.forge_reopened; do
+for name in $names; do
   if ! printf '%s\n' "$out" | grep -q "privacy_violation.*($name)"; then
     echo "a proof built outside its package was not refused: $name"
     bad=1
   fi
 done
-[ "$bad" -eq 0 ] && echo "ok: blood check refuses all twenty-eight forged order, read and auth proofs (privacy_violation)"
+[ "$bad" -eq 0 ] && echo "ok: blood check refuses all $count forged lock, order, read and auth proofs (privacy_violation)"
 
-for owned in "durable:durable.blood package.blood" "permit:permit.blood package.blood" "hosts:hosts.blood package.blood" "kept:kept.blood package.blood" "order:order.blood package.blood" "saved:saved.blood package.blood" "table:bulk.blood idtable.blood package.blood rows.blood table.blood"; do
+for owned in "held:format.blood held.blood package.blood" "durable:durable.blood package.blood" "permit:permit.blood package.blood" "hosts:hosts.blood package.blood" "kept:kept.blood package.blood" "order:order.blood package.blood" "saved:saved.blood package.blood" "table:bulk.blood idtable.blood package.blood rows.blood table.blood"; do
   ns=${owned%%:*}
   files=${owned#*:}
   home=pkg/bloodline/$ns

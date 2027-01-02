@@ -50,7 +50,6 @@ jobs:
       - run: ./scripts/check-contracts.sh
       - run: ./scripts/check-comments.sh
       - run: ./scripts/check-size.sh
-      - run: ./scripts/check-held.sh
       - run: ./scripts/check-proofs.sh
       - run: ./scripts/check-callers.sh
       - run: ./scripts/check-model-counts.sh
