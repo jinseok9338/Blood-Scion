@@ -39,21 +39,24 @@ pub fn GitMirror.advance_by(mut m: GitMirror, r: Repo, upto: durable.Synced, mos
 /// [[GitMirror.advance_by]] of a mirror that held `start`: it then holds every position `upto`
 /// proves, or `most` more, whichever is fewer, and never fewer than it did.
 priv fn GitMirror.advance_by_from(mut m: GitMirror, r: Repo, upto: durable.Synced, most: u64, start: u64) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires start == m.len() && most >= 1 ensures { _ => m.store.settled() && m.len() >= start && m.len() <= start + most && (m.len() == start || m.len() <= upto.upto().main) && (m.len() >= upto.upto().main || m.len() == start + most) } {
+    let rec: Option<(u64, Entry)> = .None
     while m.len() < upto.upto().main && m.len() < start + most {
         let at = m.len()
-        m.push_from(r, at)?
+        m.push_from(r, mut rec, at)?
         if m.len() >= m.last.len + m.every { m.save(r)? }
     }
     m.store.flush()?
 }
 
 /// [[GitMirror.advance]] by one position, to a mirror that held `start`: it holds exactly one more.
-priv fn GitMirror.push_from(mut m: GitMirror, r: Repo, start: u64) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires start == m.len() ensures { _ => m.len() == start + 1 } {
+/// Its changeset is read through `rec`, the record of the position before ([[read_set_from]]).
+priv fn GitMirror.push_from(mut m: GitMirror, r: Repo, mut rec: Option<(u64, Entry)>, start: u64) needs { std.sys.Fs, BlobStore } fails { std.sys.IoError, Missing, Damaged, Broken } requires start == m.len() ensures { _ => m.len() == start + 1 } {
     let pos = start + 1
-    let (set, tag) = r.state.with { mut s => {
+    let (place, tag) = r.state.with { mut s => {
         if pos > s.index.main_ids.len() { fail Broken { kind: .CorruptDerived, at: pos, detail: "the mirror ran past main" } }
-        (read_set(r.log, s.index.main_ids.place(pos)?)?, main_tag(s.index, pos)?)
+        (s.index.main_ids.place(pos)?, main_tag(s.index, pos)?)
     } }
+    let set = read_set_from(r.log, mut rec, place)?
     let puts = git_puts(r, set.changes)?
     let (parent, top): (Option<bloodline.git.Oid>, Option<GitAt>) = if start == 0 { (.None, .None) } else { (.Some(m.commit(start)?), .Some(m.top(start)?)) }
     let tree = m.store.grow(top, puts)?

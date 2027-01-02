@@ -92,8 +92,9 @@ priv fn main_tag(x: Index, pos: u64) -> u64 needs { std.sys.Fs } fails { std.sys
 priv fn derive_main(log: std.os.Fd, mut s: State) needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
     let every = s.tree.every()
     let whole = s.index.main_ids.len() / every * every
+    let rec: Option<(u64, Entry)> = .None
     for pos in s.tree.len() * every + s.head.sets.len() + 1..s.index.main_ids.len() + 1 {
-        let changes = read_set(log, s.index.main_ids.place(pos)?)?.changes.clone()
+        let changes = read_set_from(log, mut rec, s.index.main_ids.place(pos)?)?.changes.clone()
         if pos <= whole { s.head.sets.push(move changes) } else { note(mut s, pos, move changes)? }
         if s.head.sets.len() < every { continue }
         let edits: Vec<Edit> = []
