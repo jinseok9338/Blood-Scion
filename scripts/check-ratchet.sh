@@ -11,6 +11,7 @@
 set -eu
 base=$1
 cd "$(dirname "$0")/.."
+. scripts/lib/pr-body.sh
 tmp=$(mktemp -d)
 trees=""
 cleanup() {
@@ -152,7 +153,7 @@ done
 echo "ok: the ratchet sees each contract scripts/fixtures/ratchet/weaken.sh weakens"
 
 compare "$tmp/base" . pr && exit 0
-reason=$(printf '%s\n' "${PR_BODY:-}" | sed -n 's/^contract-ratchet: *\(..*\)$/\1/p' | head -1)
+reason=$(pr_lines contract-ratchet | sed -n 's/^contract-ratchet: *\(..*\)$/\1/p' | head -1)
 if [ -n "$reason" ]; then
   echo "Allowed by the PR body: $reason"
   exit 0

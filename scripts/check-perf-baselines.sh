@@ -5,11 +5,12 @@
 # Usage: scripts/check-perf-baselines.sh BASE
 set -u
 cd "$(dirname "$0")/.."
+. scripts/lib/pr-body.sh
 file=scripts/perf-baselines.txt
 old=$(git show "$1:$file" 2>/dev/null || true)
 names=$( { printf '%s\n' "$old" | grep -vE '^(#|$)'; grep -vE '^(#|$)' "$file" 2>/dev/null; } | sort | uniq -u | awk '{ print $1 }' | sort -u)
 [ -z "$names" ] && exit 0
-body=$(printf '%s\n' "${PR_BODY:-}" | tr -d '\r')
+body=$(pr_lines perf)
 bad=0
 for n in $names; do
   if printf '%s\n' "$body" | grep -qE "^perf: *$(printf '%s' "$n" | sed 's/\./\\./g') +[^ ]+ *-> *[^ ]+ *, *[^ ]"; then
